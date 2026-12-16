@@ -1,6 +1,6 @@
 # Vault format, part 2: slot table, entries and sync
 
-Draft. Continues [part 1](vault-format.md), whose encoding, labels and object rules all apply here. Part 2 covers the signed slot table, admin signatures, entries and how they merge, tombstones, epochs after rotation and the layout carriers use. [design.md](../design.md) says why; this says exactly what bytes.
+Draft. Continues [part 1](vault-format.md), whose encoding, labels and object rules all apply here. Part 2 covers the signed slot table, admin signatures, entries and how they merge, checkpoints (what retires tombstones, old epochs and old tables), epochs after rotation and the layout carriers use. [design.md](../design.md) says why; this says exactly what bytes.
 
 Anything not settled says (todo). The password signer changes what design.md says today, and the edits are listed under "Changes to design.md".
 
@@ -16,7 +16,8 @@ Still a pure function of its inputs plus a CSPRNG. The core never talks to a car
 | `table-sig` | One signature over a table hash | its own hash |
 | `key-seal` | Part 1, one per slot, kind and epoch | its own hash |
 | `entry` | One signed write by a device | its own hash |
-| `summary` | What a device has seen and holds | its own hash |
+| `summary` | Where a device is, and its checkpoint ack | its own hash |
+| `manifest` | A chunk of the live state below a checkpoint cut | its own hash |
 
 A table's signatures are separate objects so they can arrive in any order over any carrier and the table keeps one name. Everything else about "named by hash" is part 1.
 
@@ -39,7 +40,9 @@ slot-table = {
   "parent":  32 bytes | null,     ; null only at ver 1
   "merged":  32 bytes | null,     ; the other branch, only in a fork resolution
   "epoch":   u64,                 ; current key epoch
-  "epochs":  [ { "n": u64, "ck": [32 bytes, 32 bytes, 32 bytes] } ],
+  "epochs":  [ { "n": u64, "ck": [32 bytes, 32 bytes, 32 bytes] } ],   ; only epochs at or above floor.ep
+  "floor":   { "ep": u64, "cut": vv, "live": [32 bytes] },   ; last committed checkpoint, see Checkpoints
+  "next":    { "ep": u64, "cut": vv } | null,                ; an open checkpoint
   "devices": [ device ],
   "slots":   [ slot ],            ; part 1
   "factors": [ factor ],
@@ -55,8 +58,7 @@ Every array is sorted by the bytes of its ID (by `n` for `epochs`), so one table
 
 ```
 device = { "id": 16 bytes, "sign": 32 bytes,       ; Ed25519, signs entries and summaries
-           "slots": [slot IDs], "state": "active" | "suspended" | "revoked",
-           "last": u64 }                           ; only when revoked, see Revocation
+           "slots": [slot IDs], "state": "active" | "suspended" | "revoked" }
 factor = { "id": 16 bytes, "kind": "security-key" | "recovery-key", "pub": 32 bytes }   ; X25519, part 1
 signer = { "id": 16 bytes, "kind": "fido" | "password" | "recovery-key", "pub": bytes,
            "factor": id,                           ; not for password
@@ -67,6 +69,7 @@ signer = { "id": 16 bytes, "kind": "fido" | "password" | "recovery-key", "pub": 
 - A fido signer's `pub` is the raw public key: 64 bytes `x || y` for ES256, 32 bytes for EdDSA. One security key can have two credentials, so signers are counted by `factor`, never by signer.
 - The recovery section is part 1's. `recovery.slot` names the recovery slot in `slots`.
 - A table over 1 MiB is rejected like any object. That is thousands of slots, so it isn't a limit anyone meets.
+- A new vault starts with `floor = {ep: 1, cut: [], live: []}` and `next = null`. Nothing is `<= []`, so merge and acceptance behave as if the field wasn't there until checkpoints exist. It is in the format from the start so they can slot in later without a new table version.
 
 ### Table signatures
 
@@ -103,7 +106,7 @@ Two printed recovery keys are two factors, as design.md's four-factor setup assu
 
 ### Accepting a table
 
-A device keeps every table it has accepted, back to its **anchor**, and one of them is the **current** table. The anchor is the first table it ever held, and it got it from a trusted path rather than from sync: it made it itself at creation, the device that approved its enrolment handed over the hash of the current table (design.md, Enrolment), or it is recovering and holds the table as provisional until an enrolled device co-signs it (a `device` signature) or everything is rotated (design.md, Recovery). A recovering device can't check by itself that the co-signing key belongs to a current device, since an old table could list a revoked one. It shows the co-signer's device ID and when it was last seen, and you confirm it against a device you recognise. Probably enough, but it leans on you (todo). The anchor can have any `ver`. After that, a table `T` is accepted only if:
+A device keeps the tables it has accepted from its **prune point** on (see Checkpoints), and one of them is the **current** table. Its **anchor** is the first table it ever held, and it got it from a trusted path rather than from sync: it made it itself at creation, the device that approved its enrolment handed over the hash of the current table (design.md, Enrolment), or it is recovering and holds the table as provisional until an enrolled device co-signs it (a `device` signature) or everything is rotated (design.md, Recovery). A recovering device can't check by itself that the co-signing key belongs to a current device, since an old table could list a revoked one. It shows the co-signer's device ID and when it was last seen, and you confirm it against a device you recognise. Probably enough, but it leans on you (todo). The anchor can have any `ver`. After that, a table `T` is accepted only if:
 
 1. `T` decodes, and `vault` is its own.
 2. `T` is well-formed (below).
@@ -111,11 +114,12 @@ A device keeps every table it has accepted, back to its **anchor**, and one of t
 4. `T.ver` is the parent's plus one, or the larger of the two parents' plus one when `merged` is set.
 5. The `table-sig` objects for `T` come from signers in the **parent's** `signers` and satisfy an element of the **parent's** `rule`, with every signature valid. A table never vouches for itself.
 6. Signers new in `T` have signed it too.
-7. Every device that either parent has as `revoked` is `revoked` in `T`, with the same or a lower `last`. A device never comes back from revoked, so a re-enrolled device gets a new ID. A lower `last` doesn't undo anything: objects the device already merged stay merged.
+7. Every device that either parent has as `revoked` is `revoked` in `T`, unless `T` commits a checkpoint that retires it (see Checkpoints). A device never comes back from revoked, so a re-enrolled device gets a new ID.
+8. If `T` commits a checkpoint, this device's own latest `ack` matches it (see Checkpoints). Otherwise `T` waits and is shown, like a fork.
 
 An accepted table that descends from the current one becomes current. One that is an ancestor of the current table is old and is ignored, which is how a relay serving old tables gets caught. Any other accepted table is on a different branch. That is a fork, whether it forked one version back or ten.
 
-**Well-formed:** IDs are unique within their section, and every ID a table refers to (a signer's `factor`, a device's `slots`, `recovery.slot`) is in it, and a fido or recovery-key signer's factor has the matching kind. `epoch` is the parent's, or the parent's plus one with a matching entry added to `epochs`, and `epochs` only ever grows. `pwd.gen` and `recovery.gen` stay or go up by one, and a recovery `gen` increase comes with an `epoch` increase (part 1, re-splitting). The Argon2id parameters in `pwd` and `recovery.pw` are between part 1's floor and cap. `rule` is valid as under the admin rule above, and all arrays are sorted.
+**Well-formed:** IDs are unique within their section, and every ID a table refers to (a signer's `factor`, a device's `slots`, `recovery.slot`) is in it, and a fido or recovery-key signer's factor has the matching kind. `epoch` is the parent's, or the parent's plus one with a matching entry added to `epochs`. `floor` is the parent's, or in a commit the parent's `next` with the `live` its acks name, never lower, and `floor.ep <= epoch`. `epochs` holds exactly the epochs from `floor.ep` up. `next` is null, or the parent's `next` carried along unchanged, or new with `ep` equal to the table's own `epoch` and `cut` at least `floor.cut`. `pwd.gen` and `recovery.gen` stay or go up by one, and a recovery `gen` increase comes with an `epoch` increase (part 1, re-splitting). The Argon2id parameters in `pwd` and `recovery.pw` are between part 1's floor and cap. `rule` is valid as under the admin rule above, and all arrays are sorted.
 
 ### Forks
 
@@ -126,9 +130,9 @@ An accepted table that descends from the current one becomes current. One that i
 
 ## Epochs after rotation
 
-- A device keeps the keys of every epoch it was sealed. It keeps a retired epoch only while some value it holds still names it, and wipes it after.
+- A device keeps the keys of every epoch it was sealed until a checkpoint commit retires them (see Checkpoints), and wipes them then.
 - Enrolment seals only the current epoch to the new device. Values still under an older epoch show as waiting until a device that holds both re-seals them (below).
-- Rotation is a table with a higher `epoch`, `epochs` extended, `key-seal` objects for every slot that lists a kind, and nothing else changed unless the rotation comes with other changes (a revocation, say).
+- Rotation is a table with a higher `epoch`, `epochs` extanded, `key-seal` objects for every slot that lists a kind, and nothing else changed unless the rotation comes with other changes (a revocation, say). A device prompts for one on its advisory clock, every 12 months by default and user-set. Probably the right period, but not sure (todo).
 - A **suspended** device (design.md, Recovery) is left out of every seal from the rotation on, and its entries are held, not merged, until it is re-admitted by name or revoked.
 
 ## Layout on carriers
@@ -142,8 +146,9 @@ Objects live in per-type directories, so a device can find what it needs without
 | `seals/<slot ID>/<epoch>-<kind>.<hash>` | `key-seal` |
 | `entries/<entry ID>/<hash>` | `entry` |
 | `summaries/<device ID>/<hash>` | `summary` |
+| `manifests/<hash>` | `manifest` |
 
-IDs and hashes are lowercase hex. The relay and Syncthing both carry these as plain files or key-value pairs. Entry IDs, slot IDs and device IDs are visible to a carrier, and so are `dev`, `n`, `vv` and `del` in an entry. They are random, so a carrier learns when an entry changes, which device changed it, how often, and which entries were deleted, not what an entry is. That is more than design.md's relay row lists. Hiding it (padding, batching, encrypting those fields) is the open question about metadata in design.md.
+IDs and hashes are lowercase hex. The relay and Syncthing both carry these as plain files or key-value pairs. Entry IDs, slot IDs and device IDs are visible to a carrier, and so are `dev`, `n`, `vv` and `del` in an entry. A manifest also lists every live entry ID, field name and `vv` below a cut in one file. They are random, so a carrier learns when an entry changes, which device changed it, how often, and which entries were deleted, not what an entry is. That is more than design.md's relay row lists. Hiding it (padding, batching, encrypting those fields) is the open question about metadata in design.md.
 
 ## Entries
 
@@ -162,11 +167,11 @@ vv    = [ [device ID, u64], ... ]       ; sorted by device ID, zero counters lef
 ```
 
 - A **write** gives each changed field a new `value` whose `vv` is the join of the `vv`s it replaces, plus the writer's own counter bumped. The field name `f` and the kind `k` are in the AAD already (part 1, `content`), so a value can't be moved to another field or kind.
-- A **device counter** `n` goes up by one for every object the device signs, entries and summaries both, and is never reused. It is stored durably before the object is published.
+- A **device counter** `n` goes up by one for every object the device signs, entries and summaries both, and is never reused. It is stored durably before the object is published. Two different objects with the same device and `n` are both kept and the device is flagged, since it's either a restore from backup or a forgery.
 - A **re-seal** is an entry whose values keep their original `vv` but have a new `ep` and `ct`, signed by the device that did it. It still takes a fresh `n`.
 - A **delete** is an entry with no values and `del` set to the join of the `vv`s of everything it removes, plus the writer's counter.
 
-A counter in a `vv` is the `n` of the object that bumped it, so a device's own entry in a `vv` is at most its latest `n`. An entry is accepted if its device is in the accepted table and not revoked (or revoked with `n <= last`), its signature checks, each value's `ep` is an epoch in the table, and every counter in the entry's `vv`s is at most the highest `n` this device has seen from that device. Otherwise it waits. Without the last check, an enrolled device could write counters far ahead for another device, and that device's real edits would look older than the poisoned value and be dropped. An entry from a device the table doesn't list yet waits for the table.
+A counter in a `vv` is the `n` of the object that bumped it, so a device's own entry in a `vv` is at most its latest `n`. An entry is accepted if its device is in the accepted table and not revoked (a revoked device's objects are covered under Revocation), its signature checks, each value's `ep` is an epoch in the table (so at or above `floor.ep`), and every counter in the entry's `vv`s is at most the highest `n` this device has seen from that device, except counters of devices that are revoked or not listed, which have no later edits to poison. Otherwise it waits. Without the last check, an enrolled device could write counters far ahead for another device, and that device's real edits would look older than the poisoned value and be dropped. An entry from a device the table doesn't list yet waits for the table.
 
 ### Merge
 
@@ -175,7 +180,9 @@ An entry ID's state is built from every object a device holds for it, and doesn'
 1. Per field, collect every value. Drop a value if another for the field has a `vv` strictly greater. Two values with equal `vv` are the same value: keep the one with the higher `ep`.
 2. What is left for a field is one value, or several that are concurrent. Several is a conflict: the device keeps all of them and shows them to you, and you pick one by writing a new value whose `vv` is above all of them.
 3. A tombstone with `del = d` removes every value with `vv <= d`, and every tombstone with `del <= d`. Values it doesn't cover (concurrent with the delete) stay, and the entry is shown as deleted on one side and edited on the other, until you resolve it.
-4. If nothing is left, the entry is deleted and only the tombstone is kept.
+4. If nothing is left, the entry is deleted and only the tombstone is kept, until a checkpoint commit retires it.
+
+Rule 0 (see Checkpoints) comes before all of these.
 
 Equal `vv` with a different `ct` at the same `ep` means a device reused a counter, most likely a restore from backup. Both are kept, the entry is flagged, and the device is named in the warning.
 
@@ -185,34 +192,112 @@ Merge is a function of the set of objects, so the tests check the CRDT laws: mer
 
 ### Re-sealing
 
-A device that holds both a value's epoch and the current one re-seals it as soon as it can, when the entry's device is still enrolled. Entries from devices that were never revoked are accepted under any retired epoch, as in design.md's Invariants, and entries from revoked devices past `last` are dropped without being read.
+A device that holds both a value's epoch and the current one re-seals it as soon as it can, as long as it has the value merged. Entries from devices that are still enrolled are accepted under a retired epoch while it is at or above the floor. design.md's Invariants say any retired epoch, which has to change (see the changes at the end). A revoked device's values that were merged before its revocation get re-sealed too, which is how they outlive the retired epoch (see Revocation).
 
 A re-seal keeps the original `vv`, so a device that alters the plaintext while re-sealing doesn't show up as an edit. Every enrolled device can already write anything with a fresh `vv`, so this isn't new power, only less visible. The re-sealing device's signature stays on the object, so history shows who did it. Same `vv` and a different `ct` at a higher `ep` is not flagged as a reused counter. Not sure that's right (todo).
 
 ### Revocation
 
-Revoking a device sets `state: "revoked"` and `last` to the highest `n` of that device's objects the admin's device has merged. Objects from it with a higher `n` are rejected, and so is anything else it signs that a device hasn't merged yet. Objects a device already merged stay. Anything the revoked device wrote offline that nobody had seen yet is lost. The revoke screen can show how many objects that device has had since its last sync, if it's reachable.
+Revoking a device sets `state: "revoked"`. From the moment a device accepts that table, it rejects every object signed by the revoked device that it hasn't already merged, whatever its `n`. Objects it already merged stay, and the enrolled devices that merged them re-seal them under the new epoch (the rotation that comes with a revocation needs that anyway). A device that never saw one of them gets it from that re-seal, which an enrolled device signed, and never from the revoked device itself.
 
-A counter cutoff is weaker than design.md's "nothing from a revoked device that wasn't already merged": someone holding the device's signing key can sign a back-dated object with an `n` at or below `last`, and a device that never saw the real one with that `n` can't tell. One that did see it notices two objects with the same `n` and flags them. A list of kept object hashes in the revoking table would close this, at a size cost. Probably worth it, but not sure how big it gets (todo).
+So once a device has accepted the revoking table, someone holding the stolen device's signing key can't slip a back-dated object in on it, because the only path left for the revoked device's work is through the others. Before it accepts the table, nothing stops it merging such an object, which is the relay withholding a revocation case in design.md. If two objects from the device then turn up with the same `n`, they are both kept and flagged, as above.
+
+Anything the revoked device wrote that no enrolled device had merged before accepting the table is lost, since nobody can re-seal it. Entries held from a suspended device count as unmerged, so revoking it drops them. The revoke screen can show how many objects that device has had since its last sync, if it's reachable.
 
 ## Summaries
 
 ```
 summary = { "t": "summary", "v": 1, "vault": ..., "dev": device ID, "n": u64,
-            "ver": u64,                  ; highest table version accepted
+            "tab": 32 bytes,             ; hash of the current table (not "ver", which isn't unique across forks)
+            "ack": { "next": 32 bytes, "live": [32 bytes] } | null,   ; checkpoint ack: SHA-256 of the `next` object, see Checkpoints
             "ts": u64,                   ; unix seconds, advisory
             "sig": 64 bytes }
 ```
 
 A device publishes one now and then, and the one with the highest `n` from a device is that device's latest. Its `n` also tells everyone how far that device's counters have got (see Entries).
 
-`ts` is the signer's own clock and nothing is ever decided on it. It only drives the warning in design.md's Revocation, that no table or peer update has been seen for a while.
+`ts` is the signer's own clock and nothing is ever decided on it. It only drives the warning in design.md's Revocation, that no table or peer update has been seen for a while, and the prompt for the scheduled rotation.
 
-### Tombstones
+## Checkpoints
 
-Tombstones are kept and never dropped. A tombstone is the entry ID plus a version vector and a signature, a hundred bytes or so, so ten thousand deletes cost about a megabyte.
+A checkpoint retires what nothing can need any more: tombstones, epochs below the floor, old tables and revoked devices. Without it all of those only ever grow. It has two steps, **open** and **commit**, and a commit only happens once every device that isn't revoked has said its state matches.
 
-design.md drops them once every device's summary covers them. Once one is gone, nothing marks an old pre-delete value as old, so a relay can replay it and every device accepts it. Working out when it is safe needs each device to know it has seen every one of another device's objects, and a device can't tell a gap in someone's counters from a version that was legitimately replaced. Probably fine to keep them all, but not sure it holds up for a vault with years of deletes (todo).
+A timer or the floor alone can't retire a tombstone. Say S is offline and holds a live value V, and the relay withholds the delete from S. S gets the new epoch's keys and re-seals V under it. Everyone else drops the tombstone once the floor passes it, and then the relay delivers S's re-seal: it is at or above the floor and its `vv` is below the delete, and V is back. Something has to show that S merged the tombstone, and that is what the acks do.
+
+`cut` is a `vv`. For each device it holds the highest `n` the opening device had merged from it. `x <= cut` means every counter in `x` is at most the same device's counter in `cut`, with a missing one counted as 0.
+
+### Open
+
+An admin table sets `next` to `{ep: its own epoch, cut}`, with `cut` at least `floor.cut` so a checkpoint never loosens what the last one froze. A later table replaces a `next` that never committed, and carries the same `next` along unchanged if it does something else (an enrolment, say).
+
+An ack names the checkpoint by the SHA-256 of its `next` object, not by the table that opened it. Tables change hash with every other change, and a device enrolled while a checkpoint is open never saw the opening table. That device acks an empty manifest, which only blocks the commit until it has synced.
+
+### Manifest and ack
+
+For an open checkpoint a device builds its **manifest**: the merge (Merge, rules 1 to 4) of every value and tombstone it holds with `vv` or `del <= cut`. Its items are the values left over, plus tombstones that a left-over value is concurrent with.
+
+```
+manifest = { "t": "manifest", "v": 1, "vault": ..., "items": [ item ] }
+item     = { "e": entry ID, "f": text, "vv": vv } | { "e": entry ID, "del": vv }
+```
+
+Items are sorted by their encoding, then chunks are filled in that order and a new chunk starts when the next item wouldn't fit under 512 KiB (a guess, todo), so equal manifests always give equal chunks. The chunk hashes are the device's `live`. Merge only reads plaintext fields, so a device builds this without any content key.
+
+A device publishes `ack` in its summary once it has accepted a table whose `next` is this one and every live value it holds is at `ep >= next.ep`, re-sealing first if it has to. It publishes again whenever its manifest changes.
+
+### Commit
+
+A commit is a table whose `floor` is the parent's `next`, with `live` set to the chunk hashes the acks name. It sets its own `next` to null, or to a new checkpoint in the same table, as a scheduled rotation does. It is signed (the parent's admin rule, as for any table) only when every device not revoked in it has a latest summary with an `ack` that names that `next` and that `live`. A device accepts a commit only if its own latest `ack` is the same one (acceptance rule 8), otherwise the commit waits and is shown.
+
+A device that is waiting because it holds something `<= cut` that the others don't have offers to re-write it with a fresh `vv`, the same way commit step 1 does for its own writes. Otherwise, if the commit went ahead without it (a relay hid its newer summary from whoever signed), the others would reject that write under rule 0 and it would be lost.
+
+On accepting a commit a device:
+
+1. re-seals to the current epoch every value it holds with `ep < floor.ep` whose `vv` is not `<= cut` (its own unsynced writes);
+2. drops values with `ep < floor.ep`, and every value or tombstone `<= cut` that isn't a manifest item;
+3. wipes the keys of epochs below `floor.ep` and deletes their seals;
+4. if `cut` has a counter for itself that is above its own, moves its counter past it and flags a restore from backup.
+
+From then on, **Merge rule 0** applies: a value or tombstone with `vv` or `del <= floor.cut` is kept only if it is a manifest item. Values with `ep < floor.ep` are rejected, not left waiting.
+
+### Why it holds
+
+- Merge is a join. If every device's manifest is equal, the manifest is the merge of everything anyone holds below the cut.
+- After the cut an honest device only creates objects `<= cut` as re-seals, which keep their `vv`.
+- Rule 0 freezes everything below the cut at the manifest on every device, new, recovering and restored ones too, whatever a relay replays. Tombstones above the cut are kept, so the usual merge rules cover them.
+- In the straggler case, S's manifest can only equal the others' once S has merged the tombstone. S's earlier re-seal of V is `<= cut` and not an item, so everyone rejects it.
+- Nothing is lost: the ack needs every live value at `ep >= next.ep`, so every item has a copy at or above the floor on every device that isn't revoked.
+- The cases:
+  - A suspended device, or one offline for months, can't ack, so it blocks the commit until you re-admit or revoke it.
+  - If both branches of a fork rotated, devices don't adopt a forked opening table, so nothing commits until the fork is resolved, and the duplicte epoch numbers fall below the floor.
+  - A device restored from backup has its stale re-seals rejected by rule 0, and its own writes after the cut that sit below the floor are kept by step 1.
+
+### Pruning
+
+The **prune point** is the newest commit that every device not revoked names in its latest summary's `tab` (that commit, or a descendant of it).
+
+- Tables and their signatures older than the prune point are deleted, locally and on carriers.
+- An offline device always holds a table at or above it, since its own latest `tab` is, so it can always walk forward.
+- A table that doesn't descend from the prune point is never accepted. Its revocations still apply under Forks, checked only against the current table's rule and signers. Its other changes are dropped without you picking a side, and you redo them. That is a fork that branched before the last checkpoint, which should be rare. It bends design.md's principle 15 (todo).
+- A fork resolution takes the floor and `next` of the parent with the higher floor, and has the chosen parent's devices with anything revoked on the other side marked revoked (acceptance rule 7). At most one floor can have been committed across two branches, since a device's latest ack names one `next`. A resolution that would lower a floor is not valid. So if one branch committed, you resolve towards it.
+- A commit may leave out any device that was revoked in the table that opened it. The counter check treats revoked and unlisted devices the same.
+
+Deleting from a carrier is only housekeeping, since a relay can keep anything and nothing relies on it. Seals go when `epoch < floor.ep` or the slot isn't listed. Entry objects go when every value or tombstone in them is dominated by something kept, or is `<= cut` and not an item, or has `ep < floor.ep`. Only each listed device's latest summary stays. Manifests go once no table at or above the prune point names them and no device's latest summary acks them.
+
+### Scheduled rotation
+
+A scheduled rotation (every 12 months by default, user-set) is one admin table that rotates, opens a new `next`, and commits the previous `next` if it's ready. Any admin table can commit a ready `next`. A device that hasn't acked blocks the commit, and the screen shows it with its last-seen time, so you wait for it or revoke it in that same table. Growth is bounded by the rotation period plus however long a missing device is allowed to block. It is the same admin ceremony as any table change, once a year, and probably nothing lighter works without devices changing the table, which bends principle 14 (todo).
+
+### Open points
+
+- Version vectors keep the counters of retired devices through joins. Pruning the components `<= cut` looks safe, but it isn't shown (todo).
+- A device ID that isn't listed yet is exempt from the counter check, so an enrolled device could poison an ID it learns before it's listed. Small, but not sure (todo).
+- Objects that wait (parent not known, table not seen yet) stay on the carrier and aren't stored on the device. Not designed (todo).
+- Fork and commit orderings, including "higher floor wins" for a resolution, are argued, not shown. The test chain has to cover them (todo).
+- Chunk size and item size are guesses (todo).
+- A device whose manifest can never equal the others' waits forever, for example when one device holds an object `<= cut` that never reaches the rest. That only stalls cleanup, but a stall nobody sees is the thing this section exists to prevent, so the ceremony screen has to name the device that isn't matching (todo).
+- A restore from backup is only noticed at the next commit (step 4). Until then the device reuses counters, as today (todo).
+- Manifests list the live entry IDs, field names and `vv`s in one place, and `tab` and `ack` show when each device catches up. Entries already show the first part.
 
 ## Password signer
 
@@ -237,7 +322,8 @@ Added to `docs/spec/vectors/`, on top of part 1's composite vault.
 - A chain of tables: creation, enrolling a device, adding a security key, rotation, revoking a device, a fork with both branches rotating and its resolution. Every table, signature and seal listed by name, and the whole chain accepted in order, in a shuffled order, and with one signature missing (rejected at the right rule).
 - FIDO assertions: ES256 and EdDSA, one with UV clear, one with a wrong challenge, one with a wrong RP ID, from a real authenticator and a software one.
 - Merge: scripted histories (concurrent field edits, delete against edit, re-seal, counter reuse) with the expected state, and the random-order property test.
-- Tombstones: an old pre-delete value replayed after the delete, to a device that has the tombstone and to a new one that got it in its first sync.
+- Revocation: a back-dated object from a revoked device arriving at a device that hadn't merged it (rejected), and the same value arriving as a re-seal from an enrolled device (accepted, even though its `vv` carries a counter of the revoked device the lagging device never saw).
+- Checkpoints: the straggler (a device offline that holds a live value, a relay that withholds the delete, the straggler re-sealing at the new epoch, the delete retired by a commit, and the re-seal arriving afterwards: the commit must not happen without the straggler's ack, and a replay of the re-seal after a commit that did include it must be rejected by rule 0); a device restored from backup across a commit; a fork where both branches rotated, resolved before and after a commit; a pre-delete value replayed to a device that has the tombstone and to a new one that got it in its first sync.
 
 ## Left for part 3
 
@@ -252,7 +338,14 @@ Added to `docs/spec/vectors/`, on top of part 1's composite vault.
 - Recovery path 1 then needs a security key. With both security keys lost, the password and two printed keys can still rebuild the recovery secret but can't sign a table, so design.md's path 1 and its four-factor setup stop working without one. Sealing `VS` to the printed keys too would fix that and bring the guessing oracle back for anyone who has a photo of one. Probably sealing to security keys only, but not sure (todo).
 - The threat model's stolen security key row says "nothing from the vault". With a key and its PIN, offline guesses at the password signer's public key become possible, limited only by Argon2id. That row needs a line.
 - The Admin signatures section gains the rule format, and says the parent table is what checks a new one.
-- The Sync section's Deletes paragraph says tombstones are dropped once every device's summary of the highest counters covers them. Part 2 has no counter summaries and keeps tombstones (see Tombstones).
+- The Sync section's Deletes paragraph says tombstones are dropped once every device's summary of the highest counters covers them. Part 2 retires them with checkpoints instead (see Checkpoints), because that rule lets a straggler bring a deleted entry back.
+- Invariants say an entry from an enrolled device is accepted under every retired epoch. With a floor it is every epoch at or above the floor.
+- Slot table forks: a branch that forked before the last checkpoint is dropped without you choosing (its revocations still apply). That bends principle 15 (todo).
+- A yearly admin ceremony for the scheduled rotation. Principle 1 allows rare ceremony. The alternative, devices co-signing floor-only tables, bends principle 14.
+- Recovery: a suspended or missing device blocks a checkpoint until you re-admit or revoke it.
+- Revocation: revoked devices leave the table at the next commit.
+- The relay row of the threat model also gains manifests and the table hash and ack in summaries.
+- A device stolen after a commit has wiped the keys of epochs below the floor. That only holds if the wipe really happened, and history copies elsewhere still can't be assumed deleted, so it isn't a claim.
 - The relay row of the threat model lists device count, sync times and object counts and sizes. Carriers also see which device signed which entry and how often each entry changes (`dev`, `n` and `vv` are plaintext), and which entries were deleted.
 - The password-share sentence in the recovery section (a guess can't be checked without two more shares) is about the recovery slot only and already says so.
 - The 24-word printed form fills in what design.md lists as open.

@@ -1,6 +1,6 @@
 # Vault format, part 1: primitives, slots and recovery
 
-Draft. This is the roadmap's step 0, and `tacit-core` is written against it. Part 1 covers encoding, primitives, content keys, slots and the recovery split. The slot table's signatures, entries, version vectors and tombstones are part 2, and the section "Left for part 2" lists what this part leaves open. [design.md](../design.md) says why; this says exactly what bytes.
+Draft. This is the roadmap's step 0, and `tacit-core` is written against it. Part 1 covers encoding, primitives, content keys, slots and the recovery split. The slot table's signatures, entries, version vectors and tombstones are in [part 2](vault-format-2.md). [design.md](../design.md) says why; this says exactly what bytes.
 
 Anything not settled says (todo).
 
@@ -148,7 +148,7 @@ password-share = { "x": u8, "salt": 16 bytes, "argon": [m, t, p], "masked": 32 b
 2. Derive the recovery key pair from it and compare the public half with the recovery slot in the table. Equal means the shares were right.
 3. Unequal means a share was wrong. Sealed shares are authenticated by the HPKE tag, so only the password share can be silently wrong. The caller tries the same shares with the password share left out, if it has `k` others, and otherwise reports a wrong password.
 
-Step 2 is how a wrong password guess gets checked against the recovery slot, and it needs `k - 1` other shares. Fewer than `k` shares say nothing about `RS`, so the public key isn't an oracle for the password. That claim is about this slot only. The password signer is a separate guessing target (see "Left for part 2").
+Step 2 is how a wrong password guess gets checked against the recovery slot, and it needs `k - 1` other shares. Fewer than `k` shares say nothing about `RS`, so the public key isn't an oracle for the password. That claim is about this slot only. The password signer is a separate guessing target (see part 2).
 
 ### Re-splitting
 
@@ -170,13 +170,3 @@ Committed in `docs/spec/vectors/` as CBOR with a `.diag` text twin.
 - Argon2id: the RFC 9106 vectors.
 - Shamir: generated once from a fixed coefficient stream, checked by an independent script, so the hand-written code isn't only tested against itself.
 - Composite: a whole vault with one device slot, two factors, a password and a recovery slot, built from a fixed seed, with every object listed by name. Decoding it and opening every slot must work, and re-encoding it must give the same bytes.
-
-## Left for part 2
-
-- Slot table object: version, parent hash, the `slots` and `factors` sections, the recovery section (generation, `k`, the `x` assignments, the share objects), admin signer sets and their signatures.
-- Password signer: design.md keeps its vault secret under the UV key, so anyone holding the UV key (a device plus its PIN, a revoked device with an old epoch) can test password guesses with no shares. Sealing that secret to the security keys' factor keys instead would need a key and its PIN. Undecided.
-- Whether two printed recovery keys count as one class for the "another portable factor" rule, since both are copyable. Undecided.
-- Entries: signing, version vectors, merge, tombstones, and which epoch an entry records.
-- What a device keeps of retired epochs, and how re-sealing after rotation works.
-- The key-seal object's storage and naming on sync, since one slot per epoch means a lot of small objects.
-- The recovery key's printed form (word list, checksum), listed as open in design.md.

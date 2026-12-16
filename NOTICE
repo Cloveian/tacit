@@ -1,0 +1,46 @@
+Tacit
+Copyright (C) 2026 Clover (https://github.com/Cloveian)
+
+Tacit is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. The full text is in LICENSE.
+
+Tacit is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+
+Additional term (GNU GPL version 3, section 7(b))
+
+The following term applies, in addition to the GNU GPL, to every file in this repository that is under that licence:
+
+    The attribution "Based on Tacit by Clover (https://github.com/Cloveian)" must be preserved in every copy and derivative work, and any version with an interactive user interface must include it in the Appropriate Legal Notices that interface displays (section 5(d) of the GNU GPL).
+
+Source files refer to this notice in their header:
+
+    SPDX-License-Identifier: GPL-3.0-or-later
+    Additional terms apply under GPL section 7(b); see NOTICE.
+
+
+Third-party code
+
+Tacit Key for Wear OS is based on WearAuthn (https://github.com/fmeum/WearAuthn). The code taken from it remains under the following licence:
+
+MIT License
+
+Copyright (c) 2019 Fabian Henneke
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+

@@ -1,0 +1,95 @@
+flowchart LR
+    %% green public key (safe to sync), red private or signing key, blue content key, yellow secret that only exists while in use
+    %% solid arrows are steps (unseal, derive, decrypt, sign), dotted ones read from the slot table or use a public key to check something
+    %% beyond design.md: device + key slot combines a TPM-released wrap secret and the key's hmac-secret output through a KDF, entries use an AEAD
+    subgraph HOLD["What you hold"]
+        PIN["Device PIN"]
+        PW["Password"]
+        SKT["Security key: tap credential"]
+        SKP["Security key: PIN credential"]
+        RK["Printed recovery key"]
+    end
+
+    subgraph TPM["Device TPM (or Android Keystore)"]
+        TD["Sealed object: device slot private key"]
+        TP["Sealed object with authValue = PIN: device + PIN slot private key"]
+        TK["Sealed object: wrap secret for the device + key slot"]
+        TE["Sealed object: entry-signing private key"]
+    end
+
+    subgraph TABLE["Slot table (synced, signed by admin signers)"]
+        SPUB["Slot public keys"]
+        FPUB["Factor public keys"]
+        APUB["Admin signer public keys"]
+        EPUB["Entry-signing public keys, one per device"]
+        SEALED["Content keys, HPKE-sealed to each slot and to the recovery key"]
+        SHARES["Shares, HPKE-sealed to each factor key"]
+        PWSHARE["Password share, encrypted under Argon2id(password), no integrity check"]
+    end
+
+    %% everyday unlock
+    PIN -->|"TPM checks it, lockout counts wrong guesses"| TP
+    TD -->|"unseal while the device runs"| DPRIV["Device slot private key"]
+    TP -->|"unseal"| PPRIV["Device + PIN slot private key"]
+    SKT -->|"hmac-secret output"| KDF1["KDF"]
+    TK -->|"unseal"| KDF1
+    KDF1 --> KPRIV["Device + key slot private key"]
+
+    SEALED -.->|"sealed blobs"| DPRIV & PPRIV & KPRIV
+    DPRIV -->|"HPKE open"| IDX
+    PPRIV -->|"HPKE open"| IDX & SES & UVK
+    KPRIV -->|"HPKE open"| IDX & SES
+
+    IDX(["Index key"])
+    SES(["Session key: dropped after 5 min idle or 1 h"])
+    UVK(["UV key: wiped after each use"])
+
+    subgraph DATA["Vault entries (synced)"]
+        EIDX["Index: sites, account names, credential IDs"]
+        ESES["TOTP secrets, passwords, non-UV passkeys"]
+        EUV["UV passkeys"]
+    end
+
+    IDX -->|"decrypt"| EIDX
+    SES -->|"decrypt"| ESES
+    UVK -->|"decrypt"| EUV
+    TE -->|"unseal, sign every entry written"| DATA
+    EPUB -.->|"verify every entry received"| DATA
+
+    %% recovery
+    SKP -->|"PIN-verified hmac-secret output"| FK1["Factor private key: security key"]
+    RK -->|"derive"| FK2["Factor private key: recovery key"]
+    SHARES -.-> FK1 & FK2
+    FK1 -->|"HPKE open"| SH["Shares"]
+    FK2 -->|"HPKE open"| SH
+    PW -->|"Argon2id"| PWK["Password key"]
+    PWSHARE -.-> PWK
+    PWK -->|"decrypt"| PS["Password share"]
+    SH -->|"any 3 shares: Shamir combine"| RS["Recovery secret"]
+    PS --> RS
+    RS -->|"derive"| RPRIV["Recovery private key"]
+    SEALED -.-> RPRIV
+    RPRIV -->|"HPKE open"| IDX & SES & UVK
+
+    %% admin
+    NEWT["New slot table"] -->|"hash"| HASH["Table hash"]
+    HASH -->|"challenge"| SKP
+    SKP -->|"FIDO assertion, UV flag set, made inside the key"| SIG1["Security key signature"]
+    UVK -->|"decrypt"| VSEC["Vault secret for the password signer"]
+    PW -->|"Argon2id"| PWSIGNK
+    VSEC --> PWSIGNK["Password signing key (Ed25519)"]
+    PWSIGNK -->|"sign the hash"| SIG2["Password signature"]
+    RK -->|"derive"| RKSIGN["Recovery signing key (Ed25519)"]
+    RKSIGN -->|"sign the hash, only with another portable factor"| SIG3["Recovery key signature"]
+    SIG1 & SIG2 & SIG3 --> SIGNED["Signed slot table"]
+    APUB -.->|"each device checks the signer set before accepting"| SIGNED
+    SIGNED -->|"replaces"| TABLE
+
+    classDef pub fill:#d4f4dd,stroke:#2e7d32,color:#000
+    classDef priv fill:#fde0e0,stroke:#c62828,color:#000
+    classDef sym fill:#dde8fb,stroke:#1565c0,color:#000
+    classDef tmp fill:#fff3cd,stroke:#b8860b,color:#000
+    class SPUB,FPUB,APUB,EPUB pub
+    class DPRIV,PPRIV,KPRIV,FK1,FK2,RPRIV,PWSIGNK,RKSIGN,TD,TP,TK,TE priv
+    class IDX,SES,UVK sym
+    class KDF1,PWK,SH,PS,RS,VSEC,HASH tmp

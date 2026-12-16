@@ -60,7 +60,7 @@ The last two are the Ed25519 seeds for design.md's admin signers, from the Argon
 
 ## Content keys
 
-Three independent 32-byte keys: index, session and UV (kinds `0`, `1`, `2`). A set of the three, all made together from the CSPRNG, is an **epoch**, numbered from 1 and only going up.
+Three independent 32-byte keys: index, session and UV (kinds `0`, `1`, `2`). A set of the three, all made together from the CSPRNG, is an **epoch**, numbered from 1 and only going up. A retired epoch's keys are wiped when a checkpoint commits (part 2), and the numbers aren't reassigned.
 
 Rotation makes a new epoch with fresh keys and seals each kind to the slots that list it in their `keys` (see Slots), and to no others. Nothing derives a new epoch from an old one, so a key that leaks says nothing about the next epoch.
 
@@ -169,4 +169,4 @@ Committed in `docs/spec/vectors/` as CBOR with a `.diag` text twin.
 - HPKE: the RFC 9180 appendix A vectors for the exact suite, run against the primitive wrapper.
 - Argon2id: the RFC 9106 vectors.
 - Shamir: generated once from a fixed coefficient stream, checked by an independent script, so the hand-written code isn't only tested against itself.
-- Composite: a whole vault with one device slot, two factors, a password and a recovery slot, built from a fixed seed, with every object listed by name. Decoding it and opening every slot must work, and re-encoding it must give the same bytes.
+- Composite: a whole vault with one device slot, two factors, a password and a recovery slot, with `floor` and `next` at their starting values (part 2), built from a fixed seed, with every object listed by name. Decoding it and opening every slot must work, and re-encoding it must give the same bytes.

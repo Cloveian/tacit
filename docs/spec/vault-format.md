@@ -30,7 +30,7 @@ Anything not settled says (todo).
 | Secret sharing | Shamir over GF(2^8), by hand | See "Recovery split". Multiply and inverse are constant-time, with no log or exp tables, since the values are secret |
 | Randomness | OS CSPRNG | Nothing is seeded or reproducible outside tests |
 
-Argon2id parameters: 256 MiB, 3 passes, 1 lane, fresh 16-byte random salt per use. That is a floor, and the numbers are a guess until the prototypes say what the slowest device can take (todo). Setup raises memory toward 1 GiB and time to about 2 s on the slowest device that has to run it, as far as that device's RAM allows. Argon2id only runs for recovery, a re-split and the password signer, all rare, so slow is fine. The parameters live in the object, so a verifier uses what was written, refuses anything under the floor, and refuses anything over a hard cap (1 GiB, 10 passes, 8 lanes) so a bad table can't be a denial of service.
+Argon2id parameters: 256 MiB, 3 passes, 1 lane, fresh 16-byte random salt per use. That is a floor, and the numbers are a guess until the prototypes say what the slowest device can take (todo). Setup raises memory toward 1 GiB and time to about 2 s on the slowest device that has to run it, as far as that device's RAM allows. Argon2id only runs for recovery, a re-split and the password signer. The signer runs for every admin signature, and a rotation runs it twice (the old signer to sign, the new one to make), so slow is paid there too, but still only for admin, which is rare. The parameters live in the object, so a verifier uses what was written, refuses anything under the floor, and refuses anything over a hard cap (1 GiB, 10 passes, 8 lanes) so a bad table can't be a denial of service.
 
 Argon2id is version 1.3 with a 32-byte output and no secret or associated data. X25519 scalars made from derived bytes are clamped as RFC 7748 says.
 
@@ -60,7 +60,7 @@ The last two are the Ed25519 seeds for design.md's admin signers, from the Argon
 
 ## Content keys
 
-Three independent 32-byte keys: index, session and UV (kinds `0`, `1`, `2`). A set of the three, all made together from the CSPRNG, is an **epoch**, numbered from 1 and only going up. A retired epoch's keys are wiped when a checkpoint commits (part 2), and the numbers aren't reassigned.
+Four independent 32-byte keys: index, session, UV and vault secret (kinds `0` to `3`). Kinds `0` to `2` encrypt content. Kind `3` is the vault secret `VS` the password signer is made from (part 2), and nothing is ever encrypted under it. A set of the four, all made together from the CSPRNG, is an **epoch**, numbered from 1 and only going up. A retired epoch's keys are wiped when a checkpoint commits (part 2), and the numbers aren't reassigned.
 
 Rotation makes a new epoch with fresh keys and seals each kind to the slots that list it in their `keys` (see Slots), and to no others. Nothing derives a new epoch from an old one, so a key that leaks says nothing about the next epoch.
 
@@ -84,7 +84,7 @@ slot = {
   "id":    16 random bytes,
   "kind":  "device" | "device-pin" | "device-key" | "device-key-pin" | "recovery",
   "pub":   32 bytes,
-  "keys":  array of key kinds (0, 1, 2) this slot is sealed,
+  "keys":  array of key kinds (0 to 3) this slot is sealed,
   "needs": array of factor IDs   ; informational, what the policy says opens it
 }
 ```
@@ -108,7 +108,7 @@ One per slot, per kind, per epoch:
 ```
 sealed = {
   "t": "key-seal", "v": 1, "vault": ...,
-  "epoch": u64, "kind": 0|1|2, "slot": slot ID,
+  "epoch": u64, "kind": 0|1|2|3, "slot": slot ID,
   "enc": 32 bytes,       ; HPKE encapsulated key
   "ct":  48 bytes        ; 32-byte key plus 16-byte tag
 }
@@ -122,7 +122,7 @@ The recovery secret `RS` is 32 random bytes, made fresh on every split.
 
 ### Recovery slot
 
-The recovery slot's key pair is derived, not random: `scalar = HKDF(RS, "recovery slot key", vault, generation)`. Its public half is a normal `recovery` slot in the slot table with `keys` of all three kinds, and the content keys are sealed to it like any other slot. Whoever rebuilds `RS` can open them, and nobody else can.
+The recovery slot's key pair is derived, not random: `scalar = HKDF(RS, "recovery slot key", vault, generation)`. Its public half is a normal `recovery` slot in the slot table with `keys` of all four kinds, and the keys are sealed to it like to any other slot. Whoever rebuilds `RS` can open them, and nobody else can.
 
 The **generation** is a number in the recovery section of the slot table. It goes up by one on every re-split.
 

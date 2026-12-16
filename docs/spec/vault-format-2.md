@@ -29,7 +29,6 @@ Objects signed with a device key or an admin signer leave `sig` out when they're
 | `table cosign` | `table-sig` from a device |
 | `entry signature` | `entry` |
 | `summary signature` | `summary` |
-| `vault secret seal` | HPKE seal of the vault secret (context: vault ID, password generation, factor ID) |
 
 ## Slot table
 
@@ -40,7 +39,7 @@ slot-table = {
   "parent":  32 bytes | null,     ; null only at ver 1
   "merged":  32 bytes | null,     ; the other branch, only in a fork resolution
   "epoch":   u64,                 ; current key epoch
-  "epochs":  [ { "n": u64, "ck": [32 bytes, 32 bytes, 32 bytes] } ],   ; only epochs at or above floor.ep
+  "epochs":  [ { "n": u64, "ck": [32 bytes, 32 bytes, 32 bytes, 32 bytes] } ],   ; one per key kind, only epochs at or above floor.ep
   "floor":   { "ep": u64, "cut": vv, "live": [32 bytes] },   ; last committed checkpoint, see Checkpoints
   "next":    { "ep": u64, "cut": vv } | null,                ; an open checkpoint
   "devices": [ device ],
@@ -48,7 +47,7 @@ slot-table = {
   "factors": [ factor ],
   "signers": [ signer ],
   "rule":    [ { "pw": 0|1, "sk": u8, "port": u8 } ],
-  "pwd":     { "gen": u64, "salt": 16 bytes, "argon": [m, t, p], "vs": [ { "factor": id, "enc": 32 bytes, "ct": 48 bytes } ] },
+  "pwd":     { "salt": 16 bytes, "argon": [m, t, p] },   ; the password signer's salt and parameters
   "recovery": { "gen": u64, "k": u8, "slot": slot ID,
                 "sealed": [ { "factor": id, "seal": share-seal } ], "pw": password-share }
 }
@@ -102,7 +101,7 @@ A table is only well-formed if every element has `port >= 1` and `sk <= port`, s
 | `{pw: 0, sk: 0, port: 3}` | recovery path 2 |
 | `{pw: 0, sk: 1, port: 1}` | the labelled floor, only when setup was told so |
 
-Two printed recovery keys are two factors, as design.md's four-factor setup assumes, and the rule doesn't ask for a security key on path 2. It doesn't need to: path 2 takes three portable factors, so photos of both printed keys reach only two, and the third has to be a security key with its PIN. That only holds while a vault has at most two printed keys, so setup shouldn't offer a third (todo, design.md doesn't say). If it ever has to, `sk: 1` on the path 2 element says the same thing in the table. Path 1 has no such floor: the password and photos of both printed keys satisfy `{pw: 1, sk: 0, port: 2}` with no security key, so a phished password is then enough. Probably `sk: 1` there too, and it ties to the password signer: with `VS` sealed only to security keys, path 1 without one can't sign a table anyway (todo, decided together with that).
+Two printed recovery keys are two factors, as design.md's four-factor setup assumes, and the rule doesn't ask for a security key on path 2. It doesn't need to: path 2 takes three portable factors, so photos of both printed keys reach only two, and the third has to be a security key with its PIN. That only holds while a vault has at most two printed keys, so setup shouldn't offer a third (todo, design.md doesn't say). If it ever has to, `sk: 1` on the path 2 element says the same thing in the table. Path 1 has no such floor: the password and photos of both printed keys satisfy `{pw: 1, sk: 0, port: 2}` with no security key, so a phished password is then enough to administer. Anyone holding two portable factors and a guessed password share can already rebuild the recovery secret, which opens everything, so the rule stays as design.md has it. Probably right, but whether to add `sk: 1` there anyway is open (todo).
 
 ### Accepting a table
 
@@ -119,13 +118,13 @@ A device keeps the tables it has accepted from its **prune point** on (see Check
 
 An accepted table that descends from the current one becomes current. One that is an ancestor of the current table is old and is ignored, which is how a relay serving old tables gets caught. Any other accepted table is on a different branch. That is a fork, whether it forked one version back or ten.
 
-**Well-formed:** IDs are unique within their section, and every ID a table refers to (a signer's `factor`, a device's `slots`, `recovery.slot`) is in it, and a fido or recovery-key signer's factor has the matching kind. `epoch` is the parent's, or the parent's plus one with a matching entry added to `epochs`. `floor` is the parent's, or in a commit the parent's `next` with the `live` its acks name, never lower, and `floor.ep <= epoch`. `epochs` holds exactly the epochs from `floor.ep` up. `next` is null, or the parent's `next` carried along unchanged, or new with `ep` equal to the table's own `epoch` and `cut` at least `floor.cut`. `pwd.gen` and `recovery.gen` stay or go up by one, and a recovery `gen` increase comes with an `epoch` increase (part 1, re-splitting). The Argon2id parameters in `pwd` and `recovery.pw` are between part 1's floor and cap. `rule` is valid as under the admin rule above, and all arrays are sorted.
+**Well-formed:** IDs are unique within their section, and every ID a table refers to (a signer's `factor`, a device's `slots`, `recovery.slot`) is in it, and a fido or recovery-key signer's factor has the matching kind. `epoch` is the parent's, or the parent's plus one with a matching entry added to `epochs`. `floor` is the parent's, or in a commit the parent's `next` with the `live` its acks name, never lower, and `floor.ep <= epoch`. `epochs` holds exactly the epochs from `floor.ep` up. `next` is null, or the parent's `next` carried along unchanged, or new with `ep` equal to the table's own `epoch` and `cut` at least `floor.cut`. At most one password signer is listed. A table that raises `epoch` replaces it with a new one, since `VS` is new, or lists none if every signature on it is from an element with `pw: 0` (see Password signer). Any other table carries the parent's password signer and `pwd` unchanged, except when it adds one after none (signed by a `pw: 0` element, and the new signer signs it too, rule 6). `recovery.gen` stays or goes up by one, and a recovery `gen` increase comes with an `epoch` increase (part 1, re-splitting). The Argon2id parameters in `pwd` and `recovery.pw` are between part 1's floor and cap. `rule` is valid as under the admin rule above, and all arrays are sorted.
 
 ### Forks
 
-- A device marked `revoked` on a branch other than the current one is revoked at once, if the branch's signatures also satisfy an element of the **current** table's `rule` using signers still listed in the current table. Revoking early is safe, and rule 7 keeps it from being undone. Without the second condition, an admin quorum that was removed could sign a sibling of an old table that revokes everybody, and it would stick for good. A branch that fails the condition just waits like everything else.
+- A device marked `revoked` on a branch other than the current one is revoked at once, if the branch's signatures also satisfy an element of the **current** table's `rule` using signers still listed in the current table, with the password counted as met. Revoking early is safe, and rule 7 keeps it from being undone. Without the second condition, an admin quorum that was removed could sign a sibling of an old table that revokes everybody, and it would stick for good. The password is counted as met because every rotation replaces the password signer, so a sibling branch that rotated never carries the current one. Every element still needs a portable factor, so a removed security key alone can't pass. A branch that fails the condition just waits like everything else.
 - Everything else on either branch waits. The device keeps using the table it already accepted, shows the fork, and doesn't adopt either side.
-- Resolving is an admin action: a table with `parent` set to the branch you chose, `merged` set to the other, and `ver` the larger of the two plus one. Rule 7 makes it keep every revocation from both, and it is signed by the chosen parent's rule.
+- Resolving is an admin action: a table with `parent` set to the branch you chose, `merged` set to the other, and `ver` the larger of the two plus one. Rule 7 makes it keep every revocation from both, and it is signed by the chosen parent's rule. A device holds the table of every valid branch it has seen, so it can open that branch's seals of `VS` if it has a `device-key-pin` slot there, and signs with that branch's password signer. A resolution that rotates then lists a new one like any other rotation.
 - If both branches rotated, so both are at epoch `n + 1`, the two key sets share a number. The resolution lists both in `epochs` (two entries with the same `n` and different `ck`, sorted by `n` then `ck`), a value tries each key it holds for that number (the commitment in part 1 makes the wrong one fail closed), and the resolution itself rotates to a fresh epoch so everything gets re-sealed. Probably right, but not sure it's the simplest way to do it (todo).
 
 ## Epochs after rotation
@@ -162,7 +161,7 @@ entry = {
   "del":  vv | null,                      ; tombstone
   "sig":  64 bytes
 }
-value = { "f": text, "k": 0|1|2, "ep": u64, "vv": vv, "ct": ciphertext }   ; ct is part 1's
+value = { "f": text, "k": 0|1|2, "ep": u64, "vv": vv, "ct": ciphertext }   ; ct is part 1's, kind 3 is never used for content
 vv    = [ [device ID, u64], ... ]       ; sorted by device ID, zero counters left out
 ```
 
@@ -305,15 +304,21 @@ A scheduled rotation (every 12 months by default, user-set) is one admin table t
 
 ## Password signer
 
-This replaces design.md's version, which keeps `VS` under the UV key (todo, see the changes at the end). The vault secret `VS` is 32 random bytes, made fresh whenever the password changes or a security key is removed.
+The password signer changes design.md (see the changes at the end). Its extra input, the vault secret `VS`, is the fourth key kind from part 1: kind `3`, 32 random bytes made with every epoch next to the three content keys. It has its own entry in `ck`, is sealed like a content key (label `content-key seal`), and nothing is ever encrypted under it. A device opens it only for an admin action and wipes it afterwards, like the UV key.
 
 - The signer's seed is `HKDF(Argon2id(password, salt, params) || VS, "password signer", vault, 32 bytes)`, and its public half is in `signers` as `kind: "password"`. The salt and parameters are in `pwd`, new every time.
-- `VS` is sealed to each security-key factor key (HPKE, label `vault secret seal`) and listed in `pwd.vs`. It is not sealed to the recovery key factor, and not stored under any content key.
-- Signing needs the password, and a security key with its PIN to open `VS`. Everyday admin needs both anyway (`{pw: 1, sk: 1}`).
-- Nobody can test a password guess against the public key without `VS`. Under design.md's version anyone holding the UV key could do that offline, including a phone thief who watched the PIN and a revoked device with an old epoch. Here they also need a security key with its PIN (or a copy of `VS` that left the key some other way).
-- Adding a security key seals `VS` to its factor key in the same table. Removing one replaces `VS`, so the password signer and the recovery split change in that same table. The removed key's copy of `VS` would otherwise still be useful.
-- A password with two printed recovery keys and no security key can't sign the password signer, so recovery path 1 needs a security key. Path 2 doesn't use the password signer, so it still works (see the changes list below).
-- A stolen security key with its PIN is a guessing oracle for the password: `VS` plus the public half of the signer is enough to test guesses offline, and only Argon2id slows that down. That is the trade for closing the same hole for a device holder.
+- `VS` is sealed only to `device-key-pin` slots and to the recovery slot. The default `keys` are `[2, 3]` for a `device-key-pin` slot and `[0, 1, 2, 3]` for the recovery slot, and no other slot lists `3`. The slot-matrix tests assert that.
+- Whoever opens `VS` derives the public key from a password guess and compares it with the one in the table. A mismatch means the password is wrong, since `VS` is authenticated by the seal and `ck`.
+- Every table that raises `epoch` replaces the password signer with a new one, because `VS` is new, and the new one signs the table (acceptance rule 6). The old one leaves `signers` in the same table. So a revocation, the scheduled rotation, a re-split and a fork resolution each need the password.
+- A rotation signed without the password (path 2 after a forgotten password, or the labelled floor) can't make a signer, so it lists none. The elements with `pw: 1` can't be satisfied until a table signed by a `pw: 0` element lists a new password signer, which also signs it. A recovery by path 2 re-splits, which sets a new password, so it lists one anyway. Probably right, but not sure the floor should be able to rotate at all without it (todo).
+- Path 1 (password and two portable factors) rebuilds the recovery secret, which opens `VS` through the recovery slot, so it works without a security key. Path 2 needs no password signer.
+- Adding or removing a factor, or changing the password, is a re-split, which rotates (part 1), so it makes a new `VS` and a new signer. A removed key's slots leave the table. Enrolling a device or pairing a key is an admin action that already has `VS` open, so it seals the current `VS` to the new slots. A revoked device's copy dies with the epoch.
+- Everyday admin only works on a device that has a `device-key-pin` slot for the security key being used. That slot gives the fresh UV unlock and `VS` in the same touch, so a backup key that was never paired with a phone can't do admin from the phone. It can from the desktop, or with the other key.
+- Who can test a password guess offline: anyone who can open a `device-key-pin` slot (the device, the key and its PIN), and anyone who can rebuild the recovery secret (three shares). Under design.md's version it was anyone holding the UV key, a phone thief who watched the PIN included. Part 1's rebuilding step already lets anyone with two portable factors check a guess against the recovery slot, and two photos of printed keys are such a pair. A stolen enrolled device with its key and PIN is one portable factor plus a device, which is a little below that line, and the threat model has to say so.
+- A device that once opened `VS` keeps its copy and the old public key, and can test guesses until the password changes. A revoked or stolen device is such a device, and history copies can't be assumeed deleted (todo, probably acceptable).
+- Argon2id cost is the only thing limiting all of those, and part 1's numbers are a guess (todo).
+- Losing the last device that has a `device-key-pin` slot leaves path 1 (or the floor) as the only way to administer, so setup should keep two such devices. design.md's setup minimum says two enrolled devices, not two that are paired with a key (todo).
+- The device + key slot isn't specified until part 3, so this rests on it. Every platform has to be able to hold one: Windows through `webauthn.dll`, Android over NFC (todo, the prototypes check it).
 
 ## Recovery key, printed form
 
@@ -338,9 +343,13 @@ Added to `docs/spec/vectors/`, on top of part 1's composite vault.
 
 ## Changes to design.md (todo)
 
-- The Password row of the admin signer table: `VS` is sealed to the security keys' factor keys instead of stored under the UV key, so guessing needs a key and its PIN, not just a device.
-- Recovery path 1 then needs a security key. With both security keys lost, the password and two printed keys can still rebuild the recovery secret but can't sign a table, so design.md's path 1 and its four-factor setup stop working without one. Sealing `VS` to the printed keys too would fix that and bring the guessing oracle back for anyone who has a photo of one. Probably sealing to security keys only, but not sure (todo).
-- The threat model's stolen security key row says "nothing from the vault". With a key and its PIN, offline guesses at the password signer's public key become possible, limited only by Argon2id. That row needs a line.
+- The Password row of the admin signer table: `VS` is a fourth key kind, made with every epoch and sealed only to the device + key-with-PIN slots and the recovery slot, instead of stored under the UV key. Every table that raises the epoch lists a new password signer.
+- Factors: "everyday admin needs the password plus a portable factor" becomes a security key with its PIN, on a device that has a slot for that key.
+- The slot matrix: the device + security key with its PIN row, and the recovery row, gain the vault secret.
+- The "three independent content keys" and "opens the content keys" sentences, the "Admin never unwraps" paragraph (the approving device needs `VS` open too) and `docs/key-flow.mmd` (it still decrypts `VS` under the UV key) all assume the old design.
+- Re-splitting: a rotation remakes `VS` and the password signer.
+- The threat model's stolen enrolled device row: with a security key and its PIN as well, an offline guess at the password, limited by Argon2id. The stolen security key row: with its PIN and a photo of a printed key (or both printed keys), the same. That second one is true today and isn't written down anywhere (principle 11).
+- The threat model's stolen phone row says "never admin". Under design.md's version the phone's UV key also gave an offline guess at the password. Part 2 removes that.
 - The Admin signatures section gains the rule format, and says the parent table is what checks a new one.
 - The Sync section's Deletes paragraph says tombstones are dropped once every device's summary of the highest counters covers them. Part 2 retires them with checkpoints instead (see Checkpoints), because that rule lets a straggler bring a deleted entry back.
 - Invariants say an entry from an enrolled device is accepted under every retired epoch. With a floor it is every epoch at or above the floor.

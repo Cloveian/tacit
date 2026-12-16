@@ -102,7 +102,7 @@ A table is only well-formed if every element has `port >= 1` and `sk <= port`, s
 | `{pw: 0, sk: 0, port: 3}` | recovery path 2 |
 | `{pw: 0, sk: 1, port: 1}` | the labelled floor, only when setup was told so |
 
-Two printed recovery keys are two factors, as design.md's four-factor setup assumes. A photo of one is a copy of the other, though, so `sk: 1` on path 2 would stop any set of printed keys alone from satisfying it. Probably leave it as design.md has it, but not sure (todo).
+Two printed recovery keys are two factors, as design.md's four-factor setup assumes, and the rule doesn't ask for a security key on path 2. It doesn't need to: path 2 takes three portable factors, so photos of both printed keys reach only two, and the third has to be a security key with its PIN. That only holds while a vault has at most two printed keys, so setup shouldn't offer a third (todo, design.md doesn't say). If it ever has to, `sk: 1` on the path 2 element says the same thing in the table. Path 1 has no such floor: the password and photos of both printed keys satisfy `{pw: 1, sk: 0, port: 2}` with no security key, so a phished password is then enough. Probably `sk: 1` there too, and it ties to the password signer: with `VS` sealed only to security keys, path 1 without one can't sign a table anyway (todo, decided together with that).
 
 ### Accepting a table
 
@@ -194,7 +194,11 @@ Merge is a function of the set of objects, so the tests check the CRDT laws: mer
 
 A device that holds both a value's epoch and the current one re-seals it as soon as it can, as long as it has the value merged. Entries from devices that are still enrolled are accepted under a retired epoch while it is at or above the floor. design.md's Invariants say any retired epoch, which has to change (see the changes at the end). A revoked device's values that were merged before its revocation get re-sealed too, which is how they outlive the retired epoch (see Revocation).
 
-A re-seal keeps the original `vv`, so a device that alters the plaintext while re-sealing doesn't show up as an edit. Every enrolled device can already write anything with a fresh `vv`, so this isn't new power, only less visible. The re-sealing device's signature stays on the object, so history shows who did it. Same `vv` and a different `ct` at a higher `ep` is not flagged as a reused counter. Not sure that's right (todo).
+A re-seal keeps the original `vv`, so a device that alters the plaintext while re-sealing doesn't show up as an edit. Every enrolled device can already write anything with a fresh `vv`, so this isn't new power, only less visible. The re-sealing device's signature stays on the object, so history shows who did it.
+
+Same `vv` and a different `ct` at a higher `ep` is a re-seal, not a reused counter. A device that holds the keys of both epochs decrypts both copies when the second one arrives and compares them, and if the plaintext differs it flags that value (the field and the `vv`, so a sibling's mismatch can't hide behind the others) and names the device that signed the higher `ep` copy. The flag is kept on the device, since merge is a function of the objects and can't hold it. The higher `ep` copy is still the one kept, since the other goes at the next commit. This catches a bug in a re-seal as well as a device doing it on purpose, and costs one extra decryption per re-seal.
+
+The comparison has to run on arrival, because merge rule 1 drops the lower `ep` copy straight away. A device that never held the old key can't compare, and a re-seal that reaches a device after the commit that retired the old epoch is taken as it is. So a device re-sealing on purpose is only caught if some device holding the old key saw both copies first (todo, probably acceptable since an enrolled device can write anything with a fresh `vv`, but not sure).
 
 ### Revocation
 

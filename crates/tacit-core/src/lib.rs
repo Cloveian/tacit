@@ -3,6 +3,9 @@
 
 pub mod cbor;
 pub mod error;
+pub mod kdf;
+pub mod label;
 pub mod object;
+pub mod secret;
 
 pub use error::{Error, Result};

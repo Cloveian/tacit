@@ -11,4 +11,8 @@ workspace = true
 
 [dependencies]
 ciborium = "0.2.2"
+hkdf = "0.13.0"
+rand_core = "0.10.1"
 sha2 = "0.11.0"
+subtle = "2.6.1"
+zeroize = "1.9.2"

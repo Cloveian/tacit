@@ -4,6 +4,7 @@
 pub mod aead;
 pub mod cbor;
 pub mod error;
+pub mod hpke;
 pub mod kdf;
 pub mod label;
 pub mod object;

@@ -12,6 +12,38 @@ pub fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
+// hands out these bytes first, then zeros
+pub struct Replay(pub Vec<u8>);
+
+impl TryRng for Replay {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        let mut b = [0u8; 4];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        let mut b = [0u8; 8];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        for b in dst {
+            *b = if self.0.is_empty() {
+                0
+            } else {
+                self.0.remove(0)
+            };
+        }
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for Replay {}
+
 // xorshift so tests repeat, never anything else
 pub struct Fixed(pub u64);
 

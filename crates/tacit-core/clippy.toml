@@ -1,0 +1,23 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "tacit-core does no I/O, the platform brings it" },
+    { path = "std::fs::OpenOptions", reason = "no files in the core" },
+    { path = "std::net::TcpStream", reason = "no sockets in the core" },
+    { path = "std::net::TcpListener", reason = "no sockets in the core" },
+    { path = "std::net::UdpSocket", reason = "no sockets in the core" },
+    { path = "std::process::Command", reason = "no processes in the core" },
+    { path = "std::time::SystemTime", reason = "no clock, the caller passes one in" },
+    { path = "std::time::Instant", reason = "no clock, the caller passes one in" },
+]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "no files in the core" },
+    { path = "std::fs::read_to_string", reason = "no files in the core" },
+    { path = "std::fs::write", reason = "no files in the core" },
+    { path = "std::thread::spawn", reason = "no threads in the core" },
+    { path = "std::thread::sleep", reason = "no waiting in the core" },
+]

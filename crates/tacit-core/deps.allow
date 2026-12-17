@@ -1,0 +1,2 @@
+# direct dependencies tacit-core may have, one per line. tools/check_deps.py fails on any other
+# a new line here is a new dependency, say why in the commit

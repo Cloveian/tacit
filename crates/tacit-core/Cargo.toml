@@ -1,0 +1,12 @@
+[package]
+name = "tacit-core"
+description = "the vault format, keys, slots, recovery split, slot table and merge. pure, no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

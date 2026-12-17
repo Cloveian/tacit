@@ -17,6 +17,13 @@ impl<const N: usize> Secret<N> {
     }
 
     // filled in place so no loose copy of the bytes is left on the stack
+    pub(crate) fn build(f: impl FnOnce(&mut [u8; N])) -> Self {
+        let mut s = Secret([0u8; N]);
+        f(&mut s.0);
+        s
+    }
+
+    // same, for a fill that can fail
     pub(crate) fn fill(f: impl FnOnce(&mut [u8; N]) -> bool) -> Option<Self> {
         let mut s = Secret([0u8; N]);
         f(&mut s.0).then_some(s)

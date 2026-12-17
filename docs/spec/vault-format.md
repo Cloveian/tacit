@@ -130,7 +130,7 @@ The **generation** is a number in the recovery section of the slot table. It goe
 
 ### Shares
 
-Shamir's scheme over GF(2^8), reduction polynomial x^8 + x^4 + x^3 + x + 1 (the AES one), applied byte by byte to `RS`. The threshold `k` is stored in the table, and is 3 in v1. Each portable factor and the password get a fixed non-zero `x` (1 to 255), stored with them. The coefficients above the secret come from the CSPRNG for every split. A share is `(x, 32 bytes of y)`. Splitting and rebuilding reject `x = 0`, a repeated `x`, and `k` larger than the number of *dih*stinct `x`.
+Shamir's scheme over GF(2^8), reduction polynomial x^8 + x^4 + x^3 + x + 1 (the AES one), applied byte by byte to `RS`. The threshold `k` is stored in the table, and is 3 in v1. Each portable factor and the password get a fixed non-zero `x` (1 to 255), stored with them. The coefficients above the secret come from the CSPRNG for every split. A share is `(x, 32 bytes of y)`. Splitting and rebuilding reject `x = 0`, a repeated `x`, and `k` below 2 or larger than the number of *dih*stinct `x`.
 
 A portable factor's share is HPKE-sealed to its factor key:
 

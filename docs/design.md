@@ -29,13 +29,14 @@ Every factor, or combination of factors, is a slot holding an X25519 key pair. T
 
 Because sealing needs only public keys, any admin-authorised device can rotate keys, enrol a device or add a factor without the other factors being present. A device's TPM slot can be resealed to from anywhere, and only that device can open it.
 
-There are three independent content keys. "Layers" describe how they're used day to day; there is no cryptographic nesting.
+There are three independent content keys, and a fourth secret that only the password signer uses (the vault secret, see Admin signatures). "Layers" describe how they're used day to day; there is no cryptographic nesting.
 
 | Key | Opens | Sealed to (default) | Floor |
 |---|---|---|---|
 | Index | Which entries exist (sites, account names, credential IDs, labels). No secrets. | Each device's TPM or Android Keystore slot, open whenever the device is running, so entry lists and passkey pickers need no unlock | Each device's OS-keyring slot |
 | Session | TOTP secrets, passwords, passkeys not marked UV | Slots combining a device with its PIN or a security key tap; stays open until 5 minutes pass without use or 1 hour passes since unlock, whichever comes first (both user-set) | Each device's slot alone, labelled as no verification |
 | UV | Passkeys marked UV (the default for synced passkeys) | Slots needing a fresh factor per use; the key is wiped after each use | The session slots, but then UV is never reported (see Invariants) |
+| Vault secret | Nothing. It is an input to the password admin signer. | The slots that need the device and a security key with its PIN, and the recovery slot; wiped after each admin action | None |
 
 Changes to the slot table are approved by signatures made inside the admin factors (see Admin signatures), so admin has no key of its own and no device holds a secret that can approve one.
 
@@ -50,9 +51,9 @@ Changes to the slot table are approved by signatures made inside the admin facto
 
 TOTP is content and can't be a factor: verifying a code needs the secret, so it cannot protect anything.
 
-Everyday admin needs the password plus a portable factor, a security key with its PIN (see Admin signatures). A device plus its PIN is enough for session and UV, but not for admin, so a stolen device with a shoulder-surfed PIN can't take over the vault.
+Everyday admin needs the password plus a portable factor, a security key with its PIN, used on a device that has a slot for that key (see Admin signatures). A device plus its PIN is enough for session and UV, but not for admin, so a stolen device with a shoulder-surfed PIN can't take over the vault.
 
-A slot or admin signer set that includes the printed recovery key always needs a second portable possession factor as well. The recovery key has no PIN of its own, and a photo of it is enough to use it.
+A slot or admin signer set that includes the printed recovery key always needs a second portable possession factor as well. The recovery key has no PIN of its own, and a photo of it is enough to use it. It is printed as 24 words from the BIP-39 list (256 bits plus the checksum that format has), and setup has you type it back before it counts as saved. A vault has at most two printed recovery keys, so photos of them alone never reach the recovery threshold.
 
 ### How factors combine
 
@@ -88,7 +89,7 @@ Sealing to a factor needs only its public key, so the factor doesn't have to be 
 
 #### Recovery secret, 3 of n
 
-A recovery secret opens the content keys. It is split with Shamir's scheme so that any three shares rebuild it, and each portable factor's share is sealed to its factor key.
+A recovery secret opens the content keys and the vault secret. It is split with Shamir's scheme so that any three shares rebuild it, and each portable factor's share is sealed to its factor key.
 
 The password's share is encrypted under Argon2id(password) with no integrity check. A wrong password simply yields a wrong share, and a guess can't be checked without two more shares, so offline guessing needs two other factors first.
 
@@ -101,6 +102,8 @@ Re-splitting makes a fresh recovery secret, splits it, seals the shares to the f
 It needs an unlocked device, an admin signature and the password, since every share is new, the password's included. The everyday admin signature asks for the password anyway.
 
 A removed factor or an old password stops working for everything written afterwards, because its share is a point on a split that no longer protects anything new.
+
+A re-split also rotates all keys, which remakes the vault secret and with it the password signer (see Admin signatures), so it signs with the new password.
 
 #### Security keys, two credentials each
 
@@ -119,14 +122,16 @@ The default slots, and the smallest set of things an attacker needs to open each
 | Device (TPM or Android Keystore) | Index | Code running as you on that device |
 | Device + PIN (TPM PIN, or the phone's lock screen) | Index, session; UV per use | That device and its PIN |
 | Device + security key tap | Index, session | That device and the key |
-| Device + security key with its PIN | UV per use | That device, the key and the key's PIN |
-| Recovery secret: any three shares (the password, each portable factor) | Index, session, UV | The password and two portable factors, or three portable factors, with each key's PIN |
+| Device + security key with its PIN | UV per use, and the vault secret for each admin action | That device, the key and the key's PIN |
+| Recovery secret: any three shares (the password, each portable factor) | Index, session, UV, vault secret | The password and two portable factors, or three portable factors, with each key's PIN |
 
 `tacit-core` checks these claims in its tests. They build the slot table each policy produces and assert, for example:
 
 - that the password and one portable factor never reach a slot or the recovery threshold;
 - that no admin signer set is made of device factors;
-- that every slot and signer set containing the recovery key has another portable factor.
+- that every slot and signer set containing the recovery key has another portable factor;
+- that only the device + key-with-PIN slots and the recovery slot hold the vault secret;
+- that a vault has at most two printed recovery keys, so photos of them alone never reach the recovery threshold.
 
 A policy change that breaks a row of the threat model then fails the build.
 
@@ -137,7 +142,7 @@ The slot table lists admin signers: public keys whose private halves never leave
 | Signer | How it signs |
 |---|---|
 | Security key | A FIDO assertion from its PIN-protected credential, with the hash of the new slot table as the challenge. Devices check the relying party ID, that the PIN-verified (UV) flag is set, that the challenge is the table hash, and the signature. |
-| Password | An Ed25519 key *dih*rived from Argon2id(password) together with a random secret stored in the vault under the UV key. A key from the password alone would put its public key in the synced slot table, open to offline guessing. With the vault secret, guessing needs the vault's content keys first, and admin still needs a security key with its PIN. Changing the password replaces this one signer. |
+| Password | An Ed25519 key *dih*rived from Argon2id(password) together with the vault secret, a fourth key made with every epoch and sealed only to the slots that need the device and a security key with its PIN, and to the recovery slot. A key from the password alone would put its public key in the synced slot table, open to offline guessing. With the vault secret, guessing needs one of those slots (the device, a security key and its PIN) or three recovery shares. Every rotation makes a new vault secret, so it replaces this signer, and the new one signs that table. |
 | Printed recovery key | An Ed25519 key *dih*rived from the recovery key. It is exposed on the device that uses it, which is acceptable because recovery is rare and it doesn't count alone. |
 
 | Signer set (default) | Used for |
@@ -146,11 +151,13 @@ The slot table lists admin signers: public keys whose private halves never leave
 | Password + any two portable factors | Recovery path 1 |
 | Any three portable factors | Recovery path 2 |
 
-The floor is one security key with its PIN, without the password, labelled.
+The floor is one security key with its PIN, without the password, labelled. A rotation signed without the password, by the floor or by recovery path 2, can't make a password signer, so it lists none until a table signed without the password adds one. Path 2 sets a new password anyway.
+
+A table is checked against the signers and the rule of the table it replaces, never its own, so a table can't vouch for itself. Which combinations of signers satisfy it is the rule in the table, and the sets above are its default elements.
 
 Platforms *dih*fer in who builds the signed client data (Windows and iOS build it themselves), so each signature is stored together with its client data. Devices verify both ES256 and EdDSA, since keys differ.
 
-Admin never unwraps content keys, devices that already hold them do. Sealing to slots needs only public keys, so enrolment and rotation need the approving device's index, session and UV keys open, plus admin signatures. The UV key is wiped after each use, so they include a fresh UV unlock.
+Admin never unwraps content keys, devices that already hold them do. Sealing to slots needs only public keys, so enrolment and rotation need the approving device's index, session and UV keys open, plus admin signatures. The UV key is wiped after each use, so they include a fresh UV unlock, and anything signed with the password also needs the vault secret open, which comes from a slot that needs the device and a security key with its PIN (or from the recovery slot).
 
 The confirmation in front of an export is a policy and audit gate in `tacitd`, and is described that way: exports need the content keys, which an unlocked device already holds.
 
@@ -215,15 +222,15 @@ On Windows the same design maps as follows:
 These hold at every setting.
 
 - The vault is always encrypted, and sync is always end-to-end encrypted.
-- The slot table is signed by a valid set of admin signers and carries a version number that only goes up. Each device remembers the highest version it has seen and rejects older or unsigned tables.
+- The slot table is signed by a valid set of the admin signers of the table it replaces, and carries a version number that only goes up. Each device remembers the highest version it has seen and rejects older or unsigned tables.
 - Every entry is signed by the device that wrote it, with a signing key listed in the slot table, and records the key epoch it was written under.
-- Devices accept no entry from a revoked device that they haven't already merged. An entry from a device that is still enrolled is accepted even under a retired epoch, and the first device that holds the current epoch re-seals it.
+- Devices accept no entry from a revoked device that they haven't already merged. An entry from a device that is still enrolled is accepted even under a retired epoch, as long as that epoch is at or above the floor (see Checkpoints under Sync), and the first device that holds the current epoch re-seals it.
 - Secrets never enter the index.
 - The site shown in a sign-in prompt comes from the request, never from the index.
 - UV is reported only after a fresh verification by a non-weak factor, whatever the settings.
 - If a site requires UV for a passkey not marked UV, Tacit asks for a fresh factor and only then signs, with UV set. It never signs with UV unverified.
 - A password is never a slot on its own.
-- `tacitd` drops the session key from memory when either session timeout runs out, and drops the session and UV keys when the device locks, suspends or hibernates. The daemon enforces this; the TPM knows nothing about screen locks.
+- `tacitd` drops the session key from memory when either session timeout runs out, and drops the session and UV keys when the device locks, suspends or hibernates. The vault secret is dropped after each admin action. The daemon enforces this; the TPM knows nothing about screen locks.
 
 ### Changing security settings
 
@@ -251,7 +258,7 @@ The approving device must be sure the request it approves came from the device i
 1. You start enrolment on an existing device, which then accepts one request for a few minutes. Requests at any other time are dropped without a prompt.
 2. The new device creates its keys (slot key pairs and an entry-signing key) and sends a request over the relay or local network.
 3. Both devices show a six-digit code, and you approve on the existing device only if they match. A mismatch aborts enrolment and warns that someone may be interfering.
-4. Approving is an admin action. The exsting device adds the new device to the slot table, you sign it with the admin factors, and the existing device seals the index, session and UV keys to the new device's slots.
+4. Approving is an admin action. The exsting device adds the new device to the slot table, you sign it with the admin factors, and the existing device seals the index, session and UV keys to the new device's slots. Any slot that needs the device and a security key with its PIN gets the vault secret as well.
 
 The code is derived with a commitment, as in Bluetooth's numeric comparison. The new device first sends a hash of its public keys and a random value. The existing device replies with its own random value, and only then does the new device reveal its keys and value.
 
@@ -270,8 +277,8 @@ Recovery is redundancy instead: at least two independent factors in each categor
 | Category | Minimum | Works on a new device |
 |---|---|---|
 | Knowledge | Password, plus a PIN on each device | Only the password |
-| Portable possession | Two hardware security keys and the printed recovery key, stored apart; four recommended | All of them |
-| Device | Two enrolled devices | Neither, by definition |
+| Portable possession | Two hardware security keys and the printed recovery key, stored apart; four recommended, and never more than two printed recovery keys | All of them |
+| Device | Two enrolled devices, each with a slot for a security key | Neither, by definition |
 
 A new device can recover by either path:
 
@@ -294,6 +301,8 @@ A recovering device can't tell whether the slot table it receives is current, be
 - if any enrolled device is reachable, the recovering device asks it to co-sign the table, and treats the table as provisional until it has;
 - if none is, recovery suspends every other device and rotates all keys. Suspended devices get nothing until you re-admit each one by name, with its last-seen time shown.
 
+A suspended or missing device can't acknowledge a checkpoint (see Sync), so it blocks cleanup until you re-admit or revoke it.
+
 By default setup doesn't finish until this minimum is met, and dropping below it asks for a replacement. The floor is a warning only.
 
 ### Revocation
@@ -302,7 +311,7 @@ Revocation only protects what is written afterwards. A revoked device or lost ke
 
 After losing a device or key:
 
-1. revoke it and rotate the keys, protecting everything written from now on; new entries signed by the revoked device are rejected from then on;
+1. revoke it and rotate the keys, protecting everything written from now on; a device that has accepted the revoking table rejects every entry signed by the revoked device that it hasn't already merged, and the revoked device leaves the table at the next checkpoint;
 2. rotate the secrets themselves at the sites (passwords, TOTP seeds, synced passkeys). The app gives a checklist of entries the lost item could reach.
 
 A relay can delay a revocation by withholding the new slot table, so other devices keep writing under old keys until they see it. Those entries aren't lost: they are re-sealed under the new epoch once it reaches them, but the revoked device can read them until then.
@@ -311,7 +320,7 @@ Syncing over more than one path (e.g. Syncthing alongside the relay) limits this
 
 A lost or compromised security key or recovery key is removed from the admin signers, along with its slots and factor key, by a table signed with the remaining factors. The recovery secret is then re-split without it. No device needs re-enrolling, because no admin secret ever left the factors.
 
-Changing a compromised password re-splits the recovery secret and replaces the password signer. It needs the old password, one security key with its PIN, and the new password, and no other factor.
+Changing a compromised password re-splits the recovery secret, rotates the keys and replaces the password signer. It needs the old password, one security key with its PIN, and the new password, and no other factor.
 
 ### Sync
 
@@ -333,7 +342,15 @@ Each entry carries a version vector, one counter per device, inside its signed d
 
 Deletes leave a signed tombstone with its own version vector, so a device that was offline can't sync the entry back in.
 
-Each device periodically publishes a signed summary of the highest counters it has seen, and a tombstone is dropped once every enrolled device's summary covers it. Suspended and revoked devices don't count.
+A tombstone is kept until a checkpoint retires it (see Checkpoints). Dropping one because every device's summary of the highest counters covers it isn't safe: a device that missed the delete can re-seal the value under a new epoch, and once the tombstone is gone the re-seal brings the entry back.
+
+#### Checkpoints
+
+Everything that would otherwise only ever grow is retired together by a checkpoint: tombstones, old key epochs, old slot tables and revoked devices.
+
+An admin table opens one by recording a cut, the highest counter it has merged from each device. Every device then works out what is still live below the cut and acknowledges it in its summary (a signed note each device publishes now and then, with the hash of the table it is on), and a table commits it only when every device that isn't revoked has acknowledged the same thing. After a commit, nothing below the cut that wasn't in what was acknowledged is accepted, so a relay replaying an old value, or a device that missed a delete, can't bring an entry back. The keys of epochs below the new floor are wiped.
+
+A suspended or missing device can't acknowledge, so it blocks the commit until you re-admit or revoke it, and the screen names it. A rotation opens the next checkpoint and commits the last one, and the app prompts for one on a schedule, every 12 months by default and user-set. How often, and whether it is an admin ceremony at all, is open (todo).
 
 #### Slot table forks
 
@@ -342,7 +359,9 @@ Each slot table names the hash of the table it replaces, and its version is that
 - revocations from either branch take effect at once, since applying a revocation early is safe;
 - everything else waits, and the fork is shown to you. Resolving it is an admin action that signs a new table naming the branch you chose.
 
-If both branches rotated keys, the losing branch's epoch is retired by the resolution. Entries written under it by enrolled devices are re-sealed as described in Invariants.
+If both branches rotated keys, the resolution keeps both key sets until it has rotated again, so nothing written under either becomes unreadable, and entries written under them by enrolled devices are re-sealed as described in Invariants.
+
+What happens to a fork that branched before the last checkpoint is open (todo).
 
 ### Passkey flags
 
@@ -402,7 +421,7 @@ It is a domain the project controls. Apple's API only accepts IDs listed in the 
 
 ### Assets
 
-- Vault secrets: TOTP secrets, passwords, synced passkeys
+- Secrets in the vault: TOTP secrets, passwords, synced passkeys
 - Passkeys bound to hardware security keys
 - The index (a list of where you have accounts)
 - The release signing keys
@@ -413,13 +432,13 @@ It is a domain the project controls. Apple's API only accepts IDs listed in the 
 |---|---|
 | Steals a powered-off device or its disk | Nothing, assuming full-disk encryption unlocked by a passphrase or TPM + PIN; TPM-only auto-unlock is weaker, and setup labels it. Keys are sealed to the TPM and the PIN is guess-limited by it (given non-empty lockout authorisation). Without full-disk encryption, the index. A hibernated device counts as powered off only because the vault is locked before hibernation and swap is encrypted. |
 | Steals an unlocked phone, or a phone after watching its PIN | Session and UV: TOTP codes, passwords and every synced passkey, until the phone is revoked. Never admin, which needs a portable factor. The phone's PIN is typed often and in public, so this is likelier than the desktop equivalent. |
-| Steals a hardware security key | Nothing from the vault: every slot it is part of also needs its PIN, which the key blocks after 8 wrong tries, or an enrolled device, and admin and the recovery secret need further factors besides (see Slot matrix). Exception: Tacit Key on a watch taken while its PIN mode is active counts as the key with its PIN, for one use within 5 minutes of activation. The key's own passkeys are as safe as the key's protections (PIN, touch, lock state). |
+| Steals a hardware security key | Nothing from the vault: every slot it is part of also needs its PIN, which the key blocks after 8 wrong tries, or an enrolled device, and admin and the recovery secret need further factors besides (see Slot matrix). Exception: Tacit Key on a watch taken while its PIN mode is active counts as the key with its PIN, for one use within 5 minutes of activation. The key's own passkeys are as safe as the key's protections (PIN, touch, lock state). With its PIN and a photo of a printed recovery key, or both printed keys, an offline guess at the password becomes possible, limited only by Argon2id (see Admin signatures). |
 | Copies the vault file from sync or the relay | Ciphertext only. |
 | Phishing site | Nothing from passkeys (bound to the real site). TOTP codes can be relayed in real time; this is a known limit of TOTP. |
 | NFC reader hidden near a security key you carry | Depends on the key: nothing from keys that need a touch or an explicit sign-in step; a sign-in, for someone who also has your password, from keys that answer any reader. |
 | Malware in your unlocked session (your user) | Whatever the open session key allows. By sending requests it can keep the session open up to the 1-hour cap, after which you have to unlock again. It can ask `tacitd` for TOTP codes, passwords and non-UV sign-ins (faking the sign-in click), one at a time and rate-limited, and replace or inject into `tacitd` before its next start. It can't read the memory of a running `tacitd` on Linux. With a trusted display, UV sign-ins, exports and admin changes need your approval there; without one, it can trick you into approving them. It gets nothing that lets it make admin changes later, since admin signatures are made inside the factors. On X11 it can capture what you type. Hardened mode (future) removes the daemon replacement. |
-| Malicious or compromised relay server | Can withhold or delay sync, including revocations, and serve old versions. Cannot read or forge anything. Sees metadata: IP addresses, how many devices you have, when each syncs, and how many objects change and roughly how large they are, from which it can infer when you are active and when devices are added or revoked. Old slot tables, rolled-back entries and new entries from revoked devices are rejected (see Sync). |
-| A stolen enrolled device | That device's slots, and with them every vault copy it could already read. Revocation and rotation protect later writes only (see Revocation). Combined with a relay that withholds the revocation, later writes from devices that haven't seen it yet. |
+| Malicious or compromised relay server | Can withhold or delay sync, including revocations, and serve old versions. Cannot read or forge anything. Sees metadata: IP addresses, how many devices you have, when each syncs, and how many objects change and roughly how large they are, from which it can infer when you are active and when devices are added or revoked. It also sees which device signed which entry and how often each entry changes, which entries were deleted, the table hash and checkpoint acknowledgements in each device's summary, and in a checkpoint manifest the live entry IDs, field names and version vectors below the cut. Old slot tables, rolled-back entries and new entries from revoked devices are rejected (see Sync). |
+| A stolen enrolled device | That device's slots, and with them every vault copy it could already read. Revocation and rotation protect later writes only (see Revocation). Combined with a relay that withholds the revocation, later writes from devices that haven't seen it yet. With a security key and its PIN as well, an offline guess at the password signer, limited only by Argon2id; a device that once opened the vault secret keeps its copy until the password changes. |
 | Compromised release signing key | Could ship a malicious update. Mitigated by an offline release key and reproducible builds on every platform, with release hashes published and compared against independent builds (F-Droid for Android, distribution packages for Linux) by an automated check. Windows has no independent build service (winget and similar repackage the project's own binaries), so there the check relies on reproducible builds being repeated by others. |
 
 ### Non-goals
@@ -435,7 +454,6 @@ It is a domain the project controls. Apple's API only accepts IDs listed in the 
 - The prptocol for using the phone (Android Keystore) as a factor on the desktop. Keys can't leave the phone, so this is a request/response protocol of its own and needs its own spec.
 - The trusted-display protocol: how a confirmation request reaches the phone or a security key with a screen, and how the reply is bound to that exact request. For Tacit Key, this includes receiving the slot table along with its hash, so the watch can show the change it signs.
 - Hardened mode (future): how `tacitd` running as its own user reaches the TPM, the session's lock state and the user's sync folder without widening its privileges.
-- Word list and checksum for the printed recovery key (a high-entropy secret that stays the same, since only the share sealed to its factor key does), and how setup verifies it was saved.
 - "Independent" can't be checked: two security keys kept in the same bag are one loss. Setup can only advise.
 - How much metadata to hide from the relay (padding object sizes, batching uploads), and at what cost in sync delay.
 - What the credentialsd provider interface should carry for Tacit: honest UV and backup flags, and consent per sign-in. To raise with its maintainers while the interface is being designed.

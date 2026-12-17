@@ -44,10 +44,7 @@ impl KeySeal {
         rng: &mut impl CryptoRng,
     ) -> Result<KeySeal> {
         let label = seal_label(vault, epoch, kind, slot)?;
-        let (enc, ct) = hpke::seal(slot_pub, &label, key.expose(), rng)?;
-        let ct = ct
-            .try_into()
-            .map_err(|_| Error::Malformed("key seal length"))?;
+        let (enc, ct) = hpke::seal_secret(slot_pub, &label, key, rng)?;
         Ok(KeySeal {
             epoch,
             kind,
@@ -61,15 +58,7 @@ impl KeySeal {
     pub fn open(&self, vault: &VaultId, sk: &PrivateKey, want_ck: &ObjectId) -> Result<Secret<32>> {
         let label =
             seal_label(vault, self.epoch, self.kind, &self.slot).map_err(|_| Error::Open)?;
-        let pt = hpke::open(sk, &self.enc, &label, &self.ct)?;
-        let key = Secret::fill(|out| {
-            let ok = pt.len() == out.len();
-            if ok {
-                out.copy_from_slice(&pt);
-            }
-            ok
-        })
-        .ok_or(Error::Open)?;
+        let key = hpke::open_secret(sk, &self.enc, &label, &self.ct)?;
         let got = ck(vault, self.epoch, self.kind, &key).map_err(|_| Error::Open)?;
         if bool::from(got.ct_eq(want_ck)) {
             Ok(key)

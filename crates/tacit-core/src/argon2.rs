@@ -1,8 +1,10 @@
 // Argon2id v1.3, 32-byte output, no secret or associated data. floor and cap checked first, the parameters come from the object
 use argon2::{Algorithm, Argon2, Block, Params as Argon2Params, Version};
+use ciborium::value::Value;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::object::as_uint;
 use crate::secret::Secret;
 
 // m in KiB
@@ -26,6 +28,32 @@ pub const CAP: Params = Params {
 };
 
 impl Params {
+    // [m, t, p], the way the table writes it
+    pub fn to_value(&self) -> Value {
+        Value::Array(vec![
+            Value::from(self.m as u64),
+            Value::from(self.t as u64),
+            Value::from(self.p as u64),
+        ])
+    }
+
+    pub fn from_value(v: Value) -> Result<Params> {
+        let Value::Array(items) = v else {
+            return Err(Error::Malformed("argon is [m, t, p]"));
+        };
+        let n = items
+            .into_iter()
+            .map(|i| {
+                as_uint(i)
+                    .and_then(|n| u32::try_from(n).map_err(|_| Error::Malformed("argon over u32")))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        match n[..] {
+            [m, t, p] => Ok(Params { m, t, p }),
+            _ => Err(Error::Malformed("argon is [m, t, p]")),
+        }
+    }
+
     fn check(&self) -> Result<()> {
         if self.m < FLOOR.m || self.t < FLOOR.t || self.p < FLOOR.p {
             return Err(Error::Limit("argon2 parameters under the floor"));

@@ -50,6 +50,32 @@ pub fn open(sk: &PrivateKey, enc: &Enc, label: &[u8], ct: &[u8]) -> Result<Zeroi
     open_with_info(sk, enc, &name(label), &[], ct)
 }
 
+// a 32-byte secret under a label, 48 bytes with the tag
+pub fn seal_secret(
+    pk: &PublicKey,
+    label: &[u8],
+    secret: &Secret<32>,
+    rng: &mut impl CryptoRng,
+) -> Result<(Enc, [u8; 48])> {
+    let (enc, ct) = seal(pk, label, secret.expose(), rng)?;
+    let ct = ct
+        .try_into()
+        .map_err(|_| Error::Malformed("sealed secret length"))?;
+    Ok((enc, ct))
+}
+
+pub fn open_secret(sk: &PrivateKey, enc: &Enc, label: &[u8], ct: &[u8; 48]) -> Result<Secret<32>> {
+    let pt = open(sk, enc, label, ct)?;
+    Secret::fill(|out| {
+        let ok = pt.len() == out.len();
+        if ok {
+            out.copy_from_slice(&pt);
+        }
+        ok
+    })
+    .ok_or(Error::Open)
+}
+
 fn seal_with_info(
     pk: &PublicKey,
     info: &[u8],

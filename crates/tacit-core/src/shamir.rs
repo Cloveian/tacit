@@ -65,7 +65,7 @@ pub fn split(
 }
 
 // interpolates at 0 through all the shares given, so pass exactly k
-pub fn combine(shares: &[Share]) -> Result<Secret<32>> {
+pub fn combine(shares: &[&Share]) -> Result<Secret<32>> {
     let xs: Vec<u8> = shares.iter().map(|s| s.x).collect();
     check_xs(&xs)?;
     Ok(Secret::build(|out| {
@@ -173,13 +173,8 @@ mod tests {
         );
     }
 
-    fn pick(shares: &[Share], at: &[usize]) -> Vec<Share> {
-        at.iter()
-            .map(|&i| Share {
-                x: shares[i].x,
-                y: Secret::new(*shares[i].y.expose()),
-            })
-            .collect()
+    fn pick<'a>(shares: &'a [Share], at: &[usize]) -> Vec<&'a Share> {
+        at.iter().map(|&i| &shares[i]).collect()
     }
 
     #[test]
@@ -222,7 +217,7 @@ mod tests {
             y: Secret::new([0; 32]),
         };
         assert!(combine(&[]).is_err());
-        assert!(combine(&[s(1), s(0)]).is_err());
-        assert!(combine(&[s(1), s(1)]).is_err());
+        assert!(combine(&[&s(1), &s(0)]).is_err());
+        assert!(combine(&[&s(1), &s(1)]).is_err());
     }
 }

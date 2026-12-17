@@ -13,3 +13,7 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 indexing_slicing = "deny"
+
+# deps get optimised in dev so the 256 MiB argon2 test doesn't take minutes
+[profile.dev.package."*"]
+opt-level = 3

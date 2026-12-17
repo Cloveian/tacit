@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aead;
+pub mod argon2;
 pub mod cbor;
 pub mod error;
 pub mod hpke;

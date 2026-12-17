@@ -10,3 +10,7 @@ chacha20poly1305  # XChaCha20-Poly1305 for content
 hmac        # the key-committing tag on content
 hpke        # RFC 9180 base mode, X25519 + HKDF-SHA256 + ChaCha20-Poly1305
 argon2      # Argon2id (RFC 9106), alloc and zeroize only
+ed25519-dalek # Ed25519 verify and sign (RFC 8032), strict verification
+p256        # ES256 verify only, for WebAuthn assertions
+serde_json  # parses clientDataJSON from an authenticator
+base64ct    # the table hash as a base64url challenge

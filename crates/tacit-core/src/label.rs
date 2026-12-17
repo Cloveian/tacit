@@ -15,6 +15,10 @@ pub enum Purpose {
     PasswordShareMask,
     PasswordSigner,
     RecoveryKeySigner,
+    TableSignature,
+    TableCosign,
+    EntrySignature,
+    SummarySignature,
 }
 
 impl Purpose {
@@ -29,6 +33,10 @@ impl Purpose {
             Purpose::PasswordShareMask => "tacit v1 password share mask",
             Purpose::PasswordSigner => "tacit v1 password signer",
             Purpose::RecoveryKeySigner => "tacit v1 recovery key signer",
+            Purpose::TableSignature => "tacit v1 table signature",
+            Purpose::TableCosign => "tacit v1 table cosign",
+            Purpose::EntrySignature => "tacit v1 entry signature",
+            Purpose::SummarySignature => "tacit v1 summary signature",
         }
     }
 }
@@ -71,6 +79,10 @@ mod tests {
             Purpose::PasswordShareMask,
             Purpose::PasswordSigner,
             Purpose::RecoveryKeySigner,
+            Purpose::TableSignature,
+            Purpose::TableCosign,
+            Purpose::EntrySignature,
+            Purpose::SummarySignature,
         ];
         let mut names: Vec<_> = all.iter().map(|p| p.name()).collect();
         names.sort();

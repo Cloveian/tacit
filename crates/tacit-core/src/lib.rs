@@ -17,6 +17,7 @@ pub mod secret;
 pub mod shamir;
 pub mod slot;
 pub mod table;
+pub mod tablesig;
 pub mod vv;
 
 #[cfg(test)]

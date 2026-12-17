@@ -23,6 +23,7 @@ flowchart LR
     IDX(["Index key"])
     SES(["Session key"])
     UV(["UV key, per use"])
+    VSEC(["Vault secret, per admin action"])
     ADM(["Admin approval: signed slot table"])
 
     TPM --> S1 & S2 & S3 & S7
@@ -35,8 +36,9 @@ flowchart LR
     S1 --> IDX
     S2 --> IDX & SES & UV
     S3 --> IDX & SES
-    S5 --> IDX & SES & UV
-    S7 --> UV
+    S5 --> IDX & SES & UV & VSEC
+    S7 --> UV & VSEC
+    VSEC -.-> S4
     S4 -. "signs" .-> ADM
     S5 -. "factors sign" .-> ADM
 ```
@@ -85,9 +87,9 @@ flowchart TD
     REVEAL --> CODE{"Six-digit codes match on both screens?"}
     CODE -- "No" --> ABORT["Abort and warn of interference"]
     CODE -- "Yes" --> APPROVE["Approve on the existing device"]
-    APPROVE --> UNLOCK["Fresh UV unlock, so index, session and UV keys are open"]
+    APPROVE --> UNLOCK["Fresh UV unlock, so index, session, UV keys and the vault secret are open"]
     UNLOCK --> SIGN["Password + security key with its PIN sign the new slot table, confirmed on the trusted display if there is one"]
-    SIGN --> SEAL["Existing device seals the content keys to the new device's slots"]
+    SIGN --> SEAL["Existing device seals the keys to the new device's slots"]
     SEAL --> DONE["New device syncs and is in use"]
 ```
 
@@ -98,9 +100,9 @@ flowchart TD
     START["New device creates its own keys"] --> PWK{"Password known?"}
     PWK -- "Yes" --> P1["Path 1: password + 2 portable factors"]
     PWK -- "No" --> P2["Path 2: any 3 portable factors"]
-    P1 --> ADMIN["Three shares rebuild the recovery secret, which releases the content keys"]
+    P1 --> ADMIN["Three shares rebuild the recovery secret, which releases the keys"]
     P2 --> ADMIN
-    ADMIN --> ENROL["Same factors sign a slot table adding the new device; it seals the content keys to its slots"]
+    ADMIN --> ENROL["Same factors sign a slot table adding the new device; it seals the keys to its slots"]
     ENROL --> REACH{"Any enrolled device reachable?"}
     REACH -- "Yes" --> COSIGN["It co-signs the slot table; provisional until then"] --> USE["Normal use"]
     REACH -- "No" --> SUSPEND["Suspend every other device and rotate all keys"]

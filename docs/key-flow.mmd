@@ -22,7 +22,7 @@ flowchart LR
         FPUB["Factor public keys"]
         APUB["Admin signer public keys"]
         EPUB["Entry-signing public keys, one per device"]
-        SEALED["Content keys, HPKE-sealed to each slot and to the recovery key"]
+        SEALED["Content keys and the vault secret, HPKE-sealed to each slot that lists them and to the recovery key"]
         SHARES["Shares, HPKE-sealed to each factor key"]
         PWSHARE["Password share, encrypted under Argon2id(password), no integrity check"]
     end
@@ -33,12 +33,16 @@ flowchart LR
     TP -->|"unseal"| PPRIV["Device + PIN slot private key"]
     SKT -->|"hmac-secret output"| KDF1["KDF"]
     TK -->|"unseal"| KDF1
-    KDF1 --> KPRIV["Device + key slot private key"]
+    KDF1 --> KPRIV["Device + key tap slot private key"]
+    SKP -->|"PIN-verified hmac-secret output"| KDF2["KDF"]
+    TK -->|"unseal"| KDF2
+    KDF2 --> KPPRIV["Device + key with PIN slot private key"]
 
-    SEALED -.->|"sealed blobs"| DPRIV & PPRIV & KPRIV
+    SEALED -.->|"sealed blobs"| DPRIV & PPRIV & KPRIV & KPPRIV
     DPRIV -->|"HPKE open"| IDX
     PPRIV -->|"HPKE open"| IDX & SES & UVK
     KPRIV -->|"HPKE open"| IDX & SES
+    KPPRIV -->|"HPKE open"| UVK & VSEC["Vault secret: wiped after each admin action"]
 
     IDX(["Index key"])
     SES(["Session key: dropped after 5 min idle or 1 h"])
@@ -69,15 +73,14 @@ flowchart LR
     PS --> RS
     RS -->|"derive"| RPRIV["Recovery private key"]
     SEALED -.-> RPRIV
-    RPRIV -->|"HPKE open"| IDX & SES & UVK
+    RPRIV -->|"HPKE open"| IDX & SES & UVK & VSEC
 
     %% admin
     NEWT["New slot table"] -->|"hash"| HASH["Table hash"]
     HASH -->|"challenge"| SKP
     SKP -->|"FIDO assertion, UV flag set, made inside the key"| SIG1["Security key signature"]
-    UVK -->|"decrypt"| VSEC["Vault secret for the password signer"]
     PW -->|"Argon2id"| PWSIGNK
-    VSEC --> PWSIGNK["Password signing key (Ed25519)"]
+    VSEC -->|"with the password"| PWSIGNK["Password signing key (Ed25519)"]
     PWSIGNK -->|"sign the hash"| SIG2["Password signature"]
     RK -->|"derive"| RKSIGN["Recovery signing key (Ed25519)"]
     RKSIGN -->|"sign the hash, only with another portable factor"| SIG3["Recovery key signature"]
@@ -90,6 +93,6 @@ flowchart LR
     classDef sym fill:#dde8fb,stroke:#1565c0,color:#000
     classDef tmp fill:#fff3cd,stroke:#b8860b,color:#000
     class SPUB,FPUB,APUB,EPUB pub
-    class DPRIV,PPRIV,KPRIV,FK1,FK2,RPRIV,PWSIGNK,RKSIGN,TD,TP,TK,TE priv
+    class DPRIV,PPRIV,KPRIV,KPPRIV,FK1,FK2,RPRIV,PWSIGNK,RKSIGN,TD,TP,TK,TE priv
     class IDX,SES,UVK sym
-    class KDF1,PWK,SH,PS,RS,VSEC,HASH tmp
+    class KDF1,KDF2,PWK,SH,PS,RS,VSEC,HASH tmp

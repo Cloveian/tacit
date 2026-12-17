@@ -13,10 +13,7 @@ pub fn hkdf<const N: usize>(ikm: &[u8], info: &[u8]) -> Result<Secret<N>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
+    use crate::testutil::hex;
 
     // RFC 5869 test case 3 (empty salt, empty info)
     #[test]

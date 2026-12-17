@@ -77,13 +77,7 @@ fn canon(v: &Value, depth: usize) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn h(s: &str) -> Vec<u8> {
-        s.as_bytes()
-            .chunks(2)
-            .map(|c| u8::from_str_radix(core::str::from_utf8(c).unwrap(), 16).unwrap())
-            .collect()
-    }
+    use crate::testutil::unhex as h;
 
     fn text(s: &str) -> Value {
         Value::Text(s.into())

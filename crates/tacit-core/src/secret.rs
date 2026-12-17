@@ -38,41 +38,9 @@ impl<const N: usize> Drop for Secret<N> {
 }
 
 #[cfg(test)]
-pub(crate) mod test_rng {
-    use rand_core::{Infallible, TryCryptoRng, TryRng};
-
-    // xorshift so tests repeat, never anything else
-    pub struct Fixed(pub u64);
-
-    impl TryRng for Fixed {
-        type Error = Infallible;
-
-        fn try_next_u32(&mut self) -> Result<u32, Infallible> {
-            Ok(self.try_next_u64()? as u32)
-        }
-
-        fn try_next_u64(&mut self) -> Result<u64, Infallible> {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            Ok(self.0)
-        }
-
-        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
-            for b in dst {
-                *b = self.try_next_u64()? as u8;
-            }
-            Ok(())
-        }
-    }
-
-    impl TryCryptoRng for Fixed {}
-}
-
-#[cfg(test)]
 mod tests {
-    use super::test_rng::Fixed;
     use super::*;
+    use crate::testutil::Fixed;
 
     #[test]
     fn random_fills_and_differs() {

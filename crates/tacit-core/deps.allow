@@ -6,3 +6,5 @@ hkdf        # HKDF-SHA256 (RFC 5869)
 subtle      # constant-time compare
 zeroize     # wipes Secret on drop
 rand_core   # CryptoRng, the one trait randomness comes in through
+chacha20poly1305  # XChaCha20-Poly1305 for content
+hmac        # the key-committing tag on content

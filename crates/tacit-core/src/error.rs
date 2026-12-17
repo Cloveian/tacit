@@ -5,6 +5,8 @@ use core::fmt;
 pub enum Error {
     Malformed(&'static str),
     Limit(&'static str),
+    // an open failed, says nothing about why
+    Open,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -14,6 +16,7 @@ impl fmt::Display for Error {
         match self {
             Error::Malformed(why) => write!(f, "malformed: {why}"),
             Error::Limit(why) => write!(f, "over a limit: {why}"),
+            Error::Open => write!(f, "couldn't open"),
         }
     }
 }

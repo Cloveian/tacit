@@ -91,6 +91,8 @@ slot = {
 
 `keys` is signed with the table and is the only thing that decides what a slot receives. The core seals exactly those kinds to exactly those slots, so a slot can't pick up more by being new or by being an odd `kind`. The slot matrix in design.md is then `keys` per policy, and the tests check it there.
 
+`keys` and `needs` are sorted ascending with no repeats, so one set has one encoding, and a decoder rejects any other order. The default `keys` per kind are design.md's slot matrix: `device` `[0]`, `device-pin` `[0, 1, 2]`, `device-key` `[0, 1]`, `device-key-pin` `[2, 3]` and `recovery` `[0, 1, 2, 3]`.
+
 `needs` is for the slot matrix tests and the UI. The core never reads it when sealing or opening, and it can't be trusted to describe what really protects the private key.
 
 A private key is unwrapped by whatever the platform uses. For the portable factors the core can derive it.

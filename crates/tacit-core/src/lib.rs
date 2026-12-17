@@ -13,6 +13,7 @@ pub mod keyseal;
 pub mod label;
 pub mod object;
 pub mod secret;
+pub mod slot;
 
 #[cfg(test)]
 mod testutil;

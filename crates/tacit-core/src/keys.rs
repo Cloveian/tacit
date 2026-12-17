@@ -8,7 +8,7 @@ use crate::label::{self, Purpose};
 use crate::object::{ObjectId, VaultId, name};
 use crate::secret::Secret;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KeyKind {
     Index = 0,
     Session = 1,

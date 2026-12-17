@@ -9,8 +9,7 @@ use crate::keys::{KeyKind, ck};
 use crate::label::{self, Purpose};
 use crate::object::{self, ObjectId, VaultId};
 use crate::secret::Secret;
-
-pub type SlotId = [u8; 16];
+use crate::slot::SlotId;
 
 #[derive(Clone)]
 pub struct KeySeal {

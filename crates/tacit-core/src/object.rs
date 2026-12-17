@@ -49,12 +49,7 @@ impl Fields {
     }
 
     pub fn bytes<const N: usize>(&mut self, key: &str) -> Result<[u8; N]> {
-        match self.take(key)? {
-            Value::Bytes(b) => {
-                <[u8; N]>::try_from(b.as_slice()).map_err(|_| Error::Malformed("wrong byte length"))
-            }
-            _ => Err(Error::Malformed("not a byte string")),
-        }
+        as_bytes(self.take(key)?)
     }
 
     pub fn bytes_vec(&mut self, key: &str) -> Result<Vec<u8>> {
@@ -72,11 +67,13 @@ impl Fields {
     }
 
     pub fn uint(&mut self, key: &str) -> Result<u64> {
+        as_uint(self.take(key)?)
+    }
+
+    pub fn array(&mut self, key: &str) -> Result<Vec<Value>> {
         match self.take(key)? {
-            Value::Integer(i) => {
-                u64::try_from(i).map_err(|_| Error::Malformed("not an unsigned int"))
-            }
-            _ => Err(Error::Malformed("not an integer")),
+            Value::Array(items) => Ok(items),
+            _ => Err(Error::Malformed("not an array")),
         }
     }
 
@@ -86,6 +83,22 @@ impl Fields {
         } else {
             Err(Error::Malformed("unknown field"))
         }
+    }
+}
+
+pub fn as_uint(v: Value) -> Result<u64> {
+    match v {
+        Value::Integer(i) => u64::try_from(i).map_err(|_| Error::Malformed("not an unsigned int")),
+        _ => Err(Error::Malformed("not an integer")),
+    }
+}
+
+pub fn as_bytes<const N: usize>(v: Value) -> Result<[u8; N]> {
+    match v {
+        Value::Bytes(b) => {
+            <[u8; N]>::try_from(b.as_slice()).map_err(|_| Error::Malformed("wrong byte length"))
+        }
+        _ => Err(Error::Malformed("not a byte string")),
     }
 }
 

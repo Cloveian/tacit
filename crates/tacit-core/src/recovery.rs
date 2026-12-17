@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::hpke::{self, Enc, PrivateKey, PublicKey};
 use crate::kdf::hkdf;
 use crate::label::{self, Purpose};
-use crate::object::{Fields, VaultId};
+use crate::object::{Fields, VaultId, to_u8};
 use crate::secret::Secret;
 use crate::shamir::{self, Share};
 use crate::slot::{FactorId, Slot, SlotId, SlotKind};
@@ -243,10 +243,6 @@ impl Recovery {
         }
         Ok(())
     }
-}
-
-fn to_u8(n: u64) -> Result<u8> {
-    u8::try_from(n).map_err(|_| Error::Malformed("over 255"))
 }
 
 impl ShareSeal {

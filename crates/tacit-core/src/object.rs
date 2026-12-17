@@ -102,6 +102,19 @@ pub fn as_bytes<const N: usize>(v: Value) -> Result<[u8; N]> {
     }
 }
 
+pub fn bytes_list<const N: usize>(v: Vec<Value>) -> Result<Vec<[u8; N]>> {
+    v.into_iter().map(as_bytes).collect()
+}
+
+pub fn to_u8(n: u64) -> Result<u8> {
+    u8::try_from(n).map_err(|_| Error::Malformed("over 255"))
+}
+
+// stricly increasing, so sorted with no repeats
+pub fn ascending<T: Ord>(v: &[T]) -> bool {
+    v.windows(2).all(|w| matches!(w, [a, b] if a < b))
+}
+
 pub struct Opened {
     pub t: String,
     pub fields: Fields,

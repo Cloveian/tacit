@@ -6,7 +6,7 @@ use crate::hpke::{PrivateKey, PublicKey};
 use crate::kdf::hkdf;
 use crate::keys::KeyKind;
 use crate::label::{self, Purpose};
-use crate::object::{Fields, VaultId, as_bytes, as_uint};
+use crate::object::{Fields, VaultId, as_uint, ascending, bytes_list};
 use crate::secret::Secret;
 
 pub type SlotId = [u8; 16];
@@ -70,10 +70,6 @@ pub struct Slot {
     pub needs: Vec<FactorId>,
 }
 
-fn ascending<T: Ord>(v: &[T]) -> bool {
-    v.windows(2).all(|w| matches!(w, [a, b] if a < b))
-}
-
 impl Slot {
     pub fn new(id: SlotId, kind: SlotKind, pub_key: PublicKey, mut needs: Vec<FactorId>) -> Slot {
         needs.sort();
@@ -133,11 +129,7 @@ impl Slot {
                 .into_iter()
                 .map(|k| KeyKind::from_u64(as_uint(k)?))
                 .collect::<Result<_>>()?,
-            needs: f
-                .array("needs")?
-                .into_iter()
-                .map(as_bytes)
-                .collect::<Result<_>>()?,
+            needs: bytes_list(f.array("needs")?)?,
         };
         f.finish()?;
         if !ascending(&slot.keys) || !ascending(&slot.needs) {

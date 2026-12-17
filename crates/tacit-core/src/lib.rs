@@ -16,6 +16,8 @@ pub mod recovery;
 pub mod secret;
 pub mod shamir;
 pub mod slot;
+pub mod table;
+pub mod vv;
 
 #[cfg(test)]
 mod testutil;

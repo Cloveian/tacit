@@ -54,7 +54,7 @@ impl Params {
         }
     }
 
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if self.m < FLOOR.m || self.t < FLOOR.t || self.p < FLOOR.p {
             return Err(Error::Limit("argon2 parameters under the floor"));
         }

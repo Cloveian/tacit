@@ -4,9 +4,12 @@
 pub mod aead;
 pub mod argon2;
 pub mod cbor;
+pub mod content;
 pub mod error;
 pub mod hpke;
 pub mod kdf;
+pub mod keys;
+pub mod keyseal;
 pub mod label;
 pub mod object;
 pub mod secret;

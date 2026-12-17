@@ -1,6 +1,7 @@
 // content encryption: XChaCha20-Poly1305 plus a key-committing tag over nonce and ciphertext
 use chacha20poly1305::XChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use ciborium::value::Value;
 use hmac::{Hmac, Mac};
 use rand_core::CryptoRng;
 use sha2::Sha256;
@@ -8,6 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::kdf::hkdf;
+use crate::object::Fields;
 use crate::secret::Secret;
 
 pub struct Sealed {
@@ -15,6 +17,27 @@ pub struct Sealed {
     // includes the Poly1305 tag
     pub ct: Vec<u8>,
     pub c: [u8; 32],
+}
+
+impl Sealed {
+    pub fn to_value(&self) -> Value {
+        Value::Map(vec![
+            (Value::Text("n".into()), Value::Bytes(self.n.to_vec())),
+            (Value::Text("ct".into()), Value::Bytes(self.ct.clone())),
+            (Value::Text("c".into()), Value::Bytes(self.c.to_vec())),
+        ])
+    }
+
+    pub fn from_value(v: Value) -> Result<Sealed> {
+        let mut f = Fields::new(v)?;
+        let s = Sealed {
+            n: f.bytes("n")?,
+            ct: f.bytes_vec("ct")?,
+            c: f.bytes("c")?,
+        };
+        f.finish()?;
+        Ok(s)
+    }
 }
 
 // aad and commit_info are encoded labels (Content and ContentCommit)
@@ -63,13 +86,18 @@ pub fn open(
         .map_err(|_| Error::Open)
 }
 
+// the HMAC key, keys::ck hashes it for the table
+pub(crate) fn commit_key(key: &Secret<32>, commit_info: &[u8]) -> Result<Secret<32>> {
+    hkdf::<32>(key.expose(), commit_info)
+}
+
 fn commitment(
     key: &Secret<32>,
     commit_info: &[u8],
     n: &[u8; 24],
     ct: &[u8],
 ) -> Result<Hmac<Sha256>> {
-    let ck = hkdf::<32>(key.expose(), commit_info)?;
+    let ck = commit_key(key, commit_info)?;
     let mut mac = Hmac::<Sha256>::new_from_slice(ck.expose()).map_err(|_| Error::Open)?;
     mac.update(n);
     mac.update(ct);
@@ -101,6 +129,14 @@ mod tests {
             s.c.to_vec(),
             unhex("69f019410f1c515bb7d19f6d73dedf1dcefdfdb303f39fdaee113f62210a165c")
         );
+    }
+
+    #[test]
+    fn value_form_round_trips() {
+        let s = seal_with_nonce(&key(), b"aad", b"commit info", b"hello vault", nonce()).unwrap();
+        let back = Sealed::from_value(s.to_value()).unwrap();
+        assert_eq!((back.n, back.ct, back.c), (s.n, s.ct, s.c));
+        assert!(Sealed::from_value(Value::Map(vec![])).is_err());
     }
 
     #[test]

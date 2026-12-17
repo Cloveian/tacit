@@ -57,6 +57,13 @@ impl Fields {
         }
     }
 
+    pub fn bytes_vec(&mut self, key: &str) -> Result<Vec<u8>> {
+        match self.take(key)? {
+            Value::Bytes(b) => Ok(b),
+            _ => Err(Error::Malformed("not a byte string")),
+        }
+    }
+
     pub fn text(&mut self, key: &str) -> Result<String> {
         match self.take(key)? {
             Value::Text(s) => Ok(s),

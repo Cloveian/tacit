@@ -112,7 +112,7 @@ A device keeps the tables it has accepted from its **prune point** on (see Check
 2. `T` is well-formed (below).
 3. `T.parent`, and `T.merged` if set, name tables the device has accepted, or can fetch and accept by these same rules. Otherwise `T` waits. Nothing that fails this is ever counted as seen. A table whose parent is below the prune point is recognised and shown, not just waited on (see Pruning).
 4. `T.ver` is the parent's plus one, or the larger of the two parents' plus one when `merged` is set.
-5. The `table-sig` objects for `T` come from signers in the **parent's** `signers` and satisfy an element of the **parent's** `rule`, with every signature valid. A table never vouches for itself.
+5. The `table-sig` objects for `T` come from signers in the **parent's** `signers` and satisfy an element of the **parent's** `rule`. A `table-sig` that doesn't verify, names no signer in the parent's list or is for another table is ignored, so a carrier adding junk next to a good set can't block `T`. A table never vouches for itself.
 6. Signers new in `T` have signed it too.
 7. Every device that either parent has as `revoked` is `revoked` in `T`, unless `T` commits a checkpoint that retires it (see Checkpoints). A device never comes back from revoked, so a re-enrolled device gets a new ID.
 8. If `T` commits a checkpoint, this device's own latest `ack` matches it (see Checkpoints). Otherwise `T` waits and is shown, like a fork.

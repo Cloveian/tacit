@@ -13,6 +13,7 @@ pub mod keyseal;
 pub mod label;
 pub mod object;
 pub mod recovery;
+pub mod rule;
 pub mod secret;
 pub mod shamir;
 pub mod slot;

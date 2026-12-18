@@ -1,0 +1,518 @@
+// tacitctl: a vault in a directory, from the terminal (the step 2 demo, one device, no deamon)
+mod device;
+mod login;
+mod rng;
+mod store;
+mod term;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rand_core::Rng;
+use tacit_core::argon2::FLOOR;
+use tacit_core::entry::{Entry, EntryId};
+use tacit_core::keys::KeyKind;
+use tacit_core::object::VaultId;
+use tacit_core::open::{open_seals, recovery_slot_key};
+use tacit_core::secret::Secret;
+use tacit_core::setup::{SetupIn, setup};
+use tacit_core::slot::SlotKind;
+use tacit_core::tablesig::public_key;
+use tacit_core::totp;
+use tacit_core::vault::{Accept, Record, Vault};
+use tacit_core::words;
+use zeroize::Zeroizing;
+
+use crate::device::Local;
+use crate::login::FIELDS;
+use crate::rng::SysRng;
+
+pub type Res<T> = Result<T, Box<dyn Error>>;
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.is_ascii() || s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len() / 2)
+        .map(|i| {
+            s.get(2 * i..2 * i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        })
+        .collect()
+}
+
+const SWITCHES: [&str; 4] = ["show", "no-confirm", "export", "generate"];
+// --password and --totp land in ps and shell history, fine for the demo
+const VALUES: [&str; 7] = [
+    "title", "username", "url", "password", "totp", "notes", "length",
+];
+
+#[derive(Default)]
+struct Opts {
+    pos: Vec<String>,
+    values: BTreeMap<String, String>,
+    switches: BTreeSet<String>,
+}
+
+fn parse(args: &[String]) -> Res<Opts> {
+    let mut o = Opts::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.strip_prefix("--") {
+            Some(f) if SWITCHES.contains(&f) => {
+                o.switches.insert(f.to_string());
+            }
+            Some(f) if VALUES.contains(&f) => {
+                let v = it.next().ok_or(format!("--{f} needs a value"))?;
+                o.values.insert(f.to_string(), v.clone());
+            }
+            Some(f) => return Err(format!("unknown flag --{f}").into()),
+            None => o.pos.push(a.clone()),
+        }
+    }
+    Ok(o)
+}
+
+impl Opts {
+    fn dir(&self) -> Res<PathBuf> {
+        self.pos
+            .first()
+            .map(PathBuf::from)
+            .ok_or_else(|| "which vault directory?".into())
+    }
+
+    fn name(&self) -> Res<&str> {
+        self.pos
+            .get(1)
+            .map(String::as_str)
+            .ok_or_else(|| "which login (title or id)?".into())
+    }
+}
+
+// a vault opened with this device's PIN
+struct Open {
+    root: PathBuf,
+    vault: Vault,
+}
+
+fn load_entries(vault: &mut Vault, entries: Vec<Entry>) -> Res<()> {
+    let mut waiting = 0;
+    for e in entries {
+        if let Accept::Waiting(_) = vault.accept(e)? {
+            waiting += 1;
+        }
+    }
+    if waiting > 0 {
+        eprintln!("{waiting} entries are waiting for something that isn't here yet");
+    }
+    Ok(())
+}
+
+// exactly one table at this step, there is no sync to bring another
+fn only_table(root: &Path, vault: &VaultId) -> Res<tacit_core::table::SlotTable> {
+    let mut tables = store::read_tables(root, vault)?;
+    match (tables.pop(), tables.is_empty()) {
+        (Some(t), true) => Ok(t),
+        (None, _) => Err("no slot table".into()),
+        _ => Err("more than one slot table, which this demo doesn't handle".into()),
+    }
+}
+
+fn open_device(root: &Path) -> Res<Open> {
+    let local = Local::load(root)?;
+    let pin = term::secret("PIN: ", Some("TACIT_PIN"))?;
+    let un = local.unlock(pin.as_bytes())?;
+    let table = only_table(root, &local.vault)?;
+    let slot = table
+        .devices
+        .iter()
+        .find(|d| d.id == local.device)
+        .and_then(|d| d.slots.first())
+        .ok_or("this device isn't in the table")?;
+    let keys = open_seals(
+        &table,
+        &local.vault,
+        slot,
+        &un.slot_sk,
+        &store::read_seals(root, &local.vault)?,
+    )
+    .map_err(|_| "wrong PIN")?;
+    // the counter file could be lost, the entries this device already wrote say how far it got
+    let entries = store::read_entries(root, &local.vault)?;
+    let own = entries
+        .iter()
+        .filter(|e| e.dev == local.device)
+        .map(|e| e.n)
+        .max()
+        .unwrap_or(0);
+    let n = device::read_counter(root)?.max(own);
+    let mut vault = Vault::new(local.vault, table, keys, local.device, un.sign, n);
+    load_entries(&mut vault, entries)?;
+    Ok(Open {
+        root: root.to_path_buf(),
+        vault,
+    })
+}
+
+// the counter goes to disk before the entry does
+fn save(o: &Open, e: &Entry) -> Res<()> {
+    device::write_counter(&o.root, o.vault.counter())?;
+    store::write_entry(&o.root, &o.vault.id(), e)
+}
+
+fn first(r: &Record, name: &str) -> Option<String> {
+    r.fields
+        .iter()
+        .find(|f| f.name == name)
+        .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
+}
+
+fn find(v: &Vault, name: &str) -> Res<(EntryId, Record)> {
+    let mut hits = Vec::new();
+    let lower = name.to_lowercase();
+    for id in v.ids() {
+        if let Some(r) = v.get(&id)? {
+            let title = first(&r, "title").unwrap_or_default();
+            let by_id = name.len() >= 4 && hex(&id).starts_with(&lower);
+            if title.eq_ignore_ascii_case(name) || by_id {
+                hits.push((id, r));
+            }
+        }
+    }
+    match hits.len() {
+        0 => Err(format!("no login called {name}").into()),
+        1 => hits.pop().ok_or_else(|| "no login".into()),
+        _ => Err("several logins match, use the id from `list`".into()),
+    }
+}
+
+// field name, the key it sits under, the plaintext
+type Given = (&'static str, KeyKind, Zeroizing<Vec<u8>>);
+
+fn given(o: &Opts) -> Res<Vec<Given>> {
+    let mut out = Vec::new();
+    for (name, kind) in FIELDS {
+        let mut value = o.values.get(name).cloned();
+        if name == "password" && o.switches.contains("generate") {
+            let len = o
+                .values
+                .get("length")
+                .map_or(Ok(20), |l| l.parse::<usize>())?;
+            let pw = login::generate(len, &mut SysRng);
+            println!("generated password: {pw}");
+            value = Some(pw);
+        }
+        if name == "totp" {
+            if let Some(seed) = &value {
+                totp::code(&totp::seed_from_base32(seed)?, totp::DEFAULT, 0)?;
+            }
+        }
+        if let Some(v) = value {
+            out.push((name, kind, Zeroizing::new(v.into_bytes())));
+        }
+    }
+    Ok(out)
+}
+
+fn put(o: &mut Open, id: EntryId, fields: &[Given]) -> Res<()> {
+    let refs: Vec<(&str, KeyKind, &[u8])> = fields
+        .iter()
+        .map(|(n, k, v)| (*n, *k, v.as_slice()))
+        .collect();
+    let e = o.vault.put(id, &refs, &mut SysRng)?;
+    save(o, &e)
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn code_line(seed: &str) -> Res<String> {
+    let t = now();
+    let code = totp::code(&totp::seed_from_base32(seed)?, totp::DEFAULT, t)?;
+    Ok(format!(
+        "{code} ({} s left)",
+        totp::remaining(totp::DEFAULT, t)
+    ))
+}
+
+fn print_list(v: &Vault) -> Res<()> {
+    let mut rows = Vec::new();
+    for id in v.ids() {
+        if let Some(r) = v.get(&id)? {
+            rows.push((
+                first(&r, "title").unwrap_or_default(),
+                first(&r, "username").unwrap_or_default(),
+                id,
+            ));
+        }
+    }
+    rows.sort();
+    for (title, user, id) in &rows {
+        println!("{}  {title:<24} {user}", &hex(id)[..8]);
+    }
+    println!(
+        "{} login{}",
+        rows.len(),
+        if rows.len() == 1 { "" } else { "s" }
+    );
+    Ok(())
+}
+
+fn print_export(v: &Vault) -> Res<()> {
+    let mut all = Vec::new();
+    for id in v.ids() {
+        if let Some(r) = v.get(&id)? {
+            let mut m = serde_json::Map::new();
+            m.insert("id".into(), hex(&id).into());
+            for (name, _) in FIELDS {
+                if let Some(val) = first(&r, name) {
+                    m.insert(name.into(), val.into());
+                }
+            }
+            if !r.conflicts.is_empty() {
+                m.insert("conflicts".into(), r.conflicts.clone().into());
+            }
+            all.push(serde_json::Value::Object(m));
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&all)?);
+    Ok(())
+}
+
+fn init(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    // only a missing or readable-and-empty directory is ours to clean up after
+    let free = match fs::read_dir(&root) {
+        Ok(mut d) => d.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !free {
+        return Err("that directory already has something in it".into());
+    }
+    let made = run_init(&root, o);
+    if made.is_err() {
+        // the directory was new or empty when this started
+        let _ = fs::remove_dir_all(&root);
+    }
+    made
+}
+
+fn run_init(root: &Path, o: &Opts) -> Res<()> {
+    let pin = term::new_secret("new PIN", "TACIT_PIN")?;
+    let password = term::new_secret("vault password", "TACIT_PASSWORD")?;
+    let mut rng = SysRng;
+    let local = Local::create(root, &mut rng)?;
+    let un = local.unlock(pin.as_bytes())?;
+    let made = setup(
+        &SetupIn {
+            vault: local.vault,
+            device: local.device,
+            device_sign: public_key(&un.sign),
+            device_slot: un.slot_pub,
+            password: password.as_bytes(),
+            retyped: password.as_bytes(),
+            argon: FLOOR,
+        },
+        &mut rng,
+    )?;
+
+    println!(
+        "\nTwo recovery keys. With the password they open this vault if every device is lost."
+    );
+    println!("Write each on paper and keep the two apart. They are shown once.\n");
+    for (i, secret) in made.printed.iter().enumerate() {
+        let w = words::to_words(secret);
+        println!("Recovery key {} of 2", i + 1);
+        let all: Vec<&str> = w.split(' ').collect();
+        for (row, chunk) in all.chunks(6).enumerate() {
+            let line: Vec<String> = chunk
+                .iter()
+                .enumerate()
+                .map(|(j, word)| format!("{:>2} {word:<8}", row * 6 + j + 1))
+                .collect();
+            println!("  {}", line.join(" "));
+        }
+        println!();
+    }
+    if !o.switches.contains("no-confirm") {
+        for (i, secret) in made.printed.iter().enumerate() {
+            confirm_key(i, secret)?;
+        }
+    }
+
+    store::write_table(root, &local.vault, &made.table)?;
+    for seal in &made.seals {
+        store::write_seal(root, &local.vault, seal)?;
+    }
+    println!("vault made in {}", root.display());
+    Ok(())
+}
+
+// the saved key typed back, three tries
+fn confirm_key(i: usize, secret: &Secret<32>) -> Res<()> {
+    for _ in 0..3 {
+        let typed = term::secret(
+            &format!("type recovery key {} back (24 words): ", i + 1),
+            None,
+        )?;
+        match words::from_words(&typed) {
+            Ok(back) if back.ct_eq(secret) => return Ok(()),
+            _ => eprintln!("that isn't it, try again"),
+        }
+    }
+    Err("recovery key not confirmed, nothing was kept".into())
+}
+
+fn add(o: &Opts) -> Res<()> {
+    let mut open = open_device(&o.dir()?)?;
+    if !o.values.contains_key("title") {
+        return Err("add needs --title".into());
+    }
+    let mut id = [0u8; 16];
+    SysRng.fill_bytes(&mut id);
+    put(&mut open, id, &given(o)?)?;
+    println!("added {}", &hex(&id)[..8]);
+    Ok(())
+}
+
+fn edit(o: &Opts) -> Res<()> {
+    let mut open = open_device(&o.dir()?)?;
+    let (id, _) = find(&open.vault, o.name()?)?;
+    let fields = given(o)?;
+    if fields.is_empty() {
+        return Err(
+            "nothing to change, give some of --title --username --url --password --totp --notes"
+                .into(),
+        );
+    }
+    put(&mut open, id, &fields)?;
+    println!("changed {}", &hex(&id)[..8]);
+    Ok(())
+}
+
+fn remove(o: &Opts) -> Res<()> {
+    let mut open = open_device(&o.dir()?)?;
+    let (id, _) = find(&open.vault, o.name()?)?;
+    let e = open.vault.delete(id)?;
+    save(&open, &e)?;
+    println!("removed {}", &hex(&id)[..8]);
+    Ok(())
+}
+
+fn show(o: &Opts) -> Res<()> {
+    let open = open_device(&o.dir()?)?;
+    let (id, r) = find(&open.vault, o.name()?)?;
+    println!("id:       {}", hex(&id));
+    for (name, _) in FIELDS {
+        for f in r.fields.iter().filter(|f| f.name == name) {
+            let text = String::from_utf8_lossy(&f.plain);
+            let shown = match name {
+                "password" if !o.switches.contains("show") => {
+                    "********  (--show to print)".to_string()
+                }
+                "totp" => code_line(&text)?,
+                _ => text.into_owned(),
+            };
+            println!("{name:<9} {shown}");
+        }
+    }
+    for c in &r.conflicts {
+        println!("!! {c} has concurrent values, write one over them");
+    }
+    Ok(())
+}
+
+fn code(o: &Opts) -> Res<()> {
+    let open = open_device(&o.dir()?)?;
+    let (_, r) = find(&open.vault, o.name()?)?;
+    let seed = first(&r, "totp").ok_or("that login has no totp seed")?;
+    println!("{}", code_line(&seed)?);
+    Ok(())
+}
+
+fn list(o: &Opts) -> Res<()> {
+    print_list(&open_device(&o.dir()?)?.vault)
+}
+
+fn export(o: &Opts) -> Res<()> {
+    print_export(&open_device(&o.dir()?)?.vault)
+}
+
+// no device key at all: the password and two printed keys
+fn recover(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let (vault_id, _) = device::ids(&root)?;
+    let password = term::secret("vault password: ", Some("TACIT_PASSWORD"))?;
+    let mut printed = Vec::new();
+    for (i, var) in ["TACIT_RECOVERY_1", "TACIT_RECOVERY_2"]
+        .into_iter()
+        .enumerate()
+    {
+        let typed = term::secret(&format!("recovery key {} (24 words): ", i + 1), Some(var))?;
+        if let Some(at) = words::first_unknown(&typed) {
+            return Err(format!("word {at} of key {} isn't in the list", i + 1).into());
+        }
+        printed.push(words::from_words(&typed)?);
+    }
+    let table = only_table(&root, &vault_id)?;
+    let sk = recovery_slot_key(&table, &vault_id, &printed, password.as_bytes())
+        .map_err(|_| "the password and keys don't open this vault")?;
+    let slot = table
+        .slots
+        .iter()
+        .find(|s| s.kind == SlotKind::Recovery)
+        .map(|s| s.id)
+        .ok_or("no recovery slot")?;
+    let keys = open_seals(
+        &table,
+        &vault_id,
+        &slot,
+        &sk,
+        &store::read_seals(&root, &vault_id)?,
+    )?;
+    // read only, so there is no signing key and no device to speak of
+    let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
+    load_entries(&mut vault, store::read_entries(&root, &vault_id)?)?;
+    eprintln!("opened with the password and two printed keys, no device key used\n");
+    if o.switches.contains("export") {
+        print_export(&vault)
+    } else {
+        print_list(&vault)
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.split_first() {
+        Some((cmd, rest)) => parse(rest).and_then(|o| match cmd.as_str() {
+            "init" => init(&o),
+            "add" => add(&o),
+            "edit" => edit(&o),
+            "rm" => remove(&o),
+            "get" => show(&o),
+            "totp" => code(&o),
+            "list" => list(&o),
+            "export" => export(&o),
+            "recover" => recover(&o),
+            other => Err(format!("unknown command {other}").into()),
+        }),
+        None => Err(
+            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover DIR [NAME] [flags]"
+                .into(),
+        ),
+    };
+    if let Err(e) = result {
+        eprintln!("tacitctl: {e}");
+        std::process::exit(1);
+    }
+}

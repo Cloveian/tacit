@@ -1,0 +1,242 @@
+// drives the real binary through the demo: make a vault, use it, lose the device, recover
+#[cfg(test)]
+mod demo {
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+
+    const PIN: &str = "2468";
+    const PASSWORD: &str = "correct horse battery";
+
+    struct Out {
+        ok: bool,
+        out: String,
+        err: String,
+    }
+
+    fn run(args: &[&str], env: &[(&str, &str)]) -> Out {
+        let o = Command::new(env!("CARGO_BIN_EXE_tacitctl"))
+            .args(args)
+            .env_remove("TACIT_PIN")
+            .env_remove("TACIT_PASSWORD")
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        Out {
+            ok: o.status.success(),
+            out: String::from_utf8_lossy(&o.stdout).into_owned(),
+            err: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
+    }
+
+    // the 24 words after "Recovery key N of 2"
+    fn key_words(init_out: &str, n: usize) -> String {
+        let at = init_out.find(&format!("Recovery key {n} of 2")).unwrap();
+        let block: Vec<&str> = init_out[at..].lines().skip(1).take(4).collect();
+        block
+            .iter()
+            .flat_map(|l| l.split_whitespace())
+            .filter(|w| w.chars().all(|c| c.is_ascii_lowercase()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tacitctl-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn a_vault_is_made_used_and_recovered_without_the_device() {
+        let d = dir("demo");
+        let dir = d.to_str().unwrap();
+        let pin = [("TACIT_PIN", PIN)];
+        let both = [("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)];
+
+        let init = run(&["init", dir, "--no-confirm"], &both);
+        assert!(init.ok, "{}", init.err);
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        assert_eq!((k1.split(' ').count(), k2.split(' ').count()), (24, 24));
+
+        let add = run(
+            &[
+                "add",
+                dir,
+                "--title",
+                "bank",
+                "--username",
+                "me@example.com",
+                "--password",
+                "hunter2",
+                "--totp",
+                "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+                "--notes",
+                "branch 12",
+            ],
+            &pin,
+        );
+        assert!(add.ok, "{}", add.err);
+        assert!(run(&["add", dir, "--title", "mail", "--generate"], &pin).ok);
+
+        let list = run(&["list", dir], &pin);
+        assert!(
+            list.out.contains("bank") && list.out.contains("mail") && list.out.contains("2 logins")
+        );
+
+        // a secret isn't printed unless asked
+        let get = run(&["get", dir, "bank"], &pin);
+        assert!(get.out.contains("branch 12") && !get.out.contains("hunter2"));
+        assert!(
+            run(&["get", dir, "bank", "--show"], &pin)
+                .out
+                .contains("hunter2")
+        );
+
+        let code = run(&["totp", dir, "bank"], &pin).out;
+        assert!(
+            code.split_whitespace()
+                .next()
+                .is_some_and(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit()))
+        );
+
+        assert!(run(&["edit", dir, "bank", "--password", "hunter3"], &pin).ok);
+        assert!(
+            run(&["get", dir, "bank", "--show"], &pin)
+                .out
+                .contains("hunter3")
+        );
+        assert!(run(&["rm", dir, "mail"], &pin).ok);
+        assert!(run(&["list", dir], &pin).out.contains("1 login"));
+
+        // nothing readable on disk
+        let mut all = Vec::new();
+        for e in walk(&d) {
+            all.extend(std::fs::read(e).unwrap());
+        }
+        for secret in [
+            "hunter2",
+            "hunter3",
+            "bank",
+            "branch 12",
+            "me@example.com",
+            PASSWORD,
+        ] {
+            assert!(
+                !all.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                "{secret} is on disk in the clear"
+            );
+        }
+
+        let wrong = run(&["list", dir], &[("TACIT_PIN", "0000")]);
+        assert!(!wrong.ok && wrong.err.contains("wrong PIN") && wrong.out.is_empty());
+
+        // two logins with one title: the title is ambiguous, the id from list isn't
+        assert!(run(&["add", dir, "--title", "dup"], &pin).ok);
+        assert!(run(&["add", dir, "--title", "dup"], &pin).ok);
+        let ambiguous = run(&["get", dir, "dup"], &pin);
+        assert!(!ambiguous.ok && ambiguous.err.contains("several logins"));
+        let listed = run(&["list", dir], &pin).out;
+        let id = listed.lines().find(|l| l.contains("dup")).unwrap();
+        assert!(run(&["get", dir, &id[..8]], &pin).ok);
+        assert!(run(&["rm", dir, &id[..8]], &pin).ok);
+        assert!(run(&["rm", dir, "dup"], &pin).ok);
+
+        // a write that died before its rename is skipped, a damaged file isn't
+        let entries = d.join("entries");
+        let some_dir = std::fs::read_dir(&entries)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(some_dir.join("abcd.tmp"), b"half").unwrap();
+        assert!(run(&["list", dir], &pin).ok);
+        let victim = std::fs::read_dir(&some_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_none())
+            .unwrap();
+        let mut bytes = std::fs::read(&victim).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&victim, &bytes).unwrap();
+        let damaged = run(&["list", dir], &pin);
+        assert!(!damaged.ok && damaged.err.contains("doesn't match its name"));
+        bytes[0] ^= 1;
+        std::fs::write(&victim, &bytes).unwrap();
+
+        // path 1: the password and the two printed keys, no PIN and no device key
+        let rec = |password: &str, a: &str, b: &str| {
+            run(
+                &["recover", dir],
+                &[
+                    ("TACIT_PASSWORD", password),
+                    ("TACIT_RECOVERY_1", a),
+                    ("TACIT_RECOVERY_2", b),
+                ],
+            )
+        };
+        let ok = rec(PASSWORD, &k1, &k2);
+        assert!(ok.ok, "{}", ok.err);
+        assert!(ok.out.contains("bank") && ok.out.contains("1 login"));
+        assert!(rec(PASSWORD, &k2, &k1).ok);
+        assert!(!rec("wrong horse", &k1, &k2).ok);
+        assert!(!rec(PASSWORD, &k1, &k1).ok);
+        assert!(
+            rec(PASSWORD, &k1.replacen(' ', "x ", 1), &k2)
+                .err
+                .contains("isn't in the list")
+        );
+        let mut words: Vec<&str> = k1.split(' ').collect();
+        words.swap(3, 4);
+        assert!(!rec(PASSWORD, &words.join(" "), &k2).ok);
+
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn walk(d: &PathBuf) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_recovery_key_not_typed_back_leaves_no_vault() {
+        let d = dir("confirm");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tacitctl"))
+            .args(["init", d.to_str().unwrap()])
+            .env("TACIT_PIN", PIN)
+            .env("TACIT_PASSWORD", PASSWORD)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"no\nno\nno\n").unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert!(!o.status.success());
+        assert!(String::from_utf8_lossy(&o.stderr).contains("not confirmed"));
+        assert!(!d.exists());
+    }
+
+    #[test]
+    fn a_directory_with_something_in_it_is_left_alone() {
+        let d = dir("occupied");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("mine"), b"keep").unwrap();
+        let r = run(
+            &["init", d.to_str().unwrap(), "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(!r.ok);
+        assert_eq!(std::fs::read(d.join("mine")).unwrap(), b"keep");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

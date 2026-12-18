@@ -70,6 +70,10 @@ impl Vault {
         }
     }
 
+    pub fn id(&self) -> VaultId {
+        self.id
+    }
+
     pub fn counter(&self) -> u64 {
         self.n
     }

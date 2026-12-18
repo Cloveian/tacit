@@ -706,6 +706,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tacitctl"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "rand_core",
+ "serde_json",
+ "tacit-core",
+ "zeroize",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -14,3 +14,5 @@ ed25519-dalek # Ed25519 verify and sign (RFC 8032), strict verification
 p256        # ES256 verify only, for WebAuthn assertions
 serde_json  # parses clientDataJSON from an authenticator
 base64ct    # the table hash as a base64url challenge
+sha1        # TOTP with SHA-1 (RFC 6238), the common default
+base32ct    # TOTP seeds are typed in as base32

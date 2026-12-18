@@ -57,13 +57,13 @@ pub fn tally(
     t
 }
 
-fn count(
+// the signer a signature verifies under, if it does
+pub(crate) fn verified<'a>(
     vault: &VaultId,
     table: &ObjectId,
-    signers: &[Signer],
-    factors: &[Factor],
+    signers: &'a [Signer],
     sig: &TableSig,
-) -> Option<Counted> {
+) -> Option<&'a Signer> {
     if sig.table != *table {
         return None;
     }
@@ -76,6 +76,17 @@ fn count(
         _ => return None,
     };
     sig.verify(vault, &key).ok()?;
+    Some(signer)
+}
+
+fn count(
+    vault: &VaultId,
+    table: &ObjectId,
+    signers: &[Signer],
+    factors: &[Factor],
+    sig: &TableSig,
+) -> Option<Counted> {
+    let signer = verified(vault, table, signers, sig)?;
     if signer.kind == SignerKind::Password {
         return Some(Counted::Password);
     }
@@ -89,7 +100,13 @@ fn count(
 }
 
 impl Tally {
-    // password_met stands in for the password in the fork check, where the signer was replaced by a rotation
+    // an early revocation from a fork. the password signer was replaced by a rotation since, so it counts as met,
+    // and a security key has to be there or photos of two printed keys would pass path 1
+    pub fn satisfies_fork(&self, rule: &[Element]) -> bool {
+        self.security_keys >= 1 && self.satisfies(rule, true)
+    }
+
+    // password_met stands in for the password
     pub fn satisfies(&self, rule: &[Element], password_met: bool) -> bool {
         rule.iter().any(|e| {
             (e.pw == 0 || self.password || password_met)
@@ -313,5 +330,7 @@ mod tests {
         let photos = tally_of(&w, &[31, 32]);
         assert!(photos.satisfies(&rule(), true));
         assert_eq!(photos.security_keys, 0);
+        assert!(!photos.satisfies_fork(&rule()));
+        assert!(t.satisfies_fork(&rule()));
     }
 }

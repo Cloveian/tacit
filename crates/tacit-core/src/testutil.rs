@@ -70,3 +70,34 @@ impl TryRng for Fixed {
 }
 
 impl TryCryptoRng for Fixed {}
+
+// stands in for a security key: a WebAuthn assertion over the table hash, EdDSA, UP and UV set
+pub fn software_fido(
+    seed: &crate::secret::Secret<32>,
+    signer: [u8; 16],
+    rp: &str,
+    table: &crate::object::ObjectId,
+) -> crate::tablesig::TableSig {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+    let mut ad = Sha256::digest(rp.as_bytes()).to_vec();
+    ad.extend([0x05, 0, 0, 0, 1]);
+    let cd = format!(
+        r#"{{"type":"webauthn.get","challenge":"{}","origin":"https://{rp}"}}"#,
+        Base64UrlUnpadded::encode_string(table)
+    )
+    .into_bytes();
+    let mut signed = ad.clone();
+    signed.extend(Sha256::digest(&cd));
+    let sig = SigningKey::from_bytes(seed.expose())
+        .sign(&signed)
+        .to_bytes()
+        .to_vec();
+    crate::tablesig::TableSig {
+        table: *table,
+        signer,
+        how: crate::tablesig::How::Fido { ad, cd },
+        sig,
+    }
+}

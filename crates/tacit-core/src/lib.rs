@@ -4,6 +4,7 @@
 pub mod aead;
 pub mod argon2;
 pub mod cbor;
+pub mod chain;
 pub mod content;
 pub mod error;
 pub mod hpke;

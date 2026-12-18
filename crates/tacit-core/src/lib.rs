@@ -26,6 +26,7 @@ pub mod tablesig;
 pub mod totp;
 pub mod vault;
 pub mod vv;
+pub mod words;
 
 #[cfg(test)]
 mod testutil;

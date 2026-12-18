@@ -13,6 +13,7 @@ pub mod kdf;
 pub mod keys;
 pub mod keyseal;
 pub mod label;
+pub mod merge;
 pub mod object;
 pub mod recovery;
 pub mod rule;

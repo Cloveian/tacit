@@ -353,7 +353,7 @@ fn check_transition(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTabl
     }
 
     // next
-    let fresh = |n: &Next| n.ep == t.epoch && t.floor.cut.le(&n.cut);
+    let fresh = |n: &Next| n.ep == t.epoch && t.floor.cut.at_most(&n.cut);
     let next_ok = match &t.next {
         Some(n) if fresh(n) => true,
         Some(n) => !rotated && base.next.as_ref() == Some(n),

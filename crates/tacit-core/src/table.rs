@@ -545,7 +545,8 @@ impl SlotTable {
 
         // checkpoint
         if let Some(next) = &self.next {
-            if next.ep < self.floor.ep || next.ep > self.epoch || !self.floor.cut.le(&next.cut) {
+            if next.ep < self.floor.ep || next.ep > self.epoch || !self.floor.cut.at_most(&next.cut)
+            {
                 return bad("next sits below the floor or above epoch");
             }
         }

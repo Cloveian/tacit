@@ -6,6 +6,7 @@ use crate::object::{as_bytes, as_uint};
 
 pub type DeviceId = [u8; 16];
 
+// Ord is only a sort order (lexicograhic), not causal: at_most is the causal one, and `<=` / .le() / .max() here are the sort order
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Vv(Vec<(DeviceId, u64)>);
 
@@ -28,7 +29,7 @@ impl Vv {
     }
 
     // every counter in self is at most the same counter in other. both sorted, so one walk (a table can hold 100k pairs)
-    pub fn le(&self, other: &Vv) -> bool {
+    pub fn at_most(&self, other: &Vv) -> bool {
         let mut theirs = other.0.iter();
         self.0.iter().all(|(d, n)| {
             theirs
@@ -86,15 +87,15 @@ mod tests {
     }
 
     #[test]
-    fn le_is_per_counter() {
+    fn at_most_is_per_counter() {
         let a = vv(&[(1, 2), (2, 3)]);
-        assert!(Vv::default().le(&a));
-        assert!(a.le(&a));
-        assert!(a.le(&vv(&[(1, 2), (2, 4), (3, 1)])));
-        assert!(!a.le(&vv(&[(1, 2)])));
-        assert!(!a.le(&vv(&[(1, 1), (2, 9)])));
-        assert!(!vv(&[(9, 1)]).le(&Vv::default()));
-        assert!(vv(&[(2, 1)]).le(&vv(&[(1, 5), (2, 1)])));
+        assert!(Vv::default().at_most(&a));
+        assert!(a.at_most(&a));
+        assert!(a.at_most(&vv(&[(1, 2), (2, 4), (3, 1)])));
+        assert!(!a.at_most(&vv(&[(1, 2)])));
+        assert!(!a.at_most(&vv(&[(1, 1), (2, 9)])));
+        assert!(!vv(&[(9, 1)]).at_most(&Vv::default()));
+        assert!(vv(&[(2, 1)]).at_most(&vv(&[(1, 5), (2, 1)])));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::{Error, Result};
 use crate::object::{ObjectId, VaultId, name};
 use crate::rule::{tally, verified};
+use crate::summary::Ack;
 use crate::table::{DeviceState, EpochEntry, Next, SignerKind, SlotTable};
 use crate::tablesig::TableSig;
 use crate::vv::DeviceId;
@@ -27,6 +28,8 @@ pub enum Placement {
 pub enum Wait {
     Parent(ObjectId),
     NeedSigs,
+    // a commit this device's own latest ack doesn't match yet (rule 8)
+    Ack,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +46,8 @@ pub struct Chain {
     head: Held,
     // revoked_early, kept up to date by offer since is_revoked asks a lot
     early: BTreeSet<DeviceId>,
+    // this device's latest ack, which a commit has to match
+    ack: Option<Ack>,
 }
 
 impl Chain {
@@ -59,7 +64,13 @@ impl Chain {
                 sigs: vec![],
             },
             early: BTreeSet::new(),
+            ack: None,
         })
+    }
+
+    // after it changes a commit that was waiting can be offered again
+    pub fn set_ack(&mut self, ack: Option<Ack>) {
+        self.ack = ack;
     }
 
     pub fn current(&self) -> &SlotTable {
@@ -130,8 +141,12 @@ impl Chain {
         let parent = &parent.table;
 
         check_ver(parent, merged, &t)?;
-        check_transition(parent, merged, &t)?;
+        let commit = check_commit(parent, merged, &t)?;
+        let acked = commit.as_ref().map(Next::hash).transpose()?;
+        check_transition(parent, merged, &t, commit.as_ref())?;
         check_revocations(parent, merged, &t)?;
+        let opener = commit.as_ref().map(|n| self.opener(parent, n));
+        check_retired(parent, merged, &t, opener)?;
 
         // rule 5, against the parent's list and rule and never the table's own
         let got = tally(&self.vault, &hash, &parent.signers, &parent.factors, sigs);
@@ -146,6 +161,14 @@ impl Chain {
             .any(|s| !parent.signers.contains(s) && !own.contains(&s.id));
         if unsigned_new {
             return Ok(Offer::Waiting(Wait::NeedSigs));
+        }
+
+        // rule 8
+        if let Some(next) = acked {
+            let matches = |a: &Ack| a.next == next && a.live == t.floor.live;
+            if !self.ack.as_ref().is_some_and(matches) {
+                return Ok(Offer::Waiting(Wait::Ack));
+            }
         }
 
         let from: Vec<ObjectId> = [Some(parent_hash), t.merged]
@@ -217,6 +240,18 @@ impl Chain {
         place
     }
 
+    // the table that opened `next`: the oldest one up the parent line that has carried it unchanged since, under the same floor
+    fn opener<'a>(&'a self, parent: &'a SlotTable, next: &Next) -> &'a SlotTable {
+        let mut cur = parent;
+        while let Some(p) = cur.parent.and_then(|p| self.held(&p)) {
+            if p.table.next.as_ref() != Some(next) || p.table.floor != cur.floor {
+                break;
+            }
+            cur = &p.table;
+        }
+        cur
+    }
+
     // tips of the branchs that aren't the current one
     pub fn forks(&self) -> Vec<ObjectId> {
         let behind_current = self.ancestors(&[self.current]);
@@ -286,7 +321,63 @@ fn check_ver(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTable) -> R
     Ok(())
 }
 
-// rule 7. a device in retired counts as kept: nothing checks it was a commit that retired it yet (rule 8, M9)
+// a table whose floor moved is a commit, and it commits the checkpoint the parent has open (vault-format-2.md "Commit").
+// its `live` is whatever the acks name, which only rule 8 can check, and only for this device
+fn check_commit(
+    parent: &SlotTable,
+    merged: Option<&SlotTable>,
+    t: &SlotTable,
+) -> Result<Option<Next>> {
+    let floor = match merged {
+        Some(m) if m.floor.ep > parent.floor.ep => &m.floor,
+        _ => &parent.floor,
+    };
+    if t.floor == *floor {
+        return Ok(None);
+    }
+    let bad = |why: &'static str| Err(Error::Malformed(why));
+    let Some(next) = parent.next.clone() else {
+        return bad("floor changed outside a checkpoint commit");
+    };
+    if merged.is_some() {
+        return bad("a commit doesn't also merge");
+    }
+    if t.floor.ep != next.ep || t.floor.cut != next.cut {
+        return bad("the floor isn't the open checkpoint");
+    }
+    Ok(Some(next))
+}
+
+// retired grows only in a commit, and by exactly the devices revoked in the table that opened it (and not retired before)
+fn check_retired(
+    parent: &SlotTable,
+    merged: Option<&SlotTable>,
+    t: &SlotTable,
+    opener: Option<&SlotTable>,
+) -> Result<()> {
+    let before: BTreeSet<&DeviceId> = parent
+        .retired
+        .iter()
+        .chain(merged.into_iter().flat_map(|m| m.retired.iter()))
+        .collect();
+    let added: BTreeSet<DeviceId> = t
+        .retired
+        .iter()
+        .filter(|r| !before.contains(r))
+        .copied()
+        .collect();
+    let want: BTreeSet<DeviceId> = match opener {
+        Some(op) => revoked_ids(op).filter(|d| !before.contains(d)).collect(),
+        None => BTreeSet::new(),
+    };
+    match (opener, added == want) {
+        (_, true) => Ok(()),
+        (None, false) => Err(Error::Malformed("retired grew outside a commit")),
+        (Some(_), false) => Err(Error::Malformed("retired isn't what the commit retires")),
+    }
+}
+
+// rule 7. a device in retired counts as kept, check_retired is what says it was a commit that retired it
 fn check_revocations(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTable) -> Result<()> {
     let kept: BTreeSet<DeviceId> = revoked_ids(t).collect();
     let retired: BTreeSet<&DeviceId> = t.retired.iter().collect();
@@ -298,7 +389,12 @@ fn check_revocations(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTab
 }
 
 // the parent-relative half of "Well-formed": what a table may change compared with where it came from
-fn check_transition(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTable) -> Result<()> {
+fn check_transition(
+    parent: &SlotTable,
+    merged: Option<&SlotTable>,
+    t: &SlotTable,
+    commit: Option<&Next>,
+) -> Result<()> {
     let bad = |why: &'static str| Err(Error::Malformed(why));
 
     // retired only grows
@@ -325,14 +421,11 @@ fn check_transition(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTabl
     if merged.is_some_and(other_is_ahead) && !rotated {
         return bad("the other branch is ahead or has other keys, so the resolution has to rotate");
     }
-    // the floor: the parent's, or the other branch's when it is higher (a commit is chekpoint code)
+    // the floor: a commit moved it (check_commit), otherwise it is the parent's, or the other branch's when that is higher
     let base = match merged {
         Some(m) if m.floor.ep > parent.floor.ep => m,
         _ => parent,
     };
-    if t.floor != base.floor {
-        return bad("floor changed outside a checkpoint commit");
-    }
     let entry = |e: &EpochEntry| (e.n, e.ck);
     let known: BTreeSet<_> = parent
         .epochs
@@ -354,9 +447,12 @@ fn check_transition(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTabl
 
     // next
     let fresh = |n: &Next| n.ep == t.epoch && t.floor.cut.at_most(&n.cut);
+    if commit.is_some_and(|c| t.next.as_ref() == Some(c)) {
+        return bad("a commit can't leave the same checkpoint open");
+    }
     let next_ok = match &t.next {
         Some(n) if fresh(n) => true,
-        Some(n) => !rotated && base.next.as_ref() == Some(n),
+        Some(n) => !rotated && commit.is_none() && base.next.as_ref() == Some(n),
         None => !rotated,
     };
     if !next_ok {
@@ -908,5 +1004,329 @@ mod tests {
         assert!(c.offer(&other, &[]).is_err());
         assert!(c.offer(b"not a table", &[]).is_err());
         assert!(Chain::anchor(&VAULT, b"nope").is_err());
+    }
+
+    // a table that opens a checkpoint at its own epoch, without rotating
+    fn opened(of: &SlotTable, cut: Vv) -> SlotTable {
+        let mut t = child(of);
+        t.next = Some(Next { ep: t.epoch, cut });
+        t
+    }
+
+    // an honest commit of the checkpoint `of` has open: the chunks named, and every device revoked in `of` moved to retired
+    fn commit_of(of: &SlotTable, live: Vec<ObjectId>) -> SlotTable {
+        let n = of.next.clone().unwrap();
+        let mut t = child(of);
+        t.floor = crate::table::Floor {
+            ep: n.ep,
+            cut: n.cut,
+            live,
+        };
+        t.epochs.retain(|e| e.n >= n.ep);
+        t.next = None;
+        let gone: Vec<DeviceId> = revoked_ids(of).collect();
+        t.devices.retain(|d| !gone.contains(&d.id));
+        t.retired.extend(gone);
+        t
+    }
+
+    fn ack_of(t: &SlotTable, live: Vec<ObjectId>) -> Ack {
+        Ack {
+            next: t.next.as_ref().unwrap().hash().unwrap(),
+            live,
+        }
+    }
+
+    fn cut() -> Vv {
+        Vv::new(vec![([1; 16], 4)])
+    }
+
+    #[test]
+    fn a_commit_waits_for_this_devices_own_ack_and_then_goes_in() {
+        let mut c = chain();
+        let open = opened(c.current(), cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        let live = vec![[5; 32], [6; 32]];
+        let commit = commit_of(&open, live.clone());
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Waiting(Wait::Ack))
+        );
+        // an ack for another checkpoint, another live set, and a bit short
+        let other = opened(c.current(), Vv::default());
+        c.set_ack(Some(ack_of(&other, live.clone())));
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Waiting(Wait::Ack))
+        );
+        c.set_ack(Some(ack_of(&open, vec![[5; 32], [7; 32]])));
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Waiting(Wait::Ack))
+        );
+        c.set_ack(Some(ack_of(&open, vec![[5; 32]])));
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Waiting(Wait::Ack))
+        );
+        // the right one, and the floor moved
+        c.set_ack(Some(ack_of(&open, live)));
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert_eq!(c.current().floor.ep, 2);
+        assert_eq!(c.current().epochs.len(), 1);
+        assert!(c.current().next.is_none());
+    }
+
+    #[test]
+    fn a_commit_still_needs_the_rule_and_the_ack_is_no_substitute() {
+        let mut c = chain();
+        let open = opened(c.current(), cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        let commit = commit_of(&open, vec![]);
+        assert_eq!(
+            offer(&mut c, &commit, &[33]),
+            Ok(Offer::Waiting(Wait::NeedSigs))
+        );
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+    }
+
+    #[test]
+    fn a_commit_has_to_be_the_open_checkpoints() {
+        type Edit = fn(&mut SlotTable);
+        let cases: Vec<(&str, &str, Edit)> = vec![
+            (
+                "a lower ep than the open one",
+                "the floor isn't the open checkpoint",
+                |t| {
+                    t.floor.ep = 1;
+                    t.epochs.insert(
+                        0,
+                        EpochEntry {
+                            n: 1,
+                            ck: [[1; 32]; 4],
+                        },
+                    );
+                },
+            ),
+            ("another cut", "the floor isn't the open checkpoint", |t| {
+                t.floor.cut = Vv::new(vec![([1; 16], 3)])
+            }),
+            (
+                "the same checkpoint left open",
+                "a commit can't leave the same checkpoint open",
+                |t| {
+                    t.next = Some(Next {
+                        ep: 2,
+                        cut: Vv::new(vec![([1; 16], 4)]),
+                    })
+                },
+            ),
+            (
+                "an old epoch kept",
+                "epochs don't run from floor.ep to epoch",
+                |t| {
+                    t.epochs.insert(
+                        0,
+                        EpochEntry {
+                            n: 1,
+                            ck: [[1; 32]; 4],
+                        },
+                    )
+                },
+            ),
+        ];
+        for (what, err, edit) in cases {
+            let mut c = chain();
+            let open = opened(c.current(), cut());
+            offer(&mut c, &open, &[33, 31]).unwrap();
+            c.set_ack(Some(ack_of(&open, vec![])));
+            let mut commit = commit_of(&open, vec![]);
+            edit(&mut commit);
+            assert_eq!(
+                offer(&mut c, &commit, &[33, 31]),
+                Err(Error::Malformed(err)),
+                "{what}"
+            );
+        }
+        // nothing open at all
+        let mut c = chain();
+        let mut t = child(c.current());
+        t.floor.cut = cut();
+        assert_eq!(
+            offer(&mut c, &t, &[33, 31]),
+            Err(Error::Malformed(
+                "floor changed outside a checkpoint commit"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_commit_can_rotate_and_then_has_to_open_a_new_checkpoint() {
+        let live = vec![[5; 32]];
+        let mut c = chain();
+        let open = opened(c.current(), cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, live.clone())));
+        let mut commit = commit_of(&open, live);
+        commit.epoch += 1;
+        commit.epochs.push(EpochEntry {
+            n: commit.epoch,
+            ck: [[9; 32]; 4],
+        });
+        commit.signers.retain(|s| s.kind != SignerKind::Password);
+        commit.signers.push(signer(36, SignerKind::Password, None));
+        // a rotation always opens a new next, so null is out
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31, 36]),
+            Err(Error::Malformed(
+                "next isn't new at its own epoch, carried or null"
+            ))
+        );
+        commit.next = Some(Next {
+            ep: commit.epoch,
+            cut: cut(),
+        });
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31, 36]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert_eq!(c.current().floor.ep, 2);
+        assert_eq!(c.current().epochs.len(), 2);
+    }
+
+    #[test]
+    fn a_commit_can_open_the_next_one_straight_away() {
+        let mut c = chain();
+        let open = opened(c.current(), cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        let mut commit = commit_of(&open, vec![]);
+        let later = Vv::new(vec![([1; 16], 9)]);
+        commit.next = Some(Next {
+            ep: 2,
+            cut: later.clone(),
+        });
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        // a cut below the floor's is no checkpoint at all
+        let mut c = chain();
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        let mut low = commit_of(&open, vec![]);
+        low.next = Some(Next {
+            ep: 2,
+            cut: Vv::default(),
+        });
+        assert!(offer(&mut c, &low, &[33, 31]).is_err());
+    }
+
+    #[test]
+    fn a_commit_retires_the_devices_revoked_when_it_was_opened_and_only_those() {
+        // device 2 is revoked already, device 1 gets revoked in the table that opens the checkpoint
+        let one = chain().current().devices[0].id;
+        let two = chain().current().devices[1].id;
+        let mut c = chain();
+        let mut open = opened(c.current(), cut());
+        open.devices[0].state = DeviceState::Revoked;
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+
+        // left in devices, where a commit has to move it from
+        let mut stays = commit_of(&open, vec![]);
+        stays.retired.retain(|d| *d != one);
+        stays.devices.push(open.devices[0].clone());
+        assert_eq!(
+            offer(&mut c, &stays, &[33, 31]),
+            Err(Error::Malformed("retired isn't what the commit retires"))
+        );
+        // nothing retired at all
+        let mut nothing = commit_of(&open, vec![]);
+        nothing.retired = vec![[3; 16]];
+        nothing.devices = open.devices.clone();
+        assert_eq!(
+            offer(&mut c, &nothing, &[33, 31]),
+            Err(Error::Malformed("retired isn't what the commit retires"))
+        );
+        // the right one
+        assert_eq!(
+            offer(&mut c, &commit_of(&open, vec![]), &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        for d in [one, two] {
+            assert!(c.is_revoked(&d));
+            assert!(c.current().retired.contains(&d));
+        }
+        assert!(
+            c.current()
+                .devices
+                .iter()
+                .all(|d| d.id != one && d.id != two)
+        );
+    }
+
+    #[test]
+    fn a_device_revoked_after_the_checkpoint_opened_stays_until_the_next_one() {
+        let one = chain().current().devices[0].id;
+        let mut c = chain();
+        let plain = opened(c.current(), cut());
+        offer(&mut c, &plain, &[33, 31]).unwrap();
+        let mut late = child(&plain);
+        late.devices[0].state = DeviceState::Revoked;
+        offer(&mut c, &late, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&plain, vec![])));
+
+        // the commit builds on `late` but retires what was revoked when `plain` opened it
+        let mut right = commit_of(&plain, vec![]);
+        right.parent = Some(late.hash(&VAULT).unwrap());
+        right.ver = late.ver + 1;
+        right.devices = late
+            .devices
+            .iter()
+            .filter(|d| d.state != DeviceState::Revoked || d.id == one)
+            .cloned()
+            .collect();
+        assert_eq!(
+            offer(&mut c, &right, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert!(
+            c.current()
+                .devices
+                .iter()
+                .any(|d| d.id == one && d.state == DeviceState::Revoked)
+        );
+
+        // retiring it too is more than the commit may
+        let mut c = chain();
+        offer(&mut c, &plain, &[33, 31]).unwrap();
+        offer(&mut c, &late, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&plain, vec![])));
+        assert_eq!(
+            offer(&mut c, &commit_of(&late, vec![]), &[33, 31]),
+            Err(Error::Malformed("retired isn't what the commit retires"))
+        );
+    }
+
+    #[test]
+    fn retired_doesnt_grow_outside_a_commit() {
+        let mut c = chain();
+        let mut t = child(c.current());
+        t.devices[0].state = DeviceState::Revoked;
+        let id = t.devices[0].id;
+        t.devices.retain(|d| d.id != id);
+        t.retired.push(id);
+        assert_eq!(
+            offer(&mut c, &t, &[33, 31]),
+            Err(Error::Malformed("retired grew outside a commit"))
+        );
     }
 }

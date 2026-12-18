@@ -18,6 +18,7 @@ pub mod object;
 pub mod recovery;
 pub mod rule;
 pub mod secret;
+pub mod setup;
 pub mod shamir;
 pub mod slot;
 pub mod table;

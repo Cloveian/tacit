@@ -25,6 +25,27 @@ pub struct Vault {
     // highest n seen from each device
     seen: BTreeMap<DeviceId, u64>,
     held: BTreeMap<ObjectId, Entry>,
+    by_id: BTreeMap<EntryId, Vec<ObjectId>>,
+    // which object used each (device, n), to catch a second one
+    used: BTreeMap<(DeviceId, u64), ObjectId>,
+    flags: Vec<Flag>,
+}
+
+// what a device keeps to warn about. merge is a function of the objects and can't hold these
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Flag {
+    // two objects under one device and n, most likely a resotre from backup
+    CounterReused {
+        dev: DeviceId,
+        n: u64,
+    },
+    // a re-seal whose plaintext *dih*fers from the copy it replaced. dev signed the higher ep copy
+    ResealChanged {
+        entry: EntryId,
+        field: String,
+        vv: Vv,
+        dev: DeviceId,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +68,8 @@ pub struct Record {
     pub conflicts: Vec<String>,
     // deleted on one side and edited on the other
     pub delete_vs_edit: bool,
+    // fields with equal vv and ep but *dih*ferent ct
+    pub reused: Vec<String>,
 }
 
 impl Vault {
@@ -67,6 +90,9 @@ impl Vault {
             n,
             seen: BTreeMap::new(),
             held: BTreeMap::new(),
+            by_id: BTreeMap::new(),
+            used: BTreeMap::new(),
+            flags: Vec::new(),
         }
     }
 
@@ -80,6 +106,10 @@ impl Vault {
 
     pub fn table(&self) -> &SlotTable {
         &self.table
+    }
+
+    pub fn flags(&self) -> &[Flag] {
+        &self.flags
     }
 
     // the acceptance rule of vault-format-2.md "Entries"
@@ -129,14 +159,86 @@ impl Vault {
                 ));
             }
         }
+        self.check_reseals(&e);
         let seen = self.seen.entry(e.dev).or_default();
         *seen = (*seen).max(e.n);
+        if self
+            .used
+            .insert((e.dev, e.n), hash)
+            .is_some_and(|other| other != hash)
+        {
+            self.flag(Flag::CounterReused { dev: e.dev, n: e.n });
+        }
+        self.by_id.entry(e.id).or_default().push(hash);
         self.held.insert(hash, e);
         Ok(Accept::Merged)
     }
 
+    fn of(&self, id: &EntryId) -> impl Iterator<Item = &Entry> {
+        self.by_id
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|h| self.held.get(h))
+    }
+
     fn state(&self, id: &EntryId) -> State {
-        State::from_entries(self.held.values().filter(|e| e.id == *id))
+        State::from_entries(self.of(id))
+    }
+
+    // the plaintext of a value, if its key is held and it opens
+    fn plain(&self, id: &EntryId, v: &FieldValue) -> Option<Option<Zeroizing<Vec<u8>>>> {
+        let key = self.keys.get(&(v.ep, v.k))?;
+        let at = Place {
+            vault: &self.id,
+            epoch: v.ep,
+            kind: v.k,
+            entry: id,
+            field: &v.f,
+        };
+        Some(content::decrypt(&at, key, &v.ct).ok())
+    }
+
+    // same vv at another ep is a re-seal. with both keys held the plaintexts are compared on arrival, merge drops the lower ep copy straight away
+    fn check_reseals(&mut self, e: &Entry) {
+        let mut found = Vec::new();
+        for v in &e.vals {
+            let twins: Vec<(&Entry, &FieldValue)> = self
+                .of(&e.id)
+                .flat_map(|h| h.vals.iter().map(move |w| (h, w)))
+                .filter(|(_, w)| w.f == v.f && w.vv == v.vv && w.ep != v.ep)
+                .collect();
+            if twins.is_empty() {
+                continue;
+            }
+            // opened once per value, not once per twin
+            let Some(a) = self.plain(&e.id, v) else {
+                continue;
+            };
+            for (h, w) in twins {
+                let Some(b) = self.plain(&e.id, w) else {
+                    continue;
+                };
+                if a.is_none() || a != b {
+                    let dev = if v.ep > w.ep { e.dev } else { h.dev };
+                    found.push(Flag::ResealChanged {
+                        entry: e.id,
+                        field: v.f.clone(),
+                        vv: v.vv.clone(),
+                        dev,
+                    });
+                }
+            }
+        }
+        for f in found {
+            self.flag(f);
+        }
+    }
+
+    fn flag(&mut self, f: Flag) {
+        if !self.flags.contains(&f) {
+            self.flags.push(f);
+        }
     }
 
     fn key(&self, ep: u64, kind: KeyKind) -> Result<&Secret<32>> {
@@ -237,15 +339,9 @@ impl Vault {
 
     // entries that aren't deleted
     pub fn ids(&self) -> Vec<EntryId> {
-        let mut by_id: BTreeMap<EntryId, Vec<&Entry>> = BTreeMap::new();
-        for e in self.held.values() {
-            by_id.entry(e.id).or_default().push(e);
-        }
-        by_id
-            .into_iter()
-            .filter(|(_, es)| !State::from_entries(es.iter().copied()).values().is_empty())
-            .map(|(id, _)| id)
-            .collect()
+        let mut ids: Vec<EntryId> = self.by_id.keys().copied().collect();
+        ids.retain(|id| !self.state(id).values().is_empty());
+        ids
     }
 
     pub fn get(&self, id: &EntryId) -> Result<Option<Record>> {
@@ -272,6 +368,11 @@ impl Vault {
             fields,
             conflicts: state.conflicts().into_iter().map(String::from).collect(),
             delete_vs_edit: state.delete_vs_edit(),
+            reused: state
+                .reused_counters()
+                .into_iter()
+                .map(|(f, _)| f.to_string())
+                .collect(),
         }))
     }
 
@@ -552,5 +653,169 @@ mod tests {
             .unwrap();
         v.keys.clear();
         assert!(v.get(&id).is_err());
+    }
+
+    // a value for `field` at epoch `ep` that the device holding `v` can seal, with a chosen vv
+    fn sealed(v: &Vault, id: &EntryId, ep: u64, field: &str, plain: &[u8], vv: Vv) -> FieldValue {
+        let at = Place {
+            vault: &VAULT,
+            epoch: ep,
+            kind: KeyKind::Index,
+            entry: id,
+            field,
+        };
+        let key = v.key(ep, KeyKind::Index).unwrap();
+        FieldValue {
+            f: field.into(),
+            k: KeyKind::Index,
+            ep,
+            vv,
+            ct: content::encrypt(&at, key, plain, &mut Fixed(plain.len() as u64 + ep)).unwrap(),
+        }
+    }
+
+    fn signed(dev: DeviceId, n: u64, id: EntryId, vals: Vec<FieldValue>) -> Entry {
+        let seed = Secret::new(if dev == A { [6; 32] } else { [9; 32] });
+        Entry::sign(&seed, &VAULT, id, dev, n, vals, None).unwrap()
+    }
+
+    // epoch 2 listed and its keys held, so there is something to re-seal into
+    fn with_epoch_2(dev: DeviceId) -> Vault {
+        let mut v = vault_of(dev);
+        let ck = v.table.epochs[0].ck;
+        v.table.epochs.push(crate::table::EpochEntry { n: 2, ck });
+        for kind in KeyKind::ALL {
+            let key = Secret::new(*v.keys[&(1, kind)].expose());
+            v.keys.insert((2, kind), key);
+        }
+        v
+    }
+
+    #[test]
+    fn two_objects_under_one_device_and_n_are_both_kept_and_flagged() {
+        let mut v = vault_of(A);
+        let one = signed(A, 1, [1; 16], vec![]);
+        let two = signed(A, 1, [2; 16], vec![]);
+        assert_eq!(v.accept(one).unwrap(), Accept::Merged);
+        assert!(v.flags().is_empty());
+        assert_eq!(v.accept(two).unwrap(), Accept::Merged);
+        assert_eq!(v.flags(), [Flag::CounterReused { dev: A, n: 1 }]);
+        assert_eq!(v.entries().count(), 2);
+    }
+
+    #[test]
+    fn equal_vv_and_ep_with_another_ct_names_the_field() {
+        let mut v = vault_of(A);
+        let id = [1; 16];
+        let vv = Vv::new(vec![(A, 3)]);
+        v.accept(signed(
+            A,
+            3,
+            id,
+            vec![sealed(&v, &id, 1, "title", b"one", vv.clone())],
+        ))
+        .unwrap();
+        v.accept(signed(
+            A,
+            3,
+            id,
+            vec![sealed(&v, &id, 1, "title", b"two", vv)],
+        ))
+        .unwrap();
+        assert_eq!(v.get(&id).unwrap().unwrap().reused, ["title"]);
+        assert_eq!(v.flags(), [Flag::CounterReused { dev: A, n: 3 }]);
+    }
+
+    // (who re-seals, whether the re-seal arrives first). another device's re-seal carries the original's counter in its vv, so it waits for the original
+    const ORDERS: [(DeviceId, bool); 3] = [(A, false), (A, true), (B, false)];
+
+    #[test]
+    fn an_honest_reseal_isnt_flagged() {
+        let id = [1; 16];
+        let vv = Vv::new(vec![(A, 1)]);
+        for (who, flip) in ORDERS {
+            let mut v = with_epoch_2(B);
+            let old = signed(
+                A,
+                1,
+                id,
+                vec![sealed(&v, &id, 1, "title", b"bank", vv.clone())],
+            );
+            let new = signed(
+                who,
+                2,
+                id,
+                vec![sealed(&v, &id, 2, "title", b"bank", vv.clone())],
+            );
+            let (first, second) = if flip { (new, old) } else { (old, new) };
+            assert_eq!(v.accept(first).unwrap(), Accept::Merged);
+            assert_eq!(v.accept(second).unwrap(), Accept::Merged);
+            assert!(v.flags().is_empty());
+            let r = v.get(&id).unwrap().unwrap();
+            assert_eq!(text(&r, "title"), ["bank"]);
+            assert!(r.conflicts.is_empty() && r.reused.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_reseal_that_changes_the_plaintext_names_the_device_that_made_it() {
+        let id = [1; 16];
+        let vv = Vv::new(vec![(A, 1)]);
+        for (who, flip) in ORDERS {
+            let mut v = with_epoch_2(A);
+            let old = signed(
+                A,
+                1,
+                id,
+                vec![sealed(&v, &id, 1, "title", b"bank", vv.clone())],
+            );
+            let new = signed(
+                who,
+                2,
+                id,
+                vec![sealed(&v, &id, 2, "title", b"evil", vv.clone())],
+            );
+            let (first, second) = if flip { (new, old) } else { (old, new) };
+            assert_eq!(v.accept(first).unwrap(), Accept::Merged);
+            assert_eq!(v.accept(second).unwrap(), Accept::Merged);
+            assert_eq!(
+                v.flags(),
+                [Flag::ResealChanged {
+                    entry: id,
+                    field: "title".into(),
+                    vv: vv.clone(),
+                    dev: who
+                }]
+            );
+            // the higher ep copy is still the one kept
+            assert_eq!(text(&v.get(&id).unwrap().unwrap(), "title"), ["evil"]);
+        }
+    }
+
+    #[test]
+    fn another_devices_reseal_waits_for_the_original() {
+        let id = [1; 16];
+        let vv = Vv::new(vec![(A, 1)]);
+        let mut v = with_epoch_2(B);
+        let new = signed(B, 1, id, vec![sealed(&v, &id, 2, "title", b"bank", vv)]);
+        assert!(matches!(v.accept(new).unwrap(), Accept::Waiting(_)));
+    }
+
+    #[test]
+    fn a_reseal_with_a_key_missing_cant_be_compared() {
+        let id = [1; 16];
+        let vv = Vv::new(vec![(A, 1)]);
+        let mut v = with_epoch_2(A);
+        let old = signed(
+            A,
+            1,
+            id,
+            vec![sealed(&v, &id, 1, "title", b"bank", vv.clone())],
+        );
+        let new = signed(B, 1, id, vec![sealed(&v, &id, 2, "title", b"evil", vv)]);
+        v.keys.remove(&(1, KeyKind::Index));
+        v.accept(old).unwrap();
+        v.accept(new).unwrap();
+        assert!(v.flags().is_empty());
     }
 }

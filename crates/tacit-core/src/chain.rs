@@ -240,16 +240,22 @@ impl Chain {
         place
     }
 
-    // the table that opened `next`: the oldest one up the parent line that has carried it unchanged since, under the same floor
-    fn opener<'a>(&'a self, parent: &'a SlotTable, next: &Next) -> &'a SlotTable {
+    // the table that opened `next`: the oldest one up the parent line that has carried it unchanged since, under the same floor.
+    // false when the held tables run out first (this device was enrolled while it was open), so the real opener is unknown
+    fn opener<'a>(&'a self, parent: &'a SlotTable, next: &Next) -> (&'a SlotTable, bool) {
         let mut cur = parent;
-        while let Some(p) = cur.parent.and_then(|p| self.held(&p)) {
+        loop {
+            let Some(up) = cur.parent else {
+                return (cur, true);
+            };
+            let Some(p) = self.held(&up) else {
+                return (cur, false);
+            };
             if p.table.next.as_ref() != Some(next) || p.table.floor != cur.floor {
-                break;
+                return (cur, true);
             }
             cur = &p.table;
         }
-        cur
     }
 
     // tips of the branchs that aren't the current one
@@ -353,7 +359,7 @@ fn check_retired(
     parent: &SlotTable,
     merged: Option<&SlotTable>,
     t: &SlotTable,
-    opener: Option<&SlotTable>,
+    opener: Option<(&SlotTable, bool)>,
 ) -> Result<()> {
     let before: BTreeSet<&DeviceId> = parent
         .retired
@@ -367,10 +373,15 @@ fn check_retired(
         .copied()
         .collect();
     let want: BTreeSet<DeviceId> = match opener {
-        Some(op) => revoked_ids(op).filter(|d| !before.contains(d)).collect(),
+        Some((op, _)) => revoked_ids(op).filter(|d| !before.contains(d)).collect(),
         None => BTreeSet::new(),
     };
-    match (opener, added == want) {
+    // with the real opener unknown the table held is a later one, so its revoked set is only an upper bound
+    let ok = match opener {
+        Some((_, false)) => added.is_subset(&want),
+        _ => added == want,
+    };
+    match (opener, ok) {
         (_, true) => Ok(()),
         (None, false) => Err(Error::Malformed("retired grew outside a commit")),
         (Some(_), false) => Err(Error::Malformed("retired isn't what the commit retires")),
@@ -1327,6 +1338,44 @@ mod tests {
         assert_eq!(
             offer(&mut c, &t, &[33, 31]),
             Err(Error::Malformed("retired grew outside a commit"))
+        );
+    }
+
+    // a device enrolled while a checkpoint was open anchors on a table that carries `next` but didn't open it
+    #[test]
+    fn a_device_that_never_held_the_opener_takes_any_retiring_within_what_was_revoked() {
+        let mut open = with_device(opened(chain().current(), cut()), 9);
+        open.devices[0].state = DeviceState::Revoked;
+        let one = open.devices[0].id;
+        let anchored = || Chain::anchor(&VAULT, &open.to_bytes(&VAULT).unwrap()).unwrap();
+
+        // retiring both revoked devices, or only the one that was revoked before the anchor
+        let all = commit_of(&open, vec![]);
+        let mut some = commit_of(&open, vec![]);
+        some.devices.push(open.devices[0].clone());
+        some.retired.retain(|d| *d != one);
+        for commit in [&all, &some] {
+            let mut c = anchored();
+            c.set_ack(Some(ack_of(&open, vec![])));
+            assert_eq!(
+                offer(&mut c, commit, &[33, 31]),
+                Ok(Offer::Accepted(Placement::Current))
+            );
+        }
+        // but not a device that wasn't revoked at all
+        let mut wrong = commit_of(&open, vec![]);
+        let active = wrong
+            .devices
+            .iter()
+            .find(|d| d.state == DeviceState::Active)
+            .map(|d| d.id);
+        wrong.retired.extend(active);
+        wrong.devices.retain(|d| Some(d.id) != active);
+        let mut c = anchored();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        assert_eq!(
+            offer(&mut c, &wrong, &[33, 31]),
+            Err(Error::Malformed("retired isn't what the commit retires"))
         );
     }
 }

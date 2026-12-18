@@ -28,6 +28,15 @@ impl Vv {
         self.0.iter().copied()
     }
 
+    // the larger counter per device
+    pub fn join(&self, other: &Vv) -> Vv {
+        Vv::new(self.pairs().chain(other.pairs()).collect())
+    }
+
+    pub fn with(&self, dev: DeviceId, n: u64) -> Vv {
+        Vv::new(self.pairs().chain([(dev, n)]).collect())
+    }
+
     // every counter in self is at most the same counter in other. both sorted, so one walk (a table can hold 100k pairs)
     pub fn at_most(&self, other: &Vv) -> bool {
         let mut theirs = other.0.iter();
@@ -84,6 +93,17 @@ mod tests {
     #[test]
     fn new_sorts_drops_zeros_and_keeps_the_larger_of_a_repeat() {
         assert_eq!(vv(&[(3, 1), (1, 5), (2, 0), (1, 2)]), vv(&[(1, 5), (3, 1)]));
+    }
+
+    #[test]
+    fn join_takes_the_larger_counter_and_with_bumps_one() {
+        let a = vv(&[(1, 2), (2, 5)]);
+        let b = vv(&[(2, 3), (3, 1)]);
+        assert_eq!(a.join(&b), vv(&[(1, 2), (2, 5), (3, 1)]));
+        assert_eq!(a.join(&b), b.join(&a));
+        assert_eq!(a.with([2; 16], 6), vv(&[(1, 2), (2, 6)]));
+        assert_eq!(a.with([9; 16], 1), vv(&[(1, 2), (2, 5), (9, 1)]));
+        assert_eq!(a.with([2; 16], 1), a);
     }
 
     #[test]

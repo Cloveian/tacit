@@ -158,7 +158,7 @@ entry = {
   "id":   16 bytes,                       ; random, made when the entry is created
   "dev":  device ID,                      ; who signed this object
   "n":    u64,                            ; that device's object counter
-  "vals": [ value ],                      ; may be empty
+  "vals": [ value ],                      ; may be empty, sorted by encoding, no repeats
   "del":  vv | null,                      ; tombstone
   "sig":  64 bytes
 }

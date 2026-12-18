@@ -6,7 +6,7 @@ use crate::object::{as_bytes, as_uint};
 
 pub type DeviceId = [u8; 16];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Vv(Vec<(DeviceId, u64)>);
 
 impl Vv {
@@ -21,6 +21,10 @@ impl Vv {
             same
         });
         Vv(pairs)
+    }
+
+    pub fn pairs(&self) -> impl Iterator<Item = (DeviceId, u64)> + '_ {
+        self.0.iter().copied()
     }
 
     // every counter in self is at most the same counter in other. both sorted, so one walk (a table can hold 100k pairs)

@@ -6,6 +6,7 @@ pub mod argon2;
 pub mod cbor;
 pub mod chain;
 pub mod content;
+pub mod entry;
 pub mod error;
 pub mod hpke;
 pub mod kdf;

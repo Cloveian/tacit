@@ -12,6 +12,7 @@ use crate::kdf::hkdf;
 use crate::object::Fields;
 use crate::secret::Secret;
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Sealed {
     pub n: [u8; 24],
     // includes the Poly1305 tag

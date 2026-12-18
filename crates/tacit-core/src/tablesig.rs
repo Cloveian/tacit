@@ -46,11 +46,11 @@ pub enum Key<'a> {
     Fido(&'a Fido, &'a [u8]),
 }
 
-// what an Ed25519 table signature covers
-fn message(purpose: Purpose, vault: &VaultId, table: &ObjectId) -> Result<Vec<u8>> {
+// what an Ed25519 signature covers: the label, the vault and the hash of the signed object
+pub(crate) fn message(purpose: Purpose, vault: &VaultId, hash: &ObjectId) -> Result<Vec<u8>> {
     label::encode(
         purpose,
-        vec![Value::Bytes(vault.to_vec()), Value::Bytes(table.to_vec())],
+        vec![Value::Bytes(vault.to_vec()), Value::Bytes(hash.to_vec())],
     )
 }
 
@@ -101,13 +101,13 @@ impl TableSig {
         } else {
             Purpose::TableSignature
         };
-        let sig = SigningKey::from_bytes(seed.expose()).sign(&message(purpose, vault, table)?);
+        let sig = ed25519_sign(seed, &message(purpose, vault, table)?);
         let how = if cosign { How::Device } else { How::Ed25519 };
         Ok(TableSig {
             table: *table,
             signer,
             how,
-            sig: sig.to_bytes().to_vec(),
+            sig: sig.to_vec(),
         })
     }
 
@@ -178,8 +178,12 @@ impl TableSig {
     }
 }
 
+pub(crate) fn ed25519_sign(seed: &Secret<32>, msg: &[u8]) -> [u8; 64] {
+    SigningKey::from_bytes(seed.expose()).sign(msg).to_bytes()
+}
+
 // strict, so small-order keys and non-canonical signatures fail
-fn ed25519_verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<()> {
+pub(crate) fn ed25519_verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<()> {
     let pk = <[u8; 32]>::try_from(pk).map_err(|_| Error::BadSignature)?;
     let pk = VerifyingKey::from_bytes(&pk).map_err(|_| Error::BadSignature)?;
     let sig = EdSignature::from_slice(sig).map_err(|_| Error::BadSignature)?;

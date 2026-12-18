@@ -8,7 +8,7 @@ use crate::keys::KeyKind;
 use crate::label::Purpose;
 use crate::object::{self, Fields, ObjectId, VaultId, name};
 use crate::secret::Secret;
-use crate::tablesig::{ed25519_sign, ed25519_verify, message};
+use crate::signed;
 use crate::vv::{DeviceId, Vv};
 
 const KIND: &str = "entry";
@@ -67,7 +67,7 @@ impl FieldValue {
 }
 
 impl Entry {
-    fn body(&self) -> Result<Vec<(&'static str, Value)>> {
+    fn body(&self) -> Result<signed::Body> {
         let mut vals = self
             .vals
             .iter()
@@ -88,11 +88,6 @@ impl Entry {
         ])
     }
 
-    // what the signature is over: the object without `sig`, hashed
-    fn signed_hash(&self, vault: &VaultId) -> Result<ObjectId> {
-        Ok(name(&object::build(KIND, vault, self.body()?)?))
-    }
-
     pub fn sign(
         seed: &Secret<32>,
         vault: &VaultId,
@@ -110,26 +105,24 @@ impl Entry {
             del,
             sig: [0; 64],
         };
-        e.sig = ed25519_sign(
-            seed,
-            &message(Purpose::EntrySignature, vault, &e.signed_hash(vault)?)?,
-        );
+        e.sig = signed::sign(seed, Purpose::EntrySignature, KIND, vault, &e.body()?)?;
         Ok(e)
     }
 
     // pk is the device's `sign` key from the accepted table
     pub fn verify(&self, vault: &VaultId, pk: &[u8]) -> Result<()> {
-        ed25519_verify(
+        signed::verify(
             pk,
-            &message(Purpose::EntrySignature, vault, &self.signed_hash(vault)?)?,
+            Purpose::EntrySignature,
+            KIND,
+            vault,
+            &self.body()?,
             &self.sig,
         )
     }
 
     pub fn to_bytes(&self, vault: &VaultId) -> Result<Vec<u8>> {
-        let mut body = self.body()?;
-        body.push(("sig", Value::Bytes(self.sig.to_vec())));
-        object::build(KIND, vault, body)
+        signed::to_bytes(KIND, vault, self.body()?, &self.sig)
     }
 
     pub fn from_bytes(bytes: &[u8], vault: &VaultId) -> Result<Entry> {
@@ -214,7 +207,7 @@ mod tests {
         let unsigned = object::build(KIND, &VAULT, e.body().unwrap()).unwrap();
         assert_eq!(hex(&unsigned), UNSIGNED);
         assert_eq!(
-            hex(&e.signed_hash(&VAULT).unwrap()),
+            hex(&name(&unsigned)),
             "046c3f626dbf08d2e43739a987eb887c568431051967c7ab2fffd9128a598700"
         );
         assert_eq!(

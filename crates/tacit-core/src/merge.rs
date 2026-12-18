@@ -52,14 +52,26 @@ fn reduce(mut vals: Vec<Val>, mut tombs: Vec<Vv>) -> State {
 
 impl State {
     pub fn from_entries<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> State {
+        State::collect(entries, |_| true)
+    }
+
+    // only what is at or below the cut (a checkpoint's manifest)
+    pub fn from_entries_below<'a>(entries: impl IntoIterator<Item = &'a Entry>, cut: &Vv) -> State {
+        State::collect(entries, |vv| vv.at_most(cut))
+    }
+
+    fn collect<'a>(
+        entries: impl IntoIterator<Item = &'a Entry>,
+        keep: impl Fn(&Vv) -> bool,
+    ) -> State {
         let mut vals = Vec::new();
         let mut tombs = Vec::new();
         for e in entries {
-            vals.extend(e.vals.iter().map(|v| Val {
+            vals.extend(e.vals.iter().filter(|v| keep(&v.vv)).map(|v| Val {
                 value: v.clone(),
                 dev: e.dev,
             }));
-            tombs.extend(e.del.clone());
+            tombs.extend(e.del.iter().filter(|d| keep(d)).cloned());
         }
         reduce(vals, tombs)
     }

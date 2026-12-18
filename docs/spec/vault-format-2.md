@@ -198,7 +198,7 @@ A re-seal keeps the original `vv`, so a device that alters the plaintext while r
 
 Same `vv` and a different `ct` at a higher `ep` is a re-seal, not a reused counter. A device that holds the keys of both epochs decrypts both copies when the second one arrives and compares them, and if the plaintext differs it flags that value (the field and the `vv`, so a sibling's mismatch can't hide behind the others) and names the device that signed the higher `ep` copy. The flag is kept on the device, since merge is a function of the objects and can't hold it. The higher `ep` copy is still the one kept, since the other goes at the next commit. This catches a bug in a re-seal as well as a device doing it on purpose, and costs one extra decryption per re-seal.
 
-The comparison has to run on arrival, because merge rule 1 drops the lower `ep` copy straight away. A device that never held the old key can't compare, and a re-seal that reaches a device after the commit that retired the old epoch is taken as it is. So a device re-sealing on purpose is only caught if some device holding the old key saw both copies first. That is accepted: an enrolled device can write anything with a fresh `vv` anyway, so this only decides how visible it is.
+The comparison has to run on arrival, because merge rule 1 drops the lower `ep` copy straight away. Either copy can arrive first, it runs when the second one does. A device that never held the old key can't compare, and a re-seal that reaches a device after the commit that retired the old epoch is taken as it is. So a device re-sealing on purpose is only caught if some device holding the old key saw both copies first. That is accepted: an enrolled device can write anything with a fresh `vv` anyway, so this only decides how visible it is.
 
 ### Revocation
 
@@ -234,7 +234,7 @@ A timer or the floor alone can't retire a tombstone. Say S is offline and holds 
 
 An admin table sets `next` to `{ep: its own epoch, cut}`, with `cut` at least `floor.cut` so a checkpoint never loosens what the last one froze. A later table replaces a `next` that never committed, and carries the same `next` along unchanged if it does something else (an enrolment, say). A table that raises `epoch` can't carry it along: it opens a new `next` at its own epoch, which also resets the acks. Otherwise the commit would stop at the old epoch and its keys would stay held.
 
-An ack names the checkpoint by the SHA-256 of its `next` object, not by the table that opened it. Tables change hash with every other change, and a device enrolled while a checkpoint is open never saw the opening table. That device acks an empty manifest, which only blocks the commit until it has synced.
+An ack names the checkpoint by the SHA-256 of its `next` object (the map as it is encoded inside the table), not by the table that opened it. Tables change hash with every other change, and a device enrolled while a checkpoint is open never saw the opening table. That device acks an empty manifest (`live` is `[]`, no chunks), which only blocks the commit until it has synced.
 
 ### Manifest and ack
 

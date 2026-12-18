@@ -300,6 +300,11 @@ impl Floor {
 }
 
 impl Next {
+    // what an ack names
+    pub fn hash(&self) -> Result<ObjectId> {
+        Ok(name(&crate::cbor::encode(&self.to_value())?))
+    }
+
     fn to_value(&self) -> Value {
         Value::Map(vec![
             field("ep", Value::from(self.ep)),

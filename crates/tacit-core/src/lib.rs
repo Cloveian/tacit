@@ -13,6 +13,7 @@ pub mod kdf;
 pub mod keys;
 pub mod keyseal;
 pub mod label;
+pub mod manifest;
 pub mod merge;
 pub mod object;
 pub mod open;
@@ -22,12 +23,15 @@ pub mod secret;
 pub mod setup;
 pub mod shamir;
 pub mod slot;
+pub mod summary;
 pub mod table;
 pub mod tablesig;
 pub mod totp;
 pub mod vault;
 pub mod vv;
 pub mod words;
+
+mod signed;
 
 #[cfg(test)]
 mod testutil;

@@ -125,9 +125,11 @@ pub fn chunks(vault: &VaultId, items: &[Item], limit: usize) -> Result<Vec<Vec<u
     Ok(out)
 }
 
-// what a device's ack lists
+// what a device's ack lists. sorted like the table's `floor.live` it has to equal
 pub fn live(chunks: &[Vec<u8>]) -> Vec<ObjectId> {
-    chunks.iter().map(|c| name(c)).collect()
+    let mut hashes: Vec<ObjectId> = chunks.iter().map(|c| name(c)).collect();
+    hashes.sort();
+    hashes
 }
 
 pub fn parse(bytes: &[u8], vault: &VaultId) -> Result<Vec<Item>> {

@@ -3,7 +3,7 @@ use ciborium::value::Value;
 
 use crate::error::{Error, Result};
 use crate::label::Purpose;
-use crate::object::{self, Fields, ObjectId, VaultId, bytes_list, name};
+use crate::object::{self, Fields, ObjectId, VaultId, ascending, bytes_list, name};
 use crate::secret::Secret;
 use crate::signed;
 use crate::vv::DeviceId;
@@ -35,7 +35,11 @@ impl Ack {
             (Value::Text("next".into()), Value::Bytes(self.next.to_vec())),
             (
                 Value::Text("live".into()),
-                Value::Array(self.live.iter().map(|h| Value::Bytes(h.to_vec())).collect()),
+                Value::Array({
+                    let mut live = self.live.clone();
+                    live.sort();
+                    live.iter().map(|h| Value::Bytes(h.to_vec())).collect()
+                }),
             ),
         ])
     }
@@ -47,6 +51,9 @@ impl Ack {
             live: bytes_list(f.array("live")?)?,
         };
         f.finish()?;
+        if !ascending(&ack.live) {
+            return Err(Error::Malformed("ack live not sorted"));
+        }
         Ok(ack)
     }
 }
@@ -221,6 +228,30 @@ mod tests {
                 s
             );
         }
+    }
+
+    #[test]
+    fn live_is_written_sorted_and_read_back_only_if_it_is() {
+        let backwards = Ack {
+            next: [8; 32],
+            live: vec![[11; 32], [10; 32]],
+        };
+        let s = Summary::sign(&seed(), &VAULT, [3; 16], 1, [7; 32], Some(backwards), 0).unwrap();
+        let back = Summary::from_bytes(&s.to_bytes(&VAULT).unwrap(), &VAULT).unwrap();
+        assert_eq!(back.ack.map(|a| a.live), Some(vec![[10; 32], [11; 32]]));
+        let mut body = sample().body();
+        body.push(("sig", Value::Bytes(vec![0; 64])));
+        body[3] = (
+            "ack",
+            Value::Map(vec![
+                (Value::Text("next".into()), Value::Bytes(vec![8; 32])),
+                (
+                    Value::Text("live".into()),
+                    Value::Array(vec![Value::Bytes(vec![11; 32]), Value::Bytes(vec![10; 32])]),
+                ),
+            ]),
+        );
+        assert!(Summary::from_bytes(&object::build(KIND, &VAULT, body).unwrap(), &VAULT).is_err());
     }
 
     #[test]

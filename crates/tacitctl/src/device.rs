@@ -9,7 +9,7 @@ use rand_core::CryptoRng;
 use tacit_core::argon2::{self, FLOOR};
 use tacit_core::hpke::{PrivateKey, PublicKey};
 use tacit_core::kdf::hkdf;
-use tacit_core::object::VaultId;
+use tacit_core::object::{ObjectId, VaultId};
 use tacit_core::secret::Secret;
 use tacit_core::vv::DeviceId;
 use zeroize::Zeroizing;
@@ -53,11 +53,15 @@ pub fn ids(root: &Path) -> Res<(VaultId, DeviceId)> {
 }
 
 impl Local {
-    pub fn create(root: &Path, rng: &mut impl CryptoRng) -> Res<Local> {
-        let mut vault = [0u8; 16];
+    // a new vault, or with `vault` another device of an existing one
+    pub fn create(root: &Path, vault: Option<VaultId>, rng: &mut impl CryptoRng) -> Res<Local> {
         let mut device = [0u8; 16];
         let mut salt = [0u8; 16];
-        rng.fill_bytes(&mut vault);
+        let vault = vault.unwrap_or_else(|| {
+            let mut id = [0u8; 16];
+            rng.fill_bytes(&mut id);
+            id
+        });
         rng.fill_bytes(&mut device);
         rng.fill_bytes(&mut salt);
         let local = Local {
@@ -130,4 +134,17 @@ pub fn read_counter(root: &Path) -> Res<u64> {
 
 pub fn write_counter(root: &Path, n: u64) -> Res<()> {
     crate::store::write_atomic(&dir(root).join("counter"), n.to_string().as_bytes())
+}
+
+// the table this device started from, handed to it by a trusted path (made here, or given at enrolment)
+pub fn write_anchor(root: &Path, hash: &ObjectId) -> Res<()> {
+    crate::store::write_atomic(&dir(root).join("anchor"), hex(hash).as_bytes())
+}
+
+pub fn read_anchor(root: &Path) -> Res<ObjectId> {
+    let text = fs::read_to_string(dir(root).join("anchor"))
+        .map_err(|_| "no local/anchor, this device never got a first table")?;
+    crate::unhex(text.trim())
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| "local/anchor is damaged".into())
 }

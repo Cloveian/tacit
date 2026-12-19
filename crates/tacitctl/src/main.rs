@@ -13,14 +13,18 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand_core::Rng;
+use tacit_core::admin::sign_with_secrets;
 use tacit_core::argon2::FLOOR;
+use tacit_core::chain::{Chain, Offer};
+use tacit_core::enroll::{EnrollIn, enroll};
 use tacit_core::entry::{Entry, EntryId};
 use tacit_core::keys::KeyKind;
 use tacit_core::object::VaultId;
-use tacit_core::open::{open_seals, recovery_slot_key};
+use tacit_core::open::{Keys, open_seals, recovery_slot_key};
 use tacit_core::secret::Secret;
 use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::slot::SlotKind;
+use tacit_core::table::SlotTable;
 use tacit_core::tablesig::public_key;
 use tacit_core::totp;
 use tacit_core::vault::{Accept, Flag, Record, Vault};
@@ -111,15 +115,26 @@ struct Open {
     vault: Vault,
 }
 
-fn load_entries(vault: &mut Vault, entries: Vec<Entry>) -> Res<()> {
-    let mut waiting = 0;
-    for e in entries {
-        if let Accept::Waiting(_) = vault.accept(e)? {
-            waiting += 1;
+// offered again until a pass adds nothing: an entry waits for others it names, whatever order the files came in
+fn load_entries(vault: &mut Vault, mut entries: Vec<Entry>) -> Res<()> {
+    loop {
+        let before = entries.len();
+        let mut waiting = Vec::new();
+        for e in entries {
+            if let Accept::Waiting(_) = vault.accept(e.clone())? {
+                waiting.push(e);
+            }
+        }
+        entries = waiting;
+        if entries.is_empty() || entries.len() == before {
+            break;
         }
     }
-    if waiting > 0 {
-        eprintln!("{waiting} entries are waiting for something that isn't here yet");
+    if !entries.is_empty() {
+        eprintln!(
+            "{} entries are waiting for something that isn't here yet",
+            entries.len()
+        );
     }
     warn(vault.flags());
     Ok(())
@@ -147,14 +162,39 @@ fn warn(flags: &[Flag]) {
     }
 }
 
-// exactly one table at this step, there is no sync to bring another
-fn only_table(root: &Path, vault: &VaultId) -> Res<tacit_core::table::SlotTable> {
-    let mut tables = store::read_tables(root, vault)?;
-    match (tables.pop(), tables.is_empty()) {
-        (Some(t), true) => Ok(t),
-        (None, _) => Err("no slot table".into()),
-        _ => Err("more than one slot table, which this demo doesn't handle".into()),
+// the current table: every table on disk offered to a chain that starts at this device's anchor, until a pass adds nothing
+fn current_table(root: &Path, vault: &VaultId) -> Res<tacit_core::table::SlotTable> {
+    let anchor = device::read_anchor(root)?;
+    let mut tables = Vec::new();
+    for t in store::read_tables(root, vault)? {
+        tables.push((t.hash(vault)?, t.to_bytes(vault)?, t.ver));
     }
+    tables.sort_by_key(|t| t.2);
+    let first = tables
+        .iter()
+        .find(|t| t.0 == anchor)
+        .ok_or("the table this device started from isn't here")?;
+    let mut chain = Chain::anchor(vault, &first.1)?;
+    let mut left: Vec<_> = tables.into_iter().filter(|t| t.0 != anchor).collect();
+    loop {
+        let before = left.len();
+        let mut waiting = Vec::new();
+        for (hash, bytes, ver) in left {
+            let sigs = store::read_sigs(root, vault, &hash)?;
+            // a table that is refused outright is just left out
+            if let Ok(Offer::Waiting(_)) = chain.offer(&bytes, &sigs) {
+                waiting.push((hash, bytes, ver));
+            }
+        }
+        left = waiting;
+        if left.is_empty() || left.len() == before {
+            break;
+        }
+    }
+    if !chain.forks().is_empty() {
+        eprintln!("!! the slot tables have forked, this device keeps using the one it has");
+    }
+    Ok(chain.current().clone())
 }
 
 fn open_device(root: &Path) -> Res<Open> {
@@ -165,7 +205,7 @@ fn open_device(root: &Path) -> Res<Open> {
 fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
     let local = Local::load(root)?;
     let un = local.unlock(pin)?;
-    let table = only_table(root, &local.vault)?;
+    let table = current_table(root, &local.vault)?;
     let slot = table
         .devices
         .iter()
@@ -330,12 +370,7 @@ fn print_export(v: &Vault) -> Res<()> {
 
 fn init(o: &Opts) -> Res<()> {
     let root = o.dir()?;
-    // only a missing or readable-and-empty directory is ours to clean up after
-    let free = match fs::read_dir(&root) {
-        Ok(mut d) => d.next().is_none(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
-    if !free {
+    if !is_free(&root) {
         return Err("that directory already has something in it".into());
     }
     let made = run_init(&root, o);
@@ -349,7 +384,7 @@ fn init(o: &Opts) -> Res<()> {
 // the device files are written, the vault objects wait for write_vault (a key not confirmed keeps nothing)
 fn make_vault(root: &Path, pin: &[u8], password: &[u8]) -> Res<(VaultId, Setup)> {
     let mut rng = SysRng;
-    let local = Local::create(root, &mut rng)?;
+    let local = Local::create(root, None, &mut rng)?;
     let un = local.unlock(pin)?;
     let made = setup(
         &SetupIn {
@@ -368,10 +403,19 @@ fn make_vault(root: &Path, pin: &[u8], password: &[u8]) -> Res<(VaultId, Setup)>
 
 fn write_vault(root: &Path, vault: &VaultId, made: &Setup) -> Res<()> {
     store::write_table(root, vault, &made.table)?;
+    device::write_anchor(root, &made.table.hash(vault)?)?;
     for seal in &made.seals {
         store::write_seal(root, vault, seal)?;
     }
     Ok(())
+}
+
+// only a missing or readable-and-empty directory is ours to clean up after
+fn is_free(root: &Path) -> bool {
+    match fs::read_dir(root) {
+        Ok(mut d) => d.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 fn run_init(root: &Path, o: &Opts) -> Res<()> {
@@ -521,6 +565,18 @@ fn export(o: &Opts) -> Res<()> {
 fn recover(o: &Opts) -> Res<()> {
     let root = o.dir()?;
     device::ids(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    let vault = open_recovered(&root, password.as_bytes(), &printed)?;
+    eprintln!("opened with the password and two printed keys, no device key used\n");
+    if o.switches.contains("export") {
+        print_export(&vault)
+    } else {
+        print_list(&vault)
+    }
+}
+
+// the vault password, then the two printed keys as words
+fn ask_password_and_keys() -> Res<(Zeroizing<String>, Vec<Secret<32>>)> {
     let password = term::secret("vault password: ", Some("TACIT_PASSWORD"))?;
     let mut printed = Vec::new();
     for (i, var) in ["TACIT_RECOVERY_1", "TACIT_RECOVERY_2"]
@@ -533,18 +589,13 @@ fn recover(o: &Opts) -> Res<()> {
         }
         printed.push(words::from_words(&typed)?);
     }
-    let vault = open_recovered(&root, password.as_bytes(), &printed)?;
-    eprintln!("opened with the password and two printed keys, no device key used\n");
-    if o.switches.contains("export") {
-        print_export(&vault)
-    } else {
-        print_list(&vault)
-    }
+    Ok((password, printed))
 }
 
-fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<Vault> {
+// the current table and every key the recovery slot holds, from the password and the printed keys
+fn recovered_keys(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<(SlotTable, Keys)> {
     let (vault_id, _) = device::ids(root)?;
-    let table = only_table(root, &vault_id)?;
+    let table = current_table(root, &vault_id)?;
     let sk = recovery_slot_key(&table, &vault_id, printed, password)
         .map_err(|_| "the password and keys don't open this vault")?;
     let slot = table
@@ -560,10 +611,97 @@ fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<V
         &sk,
         &store::read_seals(root, &vault_id)?,
     )?;
+    Ok((table, keys))
+}
+
+fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<Vault> {
+    let (vault_id, _) = device::ids(root)?;
+    let (table, keys) = recovered_keys(root, password, printed)?;
     // read only, so there is no signing key and no device to speak of
     let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
     load_entries(&mut vault, store::read_entries(root, &vault_id)?)?;
     Ok(vault)
+}
+
+// a second device: the admin ceremony (the password and both printed keys, there is no security key at this step) lists it
+fn enroll_device(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let new_root = PathBuf::from(o.pos.get(1).ok_or("where should the new device live?")?);
+    if !is_free(&new_root) {
+        return Err("that directory already has something in it".into());
+    }
+    let (password, printed) = ask_password_and_keys()?;
+    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed)?;
+    let pin = term::new_secret("PIN for the new device", "TACIT_NEW_PIN")?;
+    let made = make_device(&root, &new_root, &parent, &keys, &password, &printed, &pin);
+    if made.is_err() {
+        let _ = fs::remove_dir_all(&new_root);
+    }
+    made
+}
+
+fn make_device(
+    root: &Path,
+    new_root: &Path,
+    parent: &SlotTable,
+    keys: &Keys,
+    password: &str,
+    printed: &[Secret<32>],
+    pin: &str,
+) -> Res<()> {
+    let mut rng = SysRng;
+    let (vault, _) = device::ids(root)?;
+    let local = Local::create(new_root, Some(vault), &mut rng)?;
+    let un = local.unlock(pin.as_bytes())?;
+    let made = enroll(
+        &EnrollIn {
+            vault,
+            parent,
+            device: local.device,
+            device_sign: public_key(&un.sign),
+            device_slot: un.slot_pub,
+            keys,
+        },
+        &mut rng,
+    )?;
+    let sigs = sign_with_secrets(
+        &vault,
+        parent,
+        keys,
+        password.as_bytes(),
+        printed,
+        &made.hash,
+    )?;
+    // what every other device will do with it, before anything is written
+    let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
+    match chain.offer(&made.table.to_bytes(&vault)?, &sigs)? {
+        Offer::Accepted(_) => {}
+        _ => return Err("the password and keys don't satisfy the admin rule".into()),
+    }
+    store::write_table(root, &vault, &made.table)?;
+    for seal in &made.seals {
+        store::write_seal(root, &vault, seal)?;
+    }
+    for s in &sigs {
+        store::write_sig(root, &vault, s)?;
+    }
+    store::sync(root, new_root)?;
+    device::write_anchor(new_root, &made.hash)?;
+    println!(
+        "enrolled device {} in {}",
+        &hex(&local.device)[..8],
+        new_root.display()
+    );
+    Ok(())
+}
+
+// what a carrier does between two devices' directories
+fn sync_dirs(o: &Opts) -> Res<()> {
+    let a = o.dir()?;
+    let b = PathBuf::from(o.pos.get(1).ok_or("sync which other directory?")?);
+    let (to_b, to_a) = store::sync(&a, &b)?;
+    println!("{to_b} files went to {}, {to_a} came back", b.display());
+    Ok(())
 }
 
 fn main() {
@@ -579,11 +717,13 @@ fn main() {
             "list" => list(&o),
             "export" => export(&o),
             "recover" => recover(&o),
+            "enroll" => enroll_device(&o),
+            "sync" => sync_dirs(&o),
             "demo" => demo::run(&o.switches),
             other => Err(format!("unknown command {other}").into()),
         }),
         None => Err(
-            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover DIR [NAME] [flags], or demo"
+            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|sync DIR [NAME|OTHER] [flags], or demo"
                 .into(),
         ),
     };

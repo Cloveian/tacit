@@ -246,6 +246,63 @@ mod demo {
     }
 
     #[test]
+    fn a_second_device_is_enrolled_edits_on_its_own_and_comes_back_through_a_sync() {
+        let (a, b) = (dir("two-a"), dir("two-b"));
+        let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
+        let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(init.ok, "{}", init.err);
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        assert!(run(&["add", da, "--title", "wifi", "--password", "one"], &pa).ok);
+
+        // the ceremony needs the password and both keys, and a wrong one makes nothing
+        let ceremony = |password: &str| {
+            run(
+                &["enroll", da, db],
+                &[
+                    ("TACIT_PASSWORD", password),
+                    ("TACIT_RECOVERY_1", &k1),
+                    ("TACIT_RECOVERY_2", &k2),
+                    ("TACIT_NEW_PIN", "1357"),
+                ],
+            )
+        };
+        let wrong = ceremony("wrong horse");
+        assert!(!wrong.ok && !b.exists(), "{}", wrong.err);
+        let done = ceremony(PASSWORD);
+        assert!(done.ok, "{}", done.err);
+
+        // the new device has the login, and the old one's PIN doesn't open it
+        assert!(run(&["list", db], &pb).out.contains("wifi"));
+        assert!(!run(&["list", db], &pa).ok);
+
+        // both change the same field, then sync
+        assert!(run(&["edit", da, "wifi", "--password", "from a"], &pa).ok);
+        assert!(run(&["edit", db, "wifi", "--password", "from b"], &pb).ok);
+        assert!(run(&["add", db, "--title", "only on b"], &pb).ok);
+        let synced = run(&["sync", da, db], &[]);
+        assert!(synced.ok, "{}", synced.err);
+        for (d, p) in [(da, &pa), (db, &pb)] {
+            let get = run(&["get", d, "wifi", "--show"], p);
+            assert!(get.out.contains("concurrent values"), "{}", get.out);
+            assert!(get.out.contains("from a") && get.out.contains("from b"));
+            assert!(run(&["list", d], p).out.contains("only on b"));
+        }
+
+        // writing over both settles it on both
+        assert!(run(&["edit", da, "wifi", "--password", "settled"], &pa).ok);
+        assert!(run(&["sync", da, db], &[]).ok);
+        let get = run(&["get", db, "wifi", "--show"], &pb);
+        assert!(get.out.contains("settled") && !get.out.contains("concurrent"));
+        for d in [&a, &b] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
     fn an_empty_pin_or_password_makes_no_vault() {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");

@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use tacit_core::entry::Entry;
 use tacit_core::keyseal::KeySeal;
-use tacit_core::object::{VaultId, name};
+use tacit_core::object::{ObjectId, VaultId, name};
 use tacit_core::table::SlotTable;
+use tacit_core::tablesig::TableSig;
 
 use crate::{Res, hex};
 
@@ -108,4 +109,72 @@ pub fn read_entries(root: &Path, vault: &VaultId) -> Res<Vec<Entry>> {
         }
     }
     Ok(out)
+}
+
+pub fn write_sig(root: &Path, vault: &VaultId, s: &TableSig) -> Res<()> {
+    let bytes = s.to_bytes(vault)?;
+    write_atomic(
+        &root
+            .join("sigs")
+            .join(hex(&s.table))
+            .join(hex(&name(&bytes))),
+        &bytes,
+    )
+}
+
+// the signatures held for one table
+pub fn read_sigs(root: &Path, vault: &VaultId, table: &ObjectId) -> Res<Vec<TableSig>> {
+    let mut out = Vec::new();
+    for p in files(&root.join("sigs").join(hex(table)))? {
+        out.push(TableSig::from_bytes(
+            &read_named(&p, &hash_part(&p))?,
+            vault,
+        )?);
+    }
+    Ok(out)
+}
+
+// every file under the synced directories, relative to the root
+fn synced_paths(root: &Path) -> Res<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut todo: Vec<PathBuf> = ["tables", "sigs", "seals", "entries"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    while let Some(rel) = todo.pop() {
+        // a symlink is skipped, it could point at local/ or anywhere else
+        let kind = match fs::symlink_metadata(root.join(&rel)) {
+            Ok(m) => m.file_type(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if kind.is_dir() {
+            todo.extend(
+                files(&root.join(&rel))?
+                    .iter()
+                    .filter_map(|p| p.strip_prefix(root).ok().map(Path::to_path_buf)),
+            );
+        } else if kind.is_file() {
+            out.push(rel);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+// what a carrier does: afterwards both directories hold every object either had. returns how many files went each way
+pub fn sync(a: &Path, b: &Path) -> Res<(usize, usize)> {
+    let mut sent = (0, 0);
+    for (from, to, count) in [(a, b, &mut sent.0), (b, a, &mut sent.1)] {
+        for rel in synced_paths(from)? {
+            let target = to.join(&rel);
+            if !target.exists() {
+                // a damaged file stops the sync here, not on every device it would spread to
+                let bytes = read_named(&from.join(&rel), &hash_part(&rel))?;
+                write_atomic(&target, &bytes)?;
+                *count += 1;
+            }
+        }
+    }
+    Ok(sent)
 }

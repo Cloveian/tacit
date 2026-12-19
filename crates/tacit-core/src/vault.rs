@@ -13,7 +13,7 @@ use crate::manifest::{self, Frozen};
 use crate::merge::State;
 use crate::object::{ObjectId, VaultId};
 use crate::secret::Secret;
-use crate::summary::Ack;
+use crate::summary::{Ack, Summary};
 use crate::table::{DeviceState, Next, SlotTable};
 use crate::vv::{DeviceId, Vv};
 
@@ -116,6 +116,15 @@ impl Vault {
 
     pub fn counter(&self) -> u64 {
         self.n
+    }
+
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
+    // whether any key of that epoch is held, a revoked device never gets the next epoch's
+    pub fn holds_epoch(&self, ep: u64) -> bool {
+        self.keys.keys().any(|(e, _)| *e == ep)
     }
 
     pub fn table(&self) -> &SlotTable {
@@ -286,6 +295,13 @@ impl Vault {
         }
     }
 
+    // this device's summary: it takes a counter like any object it signs, stored durably before it is published
+    pub fn summarize(&mut self, tab: ObjectId, ack: Option<Ack>, ts: u64) -> Result<Summary> {
+        let n = self.next_n()?;
+        self.n = n;
+        Summary::sign(&self.seed, &self.id, self.device, n, tab, ack, ts)
+    }
+
     // size of the tombstone objects held, which a commit retires
     pub fn tombstone_bytes(&self) -> Result<usize> {
         let mut total = 0usize;
@@ -336,6 +352,17 @@ impl Vault {
 
     fn state(&self, id: &EntryId) -> State {
         State::under(self.of(id), None, self.frozen.as_ref())
+    }
+
+    // a re-seal into an epoch this device has no key for hides a value it can still read from the copy it held before
+    fn older_copy(&self, id: &EntryId, v: &FieldValue) -> Option<Zeroizing<Vec<u8>>> {
+        let mut older: Vec<&FieldValue> = self
+            .of(id)
+            .flat_map(|e| e.vals.iter())
+            .filter(|w| w.f == v.f && w.vv == v.vv && w.ep < v.ep)
+            .collect();
+        older.sort_by_key(|w| std::cmp::Reverse(w.ep));
+        older.into_iter().find_map(|w| self.plain(id, w).flatten())
     }
 
     // the plaintext of a value, if its key is held and it opens
@@ -566,12 +593,16 @@ impl Vault {
         let mut unreadable = Vec::new();
         for v in state.values() {
             let v = &v.value;
-            match self.plain(id, v) {
-                Some(Some(plain)) => fields.push(Field {
+            match self
+                .plain(id, v)
+                .flatten()
+                .or_else(|| self.older_copy(id, v))
+            {
+                Some(plain) => fields.push(Field {
                     name: v.f.clone(),
                     plain,
                 }),
-                _ => unreadable.push(v.f.clone()),
+                None => unreadable.push(v.f.clone()),
             }
         }
         Ok(Some(Record {
@@ -679,6 +710,17 @@ mod tests {
         assert_eq!(v.counter(), 2);
         assert_eq!(v.ids(), vec![id]);
         assert!(v.get(&[2; 16]).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_summary_takes_a_counter_and_verifies_against_the_table() {
+        let mut v = vault_of(A);
+        let first = v.summarize([3; 32], None, 7).unwrap();
+        let second = v.summarize([3; 32], None, 8).unwrap();
+        assert_eq!((first.n, second.n, v.counter()), (1, 2, 2));
+        let pk = v.table().devices.iter().find(|d| d.id == A).unwrap().sign;
+        second.verify(&VAULT, &pk).unwrap();
+        assert_eq!(second.dev, A);
     }
 
     #[test]
@@ -1254,6 +1296,29 @@ mod tests {
         // a device the table never listed still waits
         let third = entry(&a, 3, [99; 16], 1);
         assert!(matches!(a.accept(third).unwrap(), Accept::Waiting(_)));
+    }
+
+    #[test]
+    fn a_reseal_into_an_epoch_without_a_key_leaves_the_older_copy_readable() {
+        let id = [1; 16];
+        let vv = Vv::new(vec![(A, 1)]);
+        let mut v = with_epoch_2(OBSERVER);
+        let old = signed(
+            A,
+            1,
+            id,
+            vec![sealed(&v, &id, 1, "title", b"bank", vv.clone())],
+        );
+        let new = signed(B, 1, id, vec![sealed(&v, &id, 2, "title", b"bank", vv)]);
+        v.accept(old).unwrap();
+        v.accept(new).unwrap();
+        v.keys.remove(&(2, KeyKind::Index));
+        let r = v.get(&id).unwrap().unwrap();
+        assert_eq!(text(&r, "title"), ["bank"]);
+        assert!(r.unreadable.is_empty());
+        // with neither key there is nothing to show
+        v.keys.remove(&(1, KeyKind::Index));
+        assert_eq!(v.get(&id).unwrap().unwrap().unreadable, ["title"]);
     }
 
     #[test]

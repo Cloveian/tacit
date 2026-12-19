@@ -308,6 +308,90 @@ mod demo {
     }
 
     #[test]
+    fn a_revoked_device_reads_what_it_had_and_nothing_after_and_a_commit_retires_it() {
+        let (a, b) = (dir("rev-a"), dir("rev-b"));
+        let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
+        let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        let ceremony = [
+            ("TACIT_PASSWORD", PASSWORD),
+            ("TACIT_RECOVERY_1", k1.as_str()),
+            ("TACIT_RECOVERY_2", k2.as_str()),
+            ("TACIT_NEW_PIN", "1357"),
+        ];
+        assert!(run(&["add", da, "--title", "wifi", "--password", "one"], &pa).ok);
+        let enrolled = run(&["enroll", da, db], &ceremony);
+        assert!(enrolled.ok, "{}", enrolled.err);
+        let phone: String = enrolled
+            .out
+            .split("enrolled device ")
+            .nth(1)
+            .unwrap()
+            .chars()
+            .take(8)
+            .collect();
+        assert!(run(&["list", db], &pb).out.contains("wifi"));
+
+        // the phone is stolen: revoked from the laptop
+        let revoked = run(
+            &["revoke", da, &phone],
+            &[pa[0], ceremony[0], ceremony[1], ceremony[2]],
+        );
+        assert!(revoked.ok, "{}", revoked.err);
+        // a commit waits for the laptop to re-seal and ack, which it does by opening
+        let early = run(&["commit", da], &ceremony);
+        assert!(
+            early.ok || early.err.contains("can't commit yet"),
+            "{}",
+            early.err
+        );
+        assert!(run(&["list", da], &pa).out.contains("wifi"));
+        let commit = run(&["commit", da], &ceremony);
+        assert!(commit.ok, "{}{}", commit.out, commit.err);
+        let list = run(&["list", da], &pa);
+        assert!(list.ok && list.out.contains("wifi"), "{}", list.err);
+        let old_epoch_seals = std::fs::read_dir(a.join("seals"))
+            .unwrap()
+            .flatten()
+            .flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten())
+            .filter(|f| f.file_name().to_string_lossy().starts_with("1-"))
+            .count();
+        assert_eq!(
+            old_epoch_seals, 0,
+            "the commit took the old epoch's seals with it"
+        );
+
+        // what the laptop writes now is sealed to the new epoch, which the phone never gets
+        assert!(
+            run(
+                &["add", da, "--title", "after", "--password", "secret2"],
+                &pa
+            )
+            .ok
+        );
+        assert!(run(&["sync", da, db], &[]).ok);
+        let on_phone = run(&["list", db], &pb);
+        assert!(
+            on_phone.out.contains("wifi"),
+            "{}{}",
+            on_phone.out,
+            on_phone.err
+        );
+        assert!(!on_phone.out.contains("after"));
+        assert!(on_phone.err.contains("revoked"));
+
+        // and it can't write anything new either, it has no key for the epoch the table is at
+        assert!(!run(&["add", db, "--title", "from the thief"], &pb).ok);
+        for d in [&a, &b] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
     fn an_empty_pin_or_password_makes_no_vault() {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");

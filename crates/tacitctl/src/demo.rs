@@ -406,7 +406,7 @@ fn second_device(
     s.say("a phone joins. a new device is a change to the vault's slot table, and a change like that has to be signed by the password and both paper keys");
     s.dim("(a security key would stand in for the paper keys, it isn't part of this demo)");
     let t = Instant::now();
-    let (parent, keys) = recovered_keys(laptop, PASSWORD.as_bytes(), printed)?;
+    let (parent, keys) = recovered_keys(laptop, PASSWORD.as_bytes(), printed, false)?;
     make_device(laptop, phone, &parent, &keys, PASSWORD, printed, PHONE_PIN)?;
     s.ok(&format!(
         "the phone is in the table with its own PIN ({PHONE_PIN}) and its own device key ({:.1} s)",

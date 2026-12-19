@@ -21,14 +21,18 @@ use tacit_core::entry::{Entry, EntryId};
 use tacit_core::keys::KeyKind;
 use tacit_core::object::VaultId;
 use tacit_core::open::{Keys, open_seals, recovery_slot_key};
+use tacit_core::peers::Peers;
+use tacit_core::rotate::{RotateIn, rotate};
 use tacit_core::secret::Secret;
 use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::slot::SlotKind;
-use tacit_core::table::SlotTable;
+use tacit_core::summary::{Ack, Summary};
+use tacit_core::table::{DeviceState, Floor, SlotTable};
 use tacit_core::tablesig::public_key;
 use tacit_core::totp;
 use tacit_core::vault::{Accept, Flag, Record, Vault};
 use tacit_core::vv::DeviceId;
+use tacit_core::vv::Vv;
 use tacit_core::words;
 use zeroize::Zeroizing;
 
@@ -164,18 +168,47 @@ fn warn(flags: &[Flag]) {
 }
 
 // the current table: every table on disk offered to a chain that starts at this device's anchor, until a pass adds nothing
-fn current_table(root: &Path, vault: &VaultId) -> Res<tacit_core::table::SlotTable> {
-    let anchor = device::read_anchor(root)?;
+fn current_table(root: &Path, vault: &VaultId, start: &Start) -> Res<SlotTable> {
+    Ok(load_chain(root, vault, start)?.current().clone())
+}
+
+// where a chain starts. a device starts from the table it was handed and needs its own latest ack to take a commit (rule 8).
+// a recovery has neither, so it takes the newet table by version with no chain check. opening the recovery slot doesn't vouch for it, a planted table can copy that slot, so recovery is a read-only view that a planted table could rewind or hide entries from
+enum Start {
+    Device(Option<Ack>),
+    Newest,
+}
+
+fn latest_of<'a>(summaries: &'a [Summary], device: &DeviceId) -> Option<&'a Summary> {
+    summaries
+        .iter()
+        .filter(|s| s.dev == *device)
+        .max_by_key(|s| s.n)
+}
+
+// this device's latest ack, from the summaries it has written
+fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
+    Start::Device(latest_of(summaries, device).and_then(|s| s.ack.clone()))
+}
+
+fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
     let mut tables = Vec::new();
     for t in store::read_tables(root, vault)? {
         tables.push((t.hash(vault)?, t.to_bytes(vault)?, t.ver));
     }
     tables.sort_by_key(|t| t.2);
+    let anchor = match start {
+        Start::Device(_) => device::read_anchor(root)?,
+        Start::Newest => tables.last().ok_or("no slot table")?.0,
+    };
     let first = tables
         .iter()
         .find(|t| t.0 == anchor)
         .ok_or("the table this device started from isn't here")?;
     let mut chain = Chain::anchor(vault, &first.1)?;
+    if let Start::Device(ack) = start {
+        chain.set_ack(ack.clone());
+    }
     let mut left: Vec<_> = tables.into_iter().filter(|t| t.0 != anchor).collect();
     loop {
         let before = left.len();
@@ -195,7 +228,7 @@ fn current_table(root: &Path, vault: &VaultId) -> Res<tacit_core::table::SlotTab
     if !chain.forks().is_empty() {
         eprintln!("!! the slot tables have forked, this device keeps using the one it has");
     }
-    Ok(chain.current().clone())
+    Ok(chain)
 }
 
 fn open_device(root: &Path) -> Res<Open> {
@@ -206,7 +239,14 @@ fn open_device(root: &Path) -> Res<Open> {
 fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
     let local = Local::load(root)?;
     let un = local.unlock(pin)?;
-    let table = current_table(root, &local.vault)?;
+    // a summary someone planted under this device's id would move its counter and ack, so only ones it signed count
+    let pk = public_key(&un.sign);
+    let mut summaries = store::read_summaries(root, &local.vault)?;
+    summaries.retain(|s| s.dev != local.device || s.verify(&local.vault, &pk).is_ok());
+    let table = current_table(root, &local.vault, &own_start(&summaries, &local.device))?;
+    if table.retired.contains(&local.device) {
+        return Err("this device was revoked".into());
+    }
     let slot = table
         .devices
         .iter()
@@ -227,15 +267,80 @@ fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
         .iter()
         .filter(|e| e.dev == local.device)
         .map(|e| e.n)
+        .chain(
+            summaries
+                .iter()
+                .filter(|s| s.dev == local.device)
+                .map(|s| s.n),
+        )
         .max()
         .unwrap_or(0);
     let n = device::read_counter(root)?.max(own);
+    let revoked = table
+        .devices
+        .iter()
+        .any(|d| d.id == local.device && d.state == DeviceState::Revoked);
     let mut vault = Vault::new(local.vault, table, keys, local.device, un.sign, n);
     load_entries(&mut vault, entries)?;
-    Ok(Open {
+    if revoked {
+        eprintln!(
+            "!! this device was revoked, it reads what it already had keys for and nothing newer"
+        );
+    }
+    let mut open = Open {
         root: root.to_path_buf(),
         vault,
-    })
+    };
+    keep_up(&mut open, &summaries)?;
+    Ok(open)
+}
+
+fn floor_is_start(f: &Floor) -> bool {
+    f.ep == 1 && f.live.is_empty() && f.cut == Vv::default()
+}
+
+// what a device does when it wakes, the way a daemon would between requests: take a commit's floor, re-seal into an open
+// checkpoint and say so in a summary (only when it has something new to say)
+fn keep_up(o: &mut Open, summaries: &[Summary]) -> Res<()> {
+    let table = o.vault.table().clone();
+    let vault_id = o.vault.id();
+    let mut rng = SysRng;
+    if !floor_is_start(&table.floor) {
+        let chunks = store::read_manifests(&o.root, &table.floor.live)?;
+        let resealed = o
+            .vault
+            .apply_commit(table.clone(), Keys::new(), &chunks, &mut rng)?;
+        for e in &resealed {
+            save(o, e)?;
+        }
+        store::drop_seals_below(&o.root, table.floor.ep)?;
+    }
+    // without the current epoch's keys (revoked) there is nothing to say
+    if !o.vault.holds_epoch(table.epoch) {
+        return Ok(());
+    }
+    let tab = table.hash(&vault_id)?;
+    let mut ack = None;
+    if let Some(next) = &table.next {
+        // a revoked device has no key at the new epoch and can't ack
+        if o.vault.holds_epoch(next.ep) {
+            for e in o.vault.reseal(next.ep, None, &mut rng)? {
+                save(o, &e)?;
+            }
+            let chunks = o.vault.manifest(next)?;
+            for c in &chunks {
+                store::write_manifest(&o.root, c)?;
+            }
+            ack = o.vault.ack(next).ok();
+        }
+    }
+    let latest = latest_of(summaries, &o.vault.device());
+    if latest.is_some_and(|s| s.tab == tab && s.ack == ack) {
+        return Ok(());
+    }
+    let s = o.vault.summarize(tab, ack, now())?;
+    device::write_counter(&o.root, o.vault.counter())?;
+    store::write_summary(&o.root, &vault_id, &s)
 }
 
 // the counter goes to disk before the entry does
@@ -594,9 +699,19 @@ fn ask_password_and_keys() -> Res<(Zeroizing<String>, Vec<Secret<32>>)> {
 }
 
 // the current table and every key the recovery slot holds, from the password and the printed keys
-fn recovered_keys(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<(SlotTable, Keys)> {
-    let (vault_id, _) = device::ids(root)?;
-    let table = current_table(root, &vault_id)?;
+fn recovered_keys(
+    root: &Path,
+    password: &[u8],
+    printed: &[Secret<32>],
+    newest: bool,
+) -> Res<(SlotTable, Keys)> {
+    let (vault_id, device) = device::ids(root)?;
+    let start = if newest {
+        Start::Newest
+    } else {
+        own_start(&store::read_summaries(root, &vault_id)?, &device)
+    };
+    let table = current_table(root, &vault_id, &start)?;
     let sk = recovery_slot_key(&table, &vault_id, printed, password)
         .map_err(|_| "the password and keys don't open this vault")?;
     let slot = table
@@ -617,7 +732,7 @@ fn recovered_keys(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<(
 
 fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<Vault> {
     let (vault_id, _) = device::ids(root)?;
-    let (table, keys) = recovered_keys(root, password, printed)?;
+    let (table, keys) = recovered_keys(root, password, printed, true)?;
     // read only, so there is no signing key and no device to speak of
     let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
     load_entries(&mut vault, store::read_entries(root, &vault_id)?)?;
@@ -632,7 +747,7 @@ fn enroll_device(o: &Opts) -> Res<()> {
         return Err("that directory already has something in it".into());
     }
     let (password, printed) = ask_password_and_keys()?;
-    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed)?;
+    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
     let pin = term::new_secret("PIN for the new device", "TACIT_NEW_PIN")?;
     let made = make_device(&root, &new_root, &parent, &keys, &password, &printed, &pin);
     match made {
@@ -701,6 +816,117 @@ fn make_device(
     Ok(local.device)
 }
 
+// revoke a device: the keys rotate without it, and every other device re-seals into the new epoch next time it opens
+fn revoke_device(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let which = o.name()?.to_lowercase();
+    let on_this_device = open_device(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
+    let victim = parent
+        .devices
+        .iter()
+        .find(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(&which))
+        .map(|d| d.id)
+        .ok_or("no active device starts with that")?;
+    if victim == on_this_device.vault.device() {
+        return Err("this is the device being revoked, run it from another one".into());
+    }
+    let vault = on_this_device.vault.id();
+    let rot = rotate(
+        &RotateIn {
+            vault,
+            parent: &parent,
+            revoke: &[victim],
+            password: password.as_bytes(),
+            cut: on_this_device.vault.cut(),
+        },
+        &mut SysRng,
+    )?;
+    let mut sigs = sign_with_secrets(
+        &vault,
+        &parent,
+        &keys,
+        password.as_bytes(),
+        &printed,
+        &rot.hash,
+    )?;
+    sigs.push(rot.signer_sig.clone());
+    let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
+    if !matches!(
+        chain.offer(&rot.table.to_bytes(&vault)?, &sigs)?,
+        Offer::Accepted(_)
+    ) {
+        return Err("the password and keys don't satisfy the admin rule".into());
+    }
+    store::write_table(&root, &vault, &rot.table)?;
+    for seal in &rot.seals {
+        store::write_seal(&root, &vault, seal)?;
+    }
+    for s in &sigs {
+        store::write_sig(&root, &vault, s)?;
+    }
+    println!(
+        "revoked device {}, the keys moved to epoch {}. a commit retires the old epoch once every other device has re-sealed",
+        &hex(&victim)[..8],
+        rot.table.epoch
+    );
+    Ok(())
+}
+
+// commit the open checkpoint, when every device that isn't revoked has acked the same manifest
+fn commit_checkpoint(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let (password, printed) = ask_password_and_keys()?;
+    let (table, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
+    let (vault, _) = device::ids(&root)?;
+    let next = table.next.clone().ok_or("no checkpoint is open")?;
+    let mut peers = Peers::default();
+    for s in store::read_summaries(&root, &vault)? {
+        peers.offer(s, &vault, &table)?;
+    }
+    let progress = peers.progress(&table, &next)?;
+    for dev in &progress.blocking {
+        println!(
+            "device {} hasn't acked this checkpoint yet (open it once, or revoke it)",
+            &hex(dev)[..8]
+        );
+    }
+    let live = progress.live.ok_or("the checkpoint can't commit yet")?;
+    let mut commit = table.clone();
+    commit.ver += 1;
+    commit.parent = Some(table.hash(&vault)?);
+    commit.floor = Floor {
+        ep: next.ep,
+        cut: next.cut.clone(),
+        live,
+    };
+    commit.next = None;
+    commit.epochs.retain(|e| e.n >= next.ep);
+    // the devices revoked when this checkpoint opened leave the table for `retired`
+    let gone: Vec<DeviceId> = table
+        .devices
+        .iter()
+        .filter(|d| d.state == DeviceState::Revoked)
+        .map(|d| d.id)
+        .collect();
+    commit.devices.retain(|d| !gone.contains(&d.id));
+    commit.retired.extend(gone.iter().copied());
+    commit.well_formed()?;
+    let hash = commit.hash(&vault)?;
+    let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), &printed, &hash)?;
+    store::write_table(&root, &vault, &commit)?;
+    for s in &sigs {
+        store::write_sig(&root, &vault, s)?;
+    }
+    println!(
+        "committed: epochs below {} and {} revoked device(s) retire when each device next opens",
+        next.ep,
+        gone.len()
+    );
+    Ok(())
+}
+
 // what a carrier does between two devices' directories
 fn sync_dirs(o: &Opts) -> Res<()> {
     let a = o.dir()?;
@@ -725,6 +951,8 @@ fn main() {
             "recover" => recover(&o),
             "enroll" => enroll_device(&o),
             "sync" => sync_dirs(&o),
+            "revoke" => revoke_device(&o),
+            "commit" => commit_checkpoint(&o),
             "demo" => demo::run(&o.switches),
             other => Err(format!("unknown command {other}").into()),
         }),

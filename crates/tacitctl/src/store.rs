@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use tacit_core::entry::Entry;
 use tacit_core::keyseal::KeySeal;
 use tacit_core::object::{ObjectId, VaultId, name};
+use tacit_core::summary::Summary;
 use tacit_core::table::SlotTable;
 use tacit_core::tablesig::TableSig;
 
@@ -137,10 +138,17 @@ pub fn read_sigs(root: &Path, vault: &VaultId, table: &ObjectId) -> Res<Vec<Tabl
 // every file under the synced directories, relative to the root
 fn synced_paths(root: &Path) -> Res<Vec<PathBuf>> {
     let mut out = Vec::new();
-    let mut todo: Vec<PathBuf> = ["tables", "sigs", "seals", "entries"]
-        .iter()
-        .map(PathBuf::from)
-        .collect();
+    let mut todo: Vec<PathBuf> = [
+        "tables",
+        "sigs",
+        "seals",
+        "entries",
+        "summaries",
+        "manifests",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
     while let Some(rel) = todo.pop() {
         // a symlink is skipped, it could point at local/ or anywhere else
         let kind = match fs::symlink_metadata(root.join(&rel)) {
@@ -177,4 +185,57 @@ pub fn sync(a: &Path, b: &Path) -> Res<(usize, usize)> {
         }
     }
     Ok(sent)
+}
+
+pub fn write_summary(root: &Path, vault: &VaultId, s: &Summary) -> Res<()> {
+    let bytes = s.to_bytes(vault)?;
+    write_atomic(
+        &root
+            .join("summaries")
+            .join(hex(&s.dev))
+            .join(hex(&name(&bytes))),
+        &bytes,
+    )
+}
+
+pub fn read_summaries(root: &Path, vault: &VaultId) -> Res<Vec<Summary>> {
+    let mut out = Vec::new();
+    for dev_dir in files(&root.join("summaries"))? {
+        for p in files(&dev_dir)? {
+            out.push(Summary::from_bytes(
+                &read_named(&p, &hash_part(&p))?,
+                vault,
+            )?);
+        }
+    }
+    Ok(out)
+}
+
+pub fn write_manifest(root: &Path, bytes: &[u8]) -> Res<()> {
+    write_atomic(&root.join("manifests").join(hex(&name(bytes))), bytes)
+}
+
+// the chunks a floor names, in the order asked for
+pub fn read_manifests(root: &Path, hashes: &[ObjectId]) -> Res<Vec<Vec<u8>>> {
+    hashes
+        .iter()
+        .map(|h| {
+            let p = root.join("manifests").join(hex(h));
+            read_named(&p, &hex(h)).map_err(|_| format!("manifest {} isn't here", hex(h)).into())
+        })
+        .collect()
+}
+
+// the seals of epochs below the floor went with the commit
+pub fn drop_seals_below(root: &Path, epoch: u64) -> Res<()> {
+    for slot_dir in files(&root.join("seals"))? {
+        for p in files(&slot_dir)? {
+            let file = p.file_name().and_then(|f| f.to_str()).unwrap_or("");
+            let ep = file.split('-').next().and_then(|e| e.parse::<u64>().ok());
+            if ep.is_some_and(|e| e < epoch) {
+                fs::remove_file(&p)?;
+            }
+        }
+    }
+    Ok(())
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::entry::{Entry, FieldValue};
+use crate::manifest::Frozen;
 use crate::vv::{DeviceId, Vv};
 
 // a value and the device that signed the object carrying it
@@ -52,26 +53,32 @@ fn reduce(mut vals: Vec<Val>, mut tombs: Vec<Vv>) -> State {
 
 impl State {
     pub fn from_entries<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> State {
-        State::collect(entries, |_| true)
+        State::under(entries, None, None)
     }
 
-    // only what is at or below the cut (a checkpoint's manifest)
-    pub fn from_entries_below<'a>(entries: impl IntoIterator<Item = &'a Entry>, cut: &Vv) -> State {
-        State::collect(entries, |vv| vv.at_most(cut))
-    }
-
-    fn collect<'a>(
+    // `cut` keeps only what is at or below it (a checkpoint's manifest), `frozen` is rule 0 of the last commit
+    pub fn under<'a>(
         entries: impl IntoIterator<Item = &'a Entry>,
-        keep: impl Fn(&Vv) -> bool,
+        cut: Option<&Vv>,
+        frozen: Option<&Frozen>,
     ) -> State {
+        let below = |vv: &Vv| cut.is_none_or(|c| vv.at_most(c));
         let mut vals = Vec::new();
         let mut tombs = Vec::new();
         for e in entries {
-            vals.extend(e.vals.iter().filter(|v| keep(&v.vv)).map(|v| Val {
+            let kept = |v: &&FieldValue| {
+                below(&v.vv) && frozen.is_none_or(|z| z.keeps_value(&e.id, &v.f, v.ep, &v.vv))
+            };
+            vals.extend(e.vals.iter().filter(kept).map(|v| Val {
                 value: v.clone(),
                 dev: e.dev,
             }));
-            tombs.extend(e.del.iter().filter(|d| keep(d)).cloned());
+            tombs.extend(
+                e.del
+                    .iter()
+                    .filter(|d| below(d) && frozen.is_none_or(|z| z.keeps_del(&e.id, d)))
+                    .cloned(),
+            );
         }
         reduce(vals, tombs)
     }

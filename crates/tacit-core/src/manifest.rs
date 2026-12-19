@@ -1,5 +1,5 @@
 // the manifest object and what goes in it (vault-format-2.md "Manifest and ack")
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ciborium::value::Value;
 
@@ -8,6 +8,7 @@ use crate::entry::{Entry, EntryId};
 use crate::error::{Error, Result};
 use crate::merge::State;
 use crate::object::{self, Fields, ObjectId, VaultId, name};
+use crate::table::Floor;
 use crate::vv::Vv;
 
 const KIND: &str = "manifest";
@@ -15,7 +16,8 @@ const KIND: &str = "manifest";
 // a chunk is filled until the next item wouldn't fit under this (todo, a guess)
 pub const CHUNK_MAX: usize = 512 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+// Ord only so a set can look one up, the manifest's order is by encoding
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Item {
     Value { e: EntryId, f: String, vv: Vv },
     Del { e: EntryId, del: Vv },
@@ -59,14 +61,18 @@ impl Item {
 
 // the merge of everything held with a vv or del at or below `cut`: the values left, and the tombstones a left value is concurrent with.
 // sorted by encoding with no repeats, so equal sets give equal manifests
-pub fn items<'a>(entries: impl IntoIterator<Item = &'a Entry>, cut: &Vv) -> Result<Vec<Item>> {
+pub fn items<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
+    cut: &Vv,
+    frozen: Option<&Frozen>,
+) -> Result<Vec<Item>> {
     let mut by_id: BTreeMap<EntryId, Vec<&Entry>> = BTreeMap::new();
     for e in entries {
         by_id.entry(e.id).or_default().push(e);
     }
     let mut out = Vec::new();
     for (e, es) in by_id {
-        let state = State::from_entries_below(es, cut);
+        let state = State::under(es, Some(cut), frozen);
         for v in state.values() {
             out.push(Item::Value {
                 e,
@@ -152,6 +158,59 @@ pub fn parse(bytes: &[u8], vault: &VaultId) -> Result<Vec<Item>> {
         return Err(Error::Malformed("manifest items not sorted by encoding"));
     }
     Ok(items)
+}
+
+// merge rule 0: what the floor froze. below its cut only the manifest's items are kept
+#[derive(Clone, Debug)]
+pub struct Frozen {
+    ep: u64,
+    cut: Vv,
+    items: BTreeSet<Item>,
+}
+
+impl Frozen {
+    // chunks have to hash to the floor's live list
+    pub fn build(floor: &Floor, vault: &VaultId, chunks: &[Vec<u8>]) -> Result<Frozen> {
+        if live(chunks) != floor.live {
+            return Err(Error::Malformed("manifest chunks aren't the floor's live"));
+        }
+        let mut items = BTreeSet::new();
+        for c in chunks {
+            items.extend(parse(c, vault)?);
+        }
+        Ok(Frozen {
+            ep: floor.ep,
+            cut: floor.cut.clone(),
+            items,
+        })
+    }
+
+    pub fn ep(&self) -> u64 {
+        self.ep
+    }
+
+    pub fn cut(&self) -> &Vv {
+        &self.cut
+    }
+
+    // a value below the cut stays only as a manifest item, and a value under the floor's epoch is out whatever its vv
+    pub fn keeps_value(&self, e: &EntryId, f: &str, ep: u64, vv: &Vv) -> bool {
+        ep >= self.ep
+            && (!vv.at_most(&self.cut)
+                || self.items.contains(&Item::Value {
+                    e: *e,
+                    f: f.into(),
+                    vv: vv.clone(),
+                }))
+    }
+
+    pub fn keeps_del(&self, e: &EntryId, del: &Vv) -> bool {
+        !del.at_most(&self.cut)
+            || self.items.contains(&Item::Del {
+                e: *e,
+                del: del.clone(),
+            })
+    }
 }
 
 #[cfg(test)]
@@ -241,7 +300,7 @@ mod tests {
             // above the cut
             entry(1, A, vec![val("notes", vv(&[(A, 6)]))], None),
         ];
-        let got = items(&es, &cut).unwrap();
+        let got = items(&es, &cut, None).unwrap();
         let fields: Vec<_> = got
             .iter()
             .map(|i| match i {
@@ -261,11 +320,11 @@ mod tests {
             entry(1, A, vec![val("title", vv(&[(A, 1)]))], None),
             entry(1, A, vec![], Some(vv(&[(A, 2)]))),
         ];
-        assert!(items(&deleted, &cut).unwrap().is_empty());
+        assert!(items(&deleted, &cut, None).unwrap().is_empty());
 
         let mut edited_elsewhere = deleted.clone();
         edited_elsewhere.push(entry(1, B, vec![val("title", vv(&[(B, 1)]))], None));
-        let got = items(&edited_elsewhere, &cut).unwrap();
+        let got = items(&edited_elsewhere, &cut, None).unwrap();
         assert_eq!(got.len(), 2);
         assert!(
             got.iter()
@@ -275,9 +334,55 @@ mod tests {
         // written after the delete, so above it: the tombstone is behind it and isn't an item
         let mut rewritten = deleted;
         rewritten.push(entry(1, A, vec![val("title", vv(&[(A, 3)]))], None));
-        let got = items(&rewritten, &cut).unwrap();
+        let got = items(&rewritten, &cut, None).unwrap();
         assert_eq!(got.len(), 1);
         assert!(matches!(got[0], Item::Value { .. }));
+    }
+
+    fn floor_of(items: &[Item], cut: Vv, ep: u64) -> (Floor, Vec<Vec<u8>>) {
+        let cs = chunks(&VAULT, items, CHUNK_MAX).unwrap();
+        let floor = Floor {
+            ep,
+            cut,
+            live: live(&cs),
+        };
+        (floor, cs)
+    }
+
+    #[test]
+    fn below_the_cut_only_manifest_items_survive_and_above_it_nothing_changes() {
+        let cut = vv(&[(A, 5), (B, 5)]);
+        let old = entry(1, A, vec![val("title", vv(&[(A, 2)]))], None);
+        let straggler = entry(1, B, vec![val("pw", vv(&[(A, 1), (B, 1)]))], None);
+        let above = entry(1, A, vec![val("notes", vv(&[(A, 9)]))], None);
+        let es = [old, straggler, above];
+        // the manifest only has the title
+        let kept = items(&es[..1], &cut, None).unwrap();
+        let (floor, cs) = floor_of(&kept, cut, 1);
+        let z = Frozen::build(&floor, &VAULT, &cs).unwrap();
+        let s = State::under(&es, None, Some(&z));
+        let fields: Vec<_> = s.values().iter().map(|v| v.value.f.as_str()).collect();
+        assert_eq!(fields, vec!["notes", "title"]);
+    }
+
+    #[test]
+    fn a_value_under_the_floor_epoch_is_out_and_other_chunks_than_the_floors_are_refused() {
+        let cut = vv(&[(A, 5)]);
+        let e = entry(1, A, vec![val("title", vv(&[(A, 9)]))], None);
+        let (floor, cs) = floor_of(&[], cut.clone(), 2);
+        let z = Frozen::build(&floor, &VAULT, &cs).unwrap();
+        // val() is at ep 1
+        assert!(State::under(&[e], None, Some(&z)).values().is_empty());
+        let other = chunks(&VAULT, &kept_title(), CHUNK_MAX).unwrap();
+        assert!(Frozen::build(&floor, &VAULT, &other).is_err());
+    }
+
+    fn kept_title() -> Vec<Item> {
+        vec![Item::Value {
+            e: [1; 16],
+            f: "title".into(),
+            vv: vv(&[(A, 2)]),
+        }]
     }
 
     #[test]
@@ -286,9 +391,9 @@ mod tests {
         let mut es: Vec<Entry> = (0..30u8)
             .map(|i| entry(i, A, vec![val("title", vv(&[(A, u64::from(i) + 1)]))], None))
             .collect();
-        let one = chunks(&VAULT, &items(&es, &cut).unwrap(), 400).unwrap();
+        let one = chunks(&VAULT, &items(&es, &cut, None).unwrap(), 400).unwrap();
         es.reverse();
-        let two = chunks(&VAULT, &items(&es, &cut).unwrap(), 400).unwrap();
+        let two = chunks(&VAULT, &items(&es, &cut, None).unwrap(), 400).unwrap();
         assert_eq!(one, two);
         assert!(one.len() > 3);
     }
@@ -299,7 +404,7 @@ mod tests {
         let es: Vec<Entry> = (0..200u8)
             .map(|i| entry(i, A, vec![val("title", vv(&[(A, u64::from(i) + 1)]))], None))
             .collect();
-        let all = items(&es, &cut).unwrap();
+        let all = items(&es, &cut, None).unwrap();
         for limit in [300, 700, 4096] {
             let cs = chunks(&VAULT, &all, limit).unwrap();
             assert!(cs.iter().all(|c| c.len() <= limit), "limit {limit}");

@@ -1378,4 +1378,75 @@ mod tests {
             Err(Error::Malformed("retired isn't what the commit retires"))
         );
     }
+
+    #[test]
+    fn a_commit_doesnt_also_merge() {
+        let mut c = chain();
+        let anchor = c.current().clone();
+        let open = opened(&anchor, cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        let side = with_device(child(&anchor), 4);
+        offer(&mut c, &side, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        let mut commit = commit_of(&open, vec![]);
+        commit.merged = Some(side.hash(&VAULT).unwrap());
+        commit.ver = open.ver.max(side.ver) + 1;
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Err(Error::Malformed("a commit doesn't also merge"))
+        );
+    }
+
+    #[test]
+    fn rule_8_holds_for_a_commit_on_a_fork_branch_too() {
+        let mut c = chain();
+        let anchor = c.current().clone();
+        offer(&mut c, &rotation(&anchor), &[33, 31, 36]).unwrap();
+        // a checkpoint opened on the old branch, so it sits as a fork
+        let open = opened(&anchor, cut());
+        assert_eq!(
+            offer(&mut c, &open, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+        let commit = commit_of(&open, vec![]);
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Waiting(Wait::Ack))
+        );
+        c.set_ack(Some(ack_of(&open, vec![])));
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+    }
+
+    #[test]
+    fn a_commit_goes_in_right_after_a_fork_was_resolved() {
+        let mut c = chain();
+        let anchor = c.current().clone();
+        let open = opened(&anchor, cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        let side = with_device(child(&anchor), 4);
+        assert_eq!(
+            offer(&mut c, &side, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+        // the resolution keeps the open checkpoint (the main branch's next) and takes the other branch's device
+        let mut res = with_device(child(&open), 4);
+        res.merged = Some(side.hash(&VAULT).unwrap());
+        res.ver = open.ver.max(side.ver) + 1;
+        assert_eq!(
+            offer(&mut c, &res, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert!(c.forks().is_empty());
+        assert_eq!(c.current().next, open.next);
+        c.set_ack(Some(ack_of(&res, vec![])));
+        let commit = commit_of(&res, vec![]);
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert_eq!(c.current().floor.ep, 2);
+    }
 }

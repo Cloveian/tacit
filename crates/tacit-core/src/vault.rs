@@ -1148,6 +1148,33 @@ mod tests {
     }
 
     #[test]
+    fn a_counter_of_a_retired_device_is_exempt_like_a_revoked_one_after_a_real_commit() {
+        let mut rng = Fixed(31);
+        let mut a = vault_of(A);
+        let id = [1; 16];
+        a.table.devices[1].state = DeviceState::Revoked;
+        let entry = |v: &Vault, n: u64, who: DeviceId, count: u64| {
+            let vv = Vv::new(vec![(who, count), (A, n)]);
+            signed(A, n, id, vec![sealed(v, &id, 1, "title", b"x", vv)])
+        };
+        let first = entry(&a, 1, B, 5);
+        assert_eq!(a.accept(first).unwrap(), Accept::Merged);
+
+        // B moves to retired and the floor stays where it is
+        let mut t = a.table().clone();
+        t.devices.retain(|d| d.id != B);
+        t.retired.push(B);
+        let empty = manifest::chunks(&VAULT, &[], manifest::CHUNK_MAX).unwrap();
+        a.apply_commit(t, BTreeMap::new(), &empty, &mut rng)
+            .unwrap();
+        let second = entry(&a, 2, B, 7);
+        assert_eq!(a.accept(second).unwrap(), Accept::Merged);
+        // a device the table never listed still waits
+        let third = entry(&a, 3, [99; 16], 1);
+        assert!(matches!(a.accept(third).unwrap(), Accept::Waiting(_)));
+    }
+
+    #[test]
     fn a_reseal_with_a_key_missing_cant_be_compared() {
         let id = [1; 16];
         let vv = Vv::new(vec![(A, 1)]);

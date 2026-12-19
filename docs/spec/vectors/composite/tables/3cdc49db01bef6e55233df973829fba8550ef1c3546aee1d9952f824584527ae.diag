@@ -1,0 +1,144 @@
+{
+  "t": "slot-table",
+  "v": 1,
+  "pwd": {
+    "salt": h'c40debb0070585e677bda21f57a5a4ff',
+    "argon": [
+      262144,
+      3,
+      1
+    ]
+  },
+  "ver": 1,
+  "next": null,
+  "rule": [
+    {
+      "pw": 1,
+      "sk": 0,
+      "port": 2
+    }
+  ],
+  "epoch": 1,
+  "floor": {
+    "ep": 1,
+    "cut": [],
+    "live": []
+  },
+  "slots": [
+    {
+      "id": h'da13f7c621e72a6478980fb53270b6d9',
+      "pub": h'ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b',
+      "keys": [
+        0,
+        1,
+        2
+      ],
+      "kind": "device-pin",
+      "needs": []
+    },
+    {
+      "id": h'eedd5afe8bd0974a2e54b20367879087',
+      "pub": h'c9a92f1f41a3999e8f02e767d0762413f08510ba1060de203bcc56bc320b5418',
+      "keys": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "kind": "recovery",
+      "needs": [
+        h'6f519dfc41fdce159f56f85103db2c2e',
+        h'e10c7888359beaf7588c51673dff9c8f'
+      ]
+    }
+  ],
+  "vault": h'11111111111111111111111111111111',
+  "epochs": [
+    {
+      "n": 1,
+      "ck": [
+        h'0bfdc8c5e0188c6a4d4d158c14611a3db15a9b0c1b97115420f72d0acff7c6c7',
+        h'76a306ffb27b1f6530aec65ce341d345f14664a08e94ca628372ece3b713bbf1',
+        h'92830c84f15f09764c1a80bc44ad90dbeedcb8608f071f4f46af75555bfbbc36',
+        h'84215e9d5b08303b6227ceadf3e7fe80b426a556a0cc74bbf537979c96a2a6b1'
+      ]
+    }
+  ],
+  "merged": null,
+  "parent": null,
+  "devices": [
+    {
+      "id": h'22222222222222222222222222222222',
+      "sign": h'17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce',
+      "slots": [
+        h'da13f7c621e72a6478980fb53270b6d9'
+      ],
+      "state": "active"
+    }
+  ],
+  "factors": [
+    {
+      "id": h'6f519dfc41fdce159f56f85103db2c2e',
+      "pub": h'3dec795493c5f918af6931292bdbd1143e8d03d2a3a51d7fbd913d075bf8df16',
+      "kind": "recovery-key"
+    },
+    {
+      "id": h'e10c7888359beaf7588c51673dff9c8f',
+      "pub": h'c1abc390097d59aa4a2911c31ee2bd2010b15f375cc98095767697c4f79b343c',
+      "kind": "recovery-key"
+    }
+  ],
+  "retired": [],
+  "signers": [
+    {
+      "id": h'2e9c254f2da1a6d5dcd1accbdcefb2cd',
+      "pub": h'aabb1b089db32aa16fcaf5a9dfe143267371850b1820da59b9c5d59c0868c7f4',
+      "kind": "password"
+    },
+    {
+      "id": h'94952c003426426032ee33b3343c8ac1',
+      "pub": h'52c980e70b266db265ec95d574825d59a6efd8267905ac63d6f0f5d0209c1c81',
+      "kind": "recovery-key",
+      "factor": h'6f519dfc41fdce159f56f85103db2c2e'
+    },
+    {
+      "id": h'dcb18addd2efc24b5181223ef6857aa0',
+      "pub": h'8fc93ba030376cfbbfdef15789beb6862a0aacc8cde1a8a0ff6a7b79a75a4e54',
+      "kind": "recovery-key",
+      "factor": h'e10c7888359beaf7588c51673dff9c8f'
+    }
+  ],
+  "recovery": {
+    "k": 3,
+    "pw": {
+      "x": 3,
+      "salt": h'2f39a952484072aa4133fd5e26ba2f9d',
+      "argon": [
+        262144,
+        3,
+        1
+      ],
+      "masked": h'a8864427bcebcb96ded314656825f5a2ef1de924816d3bc61f00a65bc658a2f1'
+    },
+    "gen": 1,
+    "slot": h'eedd5afe8bd0974a2e54b20367879087',
+    "sealed": [
+      {
+        "seal": {
+          "x": 2,
+          "ct": h'01915b9d949453c223c883894b1c95256327000c898a18c825435f67f76bb7b53110950d0713ad316f93ae9a904d22ee',
+          "enc": h'0621a985a9001a23de3ad039e481ea606b6f167c10314cf182b42f6fec51c56f'
+        },
+        "factor": h'6f519dfc41fdce159f56f85103db2c2e'
+      },
+      {
+        "seal": {
+          "x": 1,
+          "ct": h'303a604732e81afea5b4a5077716812c01facb325b4f11c43dac9030e3c006728b85b83d6431de36a064419e2bc5199f',
+          "enc": h'c86f13f13c26a1c9e1559dac288bdbd5ae5ff940d41d1f483e23e3a01f27d820'
+        },
+        "factor": h'e10c7888359beaf7588c51673dff9c8f'
+      }
+    ]
+  }
+}

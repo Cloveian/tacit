@@ -1,0 +1,28 @@
+{
+  "n": 3,
+  "t": "entry",
+  "v": 1,
+  "id": h'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0',
+  "del": null,
+  "dev": h'22222222222222222222222222222222',
+  "sig": h'1196de405def96fa8a0ba974a9d777b12ddeebd21ead43f514355156fc25bb2575c7b2b8ce75d26aceff6ba91eef51ceaf941c15edb284022b6d69f720167e00',
+  "vals": [
+    {
+      "f": "password",
+      "k": 1,
+      "ct": {
+        "c": h'6fa0ec304288343f4cfb491103c8ef8d39bbf76a2c4df289b6a3eb3dc1f9eb7c',
+        "n": h'029ed5528c8be0c53aae17bbb4b768000eb4371d2f7359af',
+        "ct": h'63a317796887b030c516e350633cd0dabd76d1bef121b9'
+      },
+      "ep": 1,
+      "vv": [
+        [
+          h'22222222222222222222222222222222',
+          3
+        ]
+      ]
+    }
+  ],
+  "vault": h'11111111111111111111111111111111'
+}

@@ -37,5 +37,7 @@ mod signed;
 
 #[cfg(test)]
 mod testutil;
+#[cfg(test)]
+mod vector;
 
 pub use error::{Error, Result};

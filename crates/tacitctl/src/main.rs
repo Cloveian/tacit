@@ -23,7 +23,7 @@ use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::slot::SlotKind;
 use tacit_core::tablesig::public_key;
 use tacit_core::totp;
-use tacit_core::vault::{Accept, Record, Vault};
+use tacit_core::vault::{Accept, Flag, Record, Vault};
 use tacit_core::words;
 use zeroize::Zeroizing;
 
@@ -121,7 +121,30 @@ fn load_entries(vault: &mut Vault, entries: Vec<Entry>) -> Res<()> {
     if waiting > 0 {
         eprintln!("{waiting} entries are waiting for something that isn't here yet");
     }
+    warn(vault.flags());
     Ok(())
+}
+
+fn warn(flags: &[Flag]) {
+    let short = |d: &[u8]| hex(d).chars().take(8).collect::<String>();
+    for f in flags {
+        match f {
+            Flag::CounterReused { dev, n } => eprintln!(
+                "!! device {} used counter {n} twice, most likely a restore from backup",
+                short(dev)
+            ),
+            Flag::Restored { n } => {
+                eprintln!("!! this device was restored from a backup, its counter was behind {n}")
+            }
+            Flag::ResealChanged {
+                entry, field, dev, ..
+            } => eprintln!(
+                "!! {field} of {} changed while device {} was re-sealing it",
+                short(entry),
+                short(dev)
+            ),
+        }
+    }
 }
 
 // exactly one table at this step, there is no sync to bring another

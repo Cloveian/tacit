@@ -128,17 +128,26 @@ impl Vault {
 
     // the acceptance rule of vault-format-2.md "Entries"
     pub fn accept(&mut self, e: Entry) -> Result<Accept> {
+        self.admit(e, false)
+    }
+
+    // `fresh` is an entry this device just signed, the others come from outside
+    fn admit(&mut self, e: Entry, fresh: bool) -> Result<Accept> {
         let hash = e.hash(&self.id)?;
         if self.held.contains_key(&hash) {
             return Ok(Accept::Known);
         }
-        let t = &self.table;
-        let Some(dev) = t.devices.iter().find(|d| d.id == e.dev) else {
+        let Some(dev) = self.table.devices.iter().find(|d| d.id == e.dev) else {
             return Ok(Accept::Waiting("device isn't in the table"));
         };
         e.verify(&self.id, &dev.sign)?;
         if dev.state == DeviceState::Revoked {
             return Err(Error::Malformed("device is revoked"));
+        }
+        if e.dev == self.device && !fresh && e.n > self.n {
+            // signed by this device with a counter it never got to: it was restored from backup
+            self.n = e.n;
+            self.flag(Flag::Restored { n: e.n });
         }
         if !self.survives(&e) {
             // its counter still counts, other entries' vvs name it
@@ -146,6 +155,7 @@ impl Vault {
             *seen = (*seen).max(e.n);
             return Ok(Accept::Frozen);
         }
+        let t = &self.table;
         // a value under the floor was thrown out by the commit, whatever the table lists
         let live_ep = |v: &&FieldValue| v.ep >= t.floor.ep;
         if e.vals
@@ -530,7 +540,7 @@ impl Vault {
     fn publish(&mut self, e: Entry) -> Result<Entry> {
         // moves even if accept fails, the counter is never reused
         self.n = e.n;
-        match self.accept(e.clone())? {
+        match self.admit(e.clone(), true)? {
             Accept::Merged => Ok(e),
             _ => Err(Error::Malformed("own entry wasn't accepted")),
         }
@@ -591,6 +601,8 @@ mod tests {
     const VAULT: VaultId = [7; 16];
     const A: DeviceId = [5; 16];
     const B: DeviceId = [8; 16];
+    // a device that only receives, so what A and B sign comes from outside
+    const OBSERVER: DeviceId = [0xee; 16];
 
     // one setup for all of them, it runs Argon2id three times
     fn base() -> &'static (SlotTable, [[u8; 32]; 4]) {
@@ -914,7 +926,7 @@ mod tests {
 
     #[test]
     fn two_objects_under_one_device_and_n_are_both_kept_and_flagged() {
-        let mut v = vault_of(A);
+        let mut v = vault_of(OBSERVER);
         let one = signed(A, 1, [1; 16], vec![]);
         let two = signed(A, 1, [2; 16], vec![]);
         assert_eq!(v.accept(one).unwrap(), Accept::Merged);
@@ -926,7 +938,7 @@ mod tests {
 
     #[test]
     fn equal_vv_and_ep_with_another_ct_names_the_field() {
-        let mut v = vault_of(A);
+        let mut v = vault_of(OBSERVER);
         let id = [1; 16];
         let vv = Vv::new(vec![(A, 3)]);
         v.accept(signed(
@@ -958,7 +970,7 @@ mod tests {
         let id = [1; 16];
         let vv = Vv::new(vec![(A, 1)]);
         for (who, flip) in ORDERS {
-            let mut v = with_epoch_2(B);
+            let mut v = with_epoch_2(OBSERVER);
             let old = signed(
                 A,
                 1,
@@ -986,7 +998,7 @@ mod tests {
         let id = [1; 16];
         let vv = Vv::new(vec![(A, 1)]);
         for (who, flip) in ORDERS {
-            let mut v = with_epoch_2(A);
+            let mut v = with_epoch_2(OBSERVER);
             let old = signed(
                 A,
                 1,
@@ -1023,6 +1035,40 @@ mod tests {
         let mut v = with_epoch_2(B);
         let new = signed(B, 1, id, vec![sealed(&v, &id, 2, "title", b"bank", vv)]);
         assert!(matches!(v.accept(new).unwrap(), Accept::Waiting(_)));
+    }
+
+    #[test]
+    fn an_object_of_mine_with_a_counter_i_never_reached_moves_it_and_flags_a_restore() {
+        let mut rng = Fixed(40);
+        let mut old = vault_of(A);
+        let id = [1; 16];
+        for _ in 0..4 {
+            old.put(id, &[("title", KeyKind::Index, b"x")], &mut rng)
+                .unwrap();
+        }
+        // the same device restored from a backup that only has the first object
+        let mut restored = vault_of(A);
+        let mut mine: Vec<Entry> = old.entries().cloned().collect();
+        mine.sort_by_key(|e| e.n);
+        restored.n = 1;
+        restored.accept(mine[0].clone()).unwrap();
+        assert!(restored.flags().is_empty());
+        restored.accept(mine[3].clone()).unwrap();
+        assert_eq!(restored.counter(), 4);
+        assert_eq!(restored.flags(), [Flag::Restored { n: 4 }]);
+        // its next write is past everything it has seen
+        let next = restored
+            .put(id, &[("title", KeyKind::Index, b"y")], &mut rng)
+            .unwrap();
+        assert_eq!(next.n, 5);
+        // another device's objects never move my counter, and nor does my own write
+        let mut b = vault_of(B);
+        let theirs = b
+            .put([2; 16], &[("title", KeyKind::Index, b"z")], &mut rng)
+            .unwrap();
+        restored.accept(theirs).unwrap();
+        assert_eq!(restored.counter(), 5);
+        assert_eq!(restored.flags().len(), 1);
     }
 
     #[test]
@@ -1210,7 +1256,7 @@ mod tests {
     fn a_reseal_with_a_key_missing_cant_be_compared() {
         let id = [1; 16];
         let vv = Vv::new(vec![(A, 1)]);
-        let mut v = with_epoch_2(A);
+        let mut v = with_epoch_2(OBSERVER);
         let old = signed(
             A,
             1,

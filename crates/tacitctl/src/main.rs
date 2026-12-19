@@ -1,4 +1,5 @@
 // tacitctl: a vault in a directory, from the terminal (the step 2 demo, one device, no deamon)
+mod demo;
 mod device;
 mod login;
 mod rng;
@@ -18,7 +19,7 @@ use tacit_core::keys::KeyKind;
 use tacit_core::object::VaultId;
 use tacit_core::open::{open_seals, recovery_slot_key};
 use tacit_core::secret::Secret;
-use tacit_core::setup::{SetupIn, setup};
+use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::slot::SlotKind;
 use tacit_core::tablesig::public_key;
 use tacit_core::totp;
@@ -48,7 +49,15 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-const SWITCHES: [&str; 4] = ["show", "no-confirm", "export", "generate"];
+const SWITCHES: [&str; 7] = [
+    "show",
+    "no-confirm",
+    "export",
+    "generate",
+    "auto",
+    "fast",
+    "keep",
+];
 // --password and --totp land in ps and shell history, fine for the demo
 const VALUES: [&str; 7] = [
     "title", "username", "url", "password", "totp", "notes", "length",
@@ -126,9 +135,13 @@ fn only_table(root: &Path, vault: &VaultId) -> Res<tacit_core::table::SlotTable>
 }
 
 fn open_device(root: &Path) -> Res<Open> {
-    let local = Local::load(root)?;
     let pin = term::secret("PIN: ", Some("TACIT_PIN"))?;
-    let un = local.unlock(pin.as_bytes())?;
+    open_pin(root, pin.as_bytes())
+}
+
+fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
+    let local = Local::load(root)?;
+    let un = local.unlock(pin)?;
     let table = only_table(root, &local.vault)?;
     let slot = table
         .devices
@@ -307,40 +320,47 @@ fn init(o: &Opts) -> Res<()> {
     made
 }
 
-fn run_init(root: &Path, o: &Opts) -> Res<()> {
-    let pin = term::new_secret("new PIN", "TACIT_PIN")?;
-    let password = term::new_secret("vault password", "TACIT_PASSWORD")?;
+// the device files are written, the vault objects wait for write_vault (a key not confirmed keeps nothing)
+fn make_vault(root: &Path, pin: &[u8], password: &[u8]) -> Res<(VaultId, Setup)> {
     let mut rng = SysRng;
     let local = Local::create(root, &mut rng)?;
-    let un = local.unlock(pin.as_bytes())?;
+    let un = local.unlock(pin)?;
     let made = setup(
         &SetupIn {
             vault: local.vault,
             device: local.device,
             device_sign: public_key(&un.sign),
             device_slot: un.slot_pub,
-            password: password.as_bytes(),
-            retyped: password.as_bytes(),
+            password,
+            retyped: password,
             argon: FLOOR,
         },
         &mut rng,
     )?;
+    Ok((local.vault, made))
+}
+
+fn write_vault(root: &Path, vault: &VaultId, made: &Setup) -> Res<()> {
+    store::write_table(root, vault, &made.table)?;
+    for seal in &made.seals {
+        store::write_seal(root, vault, seal)?;
+    }
+    Ok(())
+}
+
+fn run_init(root: &Path, o: &Opts) -> Res<()> {
+    let pin = term::new_secret("new PIN", "TACIT_PIN")?;
+    let password = term::new_secret("vault password", "TACIT_PASSWORD")?;
+    let (vault, made) = make_vault(root, pin.as_bytes(), password.as_bytes())?;
 
     println!(
         "\nTwo recovery keys. With the password they open this vault if every device is lost."
     );
     println!("Write each on paper and keep the two apart. They are shown once.\n");
     for (i, secret) in made.printed.iter().enumerate() {
-        let w = words::to_words(secret);
         println!("Recovery key {} of 2", i + 1);
-        let all: Vec<&str> = w.split(' ').collect();
-        for (row, chunk) in all.chunks(6).enumerate() {
-            let line: Vec<String> = chunk
-                .iter()
-                .enumerate()
-                .map(|(j, word)| format!("{:>2} {word:<8}", row * 6 + j + 1))
-                .collect();
-            println!("  {}", line.join(" "));
+        for row in key_rows(secret) {
+            println!("  {row}");
         }
         println!();
     }
@@ -350,12 +370,26 @@ fn run_init(root: &Path, o: &Opts) -> Res<()> {
         }
     }
 
-    store::write_table(root, &local.vault, &made.table)?;
-    for seal in &made.seals {
-        store::write_seal(root, &local.vault, seal)?;
-    }
+    write_vault(root, &vault, &made)?;
     println!("vault made in {}", root.display());
     Ok(())
+}
+
+// the 24 words, numbered, six to a row
+fn key_rows(secret: &Secret<32>) -> Vec<String> {
+    let w = words::to_words(secret);
+    let all: Vec<&str> = w.split(' ').collect();
+    all.chunks(6)
+        .enumerate()
+        .map(|(row, chunk)| {
+            let line: Vec<String> = chunk
+                .iter()
+                .enumerate()
+                .map(|(j, word)| format!("{:>2} {word:<8}", row * 6 + j + 1))
+                .collect();
+            line.join(" ")
+        })
+        .collect()
 }
 
 // the saved key typed back, three tries
@@ -451,7 +485,7 @@ fn export(o: &Opts) -> Res<()> {
 // no device key at all: the password and two printed keys
 fn recover(o: &Opts) -> Res<()> {
     let root = o.dir()?;
-    let (vault_id, _) = device::ids(&root)?;
+    device::ids(&root)?;
     let password = term::secret("vault password: ", Some("TACIT_PASSWORD"))?;
     let mut printed = Vec::new();
     for (i, var) in ["TACIT_RECOVERY_1", "TACIT_RECOVERY_2"]
@@ -464,8 +498,19 @@ fn recover(o: &Opts) -> Res<()> {
         }
         printed.push(words::from_words(&typed)?);
     }
-    let table = only_table(&root, &vault_id)?;
-    let sk = recovery_slot_key(&table, &vault_id, &printed, password.as_bytes())
+    let vault = open_recovered(&root, password.as_bytes(), &printed)?;
+    eprintln!("opened with the password and two printed keys, no device key used\n");
+    if o.switches.contains("export") {
+        print_export(&vault)
+    } else {
+        print_list(&vault)
+    }
+}
+
+fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<Vault> {
+    let (vault_id, _) = device::ids(root)?;
+    let table = only_table(root, &vault_id)?;
+    let sk = recovery_slot_key(&table, &vault_id, printed, password)
         .map_err(|_| "the password and keys don't open this vault")?;
     let slot = table
         .slots
@@ -478,17 +523,12 @@ fn recover(o: &Opts) -> Res<()> {
         &vault_id,
         &slot,
         &sk,
-        &store::read_seals(&root, &vault_id)?,
+        &store::read_seals(root, &vault_id)?,
     )?;
     // read only, so there is no signing key and no device to speak of
     let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
-    load_entries(&mut vault, store::read_entries(&root, &vault_id)?)?;
-    eprintln!("opened with the password and two printed keys, no device key used\n");
-    if o.switches.contains("export") {
-        print_export(&vault)
-    } else {
-        print_list(&vault)
-    }
+    load_entries(&mut vault, store::read_entries(root, &vault_id)?)?;
+    Ok(vault)
 }
 
 fn main() {
@@ -504,10 +544,11 @@ fn main() {
             "list" => list(&o),
             "export" => export(&o),
             "recover" => recover(&o),
+            "demo" => demo::run(&o.switches),
             other => Err(format!("unknown command {other}").into()),
         }),
         None => Err(
-            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover DIR [NAME] [flags]"
+            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover DIR [NAME] [flags], or demo"
                 .into(),
         ),
     };

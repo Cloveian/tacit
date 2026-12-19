@@ -227,6 +227,25 @@ mod demo {
     }
 
     #[test]
+    fn the_guided_demo_runs_through_and_keeps_its_vault_only_when_asked() {
+        let r = run(&["demo", "--fast", "--keep"], &[]);
+        assert!(r.ok, "{}", r.err);
+        for act in [
+            "1. make a vault",
+            "found in 0 of",
+            "refused: bad signature",
+            "every login came back",
+            "what is a stand-in",
+        ] {
+            assert!(r.out.contains(act), "missing {act:?} in:\n{}", r.out);
+        }
+        assert!(!r.out.contains("\x1b["), "colour off when not a terminal");
+        let kept = r.out.split("the vault is still in ").nth(1).unwrap().trim();
+        assert!(std::path::Path::new(kept).join("tables").is_dir());
+        std::fs::remove_dir_all(kept).unwrap();
+    }
+
+    #[test]
     fn a_directory_with_something_in_it_is_left_alone() {
         let d = dir("occupied");
         std::fs::create_dir_all(&d).unwrap();

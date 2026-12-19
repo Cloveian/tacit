@@ -4,14 +4,26 @@ Tacit is an end-to-end encrypted vault for passkeys, TOTP and passwords. It sync
 
 > Status: early development, unaudited. Do not trust it with accounts you can't recover another way.
 
+## What it is, in a minute
+
+Your logins, 2FA codes and passkeys are encrypted on your own device before they are saved or synced. Whoever holds the files (a thief, a cloud drive, a relay server) sees noise: no titles, no usernames, no sites. Change one byte of a file and the vault refuses it. You open it with the device and a PIN, and if every device is lost, with a password and two paper recovery keys (24 words each).
+
+## Try it
+
+```
+cargo run -p tacitctl -- demo
+```
+
+A guided three-minute run of the real code on a throwaway vault (Enter moves on): make a vault, save logins, look at what a thief would get, use a 2FA code, tamper with a file, lose the device, and get everything back from the password and the paper keys. `--auto` runs it on a timer for recording, `--keep` leaves the vault in `/tmp` to poke at. `tools/demo.sh` is the same story as a script of plain `tacitctl` commands.
+
 ## Components
 
 | Component | What it is | Status |
 |---|---|---|
-| `tacit-core` | Shared Rust core: vault format, unlock policies, sync | Planned |
+| `tacit-core` | Shared Rust core: vault format, unlock policies, sync | Working, unaudited (format, merge rules, recovery, TOTP; syncing between devices is not wired up yet) |
 | `tacitd` | Desktop daemon for Linux and Windows: vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), NFC bridge for security keys on Linux | Planned |
 | `tacit-uhid` | Small root-owned Linux helper that creates only the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Planned |
-| `tacitctl` | Command-line client for everything `tacitd` does, over the same documented socket API any frontend (a Quickshell panel, a GUI) can use | Planned |
+| `tacitctl` | Command-line client for everything `tacitd` does, over the same documented socket API any frontend (a Quickshell panel, a GUI) can use | Terminal demo works (one device, vault in a directory, no daemon yet) |
 | `tacit-relay` | Optional, self-hostable relay that stores and forwards ciphertext between devices | Planned |
 | Tacit for Android | TOTP, passkey provider, credential management | Planned |
 | Tacit Key for Wear OS | Turns a watch into a FIDO2 security key over NFC and Bluetooth, based on [WearAuthn](https://github.com/fmeum/WearAuthn) | Working, being reworked |

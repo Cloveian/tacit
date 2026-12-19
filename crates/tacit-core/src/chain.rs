@@ -36,6 +36,17 @@ pub enum Wait {
 pub enum Offer {
     Accepted(Placement),
     Waiting(Wait),
+    // a branch that forked below the prune point. never accepted, shown until it is *dih*smissed (`dropped`)
+    Dropped,
+}
+
+// what a dropped branch shows: where it forked from, and the revocations on it, applied or only shown
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    pub hash: ObjectId,
+    pub parent: Option<ObjectId>,
+    pub revoked: Vec<DeviceId>,
+    pub applied: bool,
 }
 
 pub struct Chain {
@@ -48,7 +59,16 @@ pub struct Chain {
     early: BTreeSet<DeviceId>,
     // this device's latest ack, which a commit has to match
     ack: Option<Ack>,
+    // the prune point. nothing older is held, and it never moves back
+    pruned: Option<ObjectId>,
+    // branches recognised as forking off below it, kept with the signatures that verify now until *dih*smissed
+    dropped: BTreeMap<ObjectId, Held>,
+    // how many more than DROPPED_MAX that applied nothing were turned away
+    dropped_more: usize,
 }
+
+// a cap on kept dropped branches that revoke nothing (todo, a guess). one that applies a revocation is always kept
+const DROPPED_MAX: usize = 64;
 
 impl Chain {
     // the first table a device holds, from a path it trusts (creation, an enrolment's handed-over hash, a co-signed recovery).
@@ -65,6 +85,9 @@ impl Chain {
             },
             early: BTreeSet::new(),
             ack: None,
+            pruned: None,
+            dropped: BTreeMap::new(),
+            dropped_more: 0,
         })
     }
 
@@ -122,12 +145,26 @@ impl Chain {
         if self.held(&hash).is_some() {
             return Ok(Offer::Accepted(self.more_sigs(&hash, sigs)));
         }
+        if self.dropped.contains_key(&hash) {
+            self.more_dropped_sigs(&hash, sigs);
+            return Ok(Offer::Dropped);
+        }
         let t = SlotTable::from_bytes(bytes, &self.vault)?;
 
         // rule 3
         let Some(parent_hash) = t.parent else {
             return Err(Error::Malformed("a second root table"));
         };
+        let point = self.pruned.and_then(|p| self.held(&p));
+        if point.is_some_and(|p| t.ver <= p.table.ver) {
+            let held = Held {
+                table: t,
+                sigs: sigs.to_vec(),
+            };
+            self.drop_branch(hash, held);
+            self.refresh_early();
+            return Ok(Offer::Dropped);
+        }
         let Some(parent) = self.held(&parent_hash) else {
             return Ok(Offer::Waiting(Wait::Parent(parent_hash)));
         };
@@ -249,12 +286,119 @@ impl Chain {
                 return (cur, true);
             };
             let Some(p) = self.held(&up) else {
-                return (cur, false);
+                // the prune point is a commit, so it is where an opener stops
+                return (cur, self.is_pruned_at(cur));
             };
             if p.table.next.as_ref() != Some(next) || p.table.floor != cur.floor {
                 return (cur, true);
             }
             cur = &p.table;
+        }
+    }
+
+    fn is_pruned_at(&self, t: &SlotTable) -> bool {
+        self.pruned
+            .and_then(|p| self.held(&p))
+            .is_some_and(|p| std::ptr::eq(&p.table, t))
+    }
+
+    // the newest commit on the current line that every device's latest `tab` is at or past. a tab that isn't held can't be shown to be
+    pub fn prune_point(&self, tabs: &[ObjectId]) -> Option<ObjectId> {
+        if tabs.is_empty() {
+            return None;
+        }
+        let past: Vec<BTreeSet<ObjectId>> = tabs.iter().map(|t| self.ancestors(&[*t])).collect();
+        let mut at = self.current;
+        loop {
+            let here = self.held(&at)?;
+            let parent = here.table.parent?;
+            let up = self.held(&parent)?;
+            // a commit is a table whose floor moved from its parent's
+            if up.table.floor != here.table.floor && past.iter().all(|a| a.contains(&at)) {
+                return Some(at);
+            }
+            at = parent;
+        }
+    }
+
+    // deletes every table older than `point`, a commit on the current line. a table that forked off before it can't reach it
+    // any more and becomes a dropped branch. a point that isn't past the one already set is ignored
+    pub fn prune(&mut self, point: ObjectId) -> Result<()> {
+        let line = self.ancestors(&[self.current]);
+        let Some(ver) = self.held(&point).map(|h| h.table.ver) else {
+            return Err(Error::Malformed("the prune point isn't held"));
+        };
+        if !line.contains(&point) {
+            return Err(Error::Malformed(
+                "the prune point isn't on the current line",
+            ));
+        }
+        if self
+            .pruned
+            .is_some_and(|old| !self.ancestors(&[point]).contains(&old))
+        {
+            return Ok(());
+        }
+        let out: Vec<ObjectId> = self
+            .others
+            .iter()
+            .filter(|(h, held)| {
+                **h != point
+                    && if line.contains(*h) {
+                        held.table.ver <= ver
+                    } else {
+                        !self.ancestors(&[**h]).contains(&point)
+                    }
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        for h in out {
+            if let Some(held) = self.others.remove(&h) {
+                if !line.contains(&h) {
+                    self.drop_branch(h, held);
+                }
+            }
+        }
+        self.pruned = Some(point);
+        self.refresh_early();
+        Ok(())
+    }
+
+    fn more_dropped_sigs(&mut self, hash: &ObjectId, sigs: &[TableSig]) {
+        let now = &self.head.table;
+        let Some(held) = self.dropped.get_mut(hash) else {
+            return;
+        };
+        for s in sigs {
+            if !held.sigs.contains(s) && verified(&self.vault, hash, &now.signers, s).is_some() {
+                held.sigs.push(s.clone());
+            }
+        }
+        self.refresh_early();
+    }
+
+    // devices the table has revoked that the current one hasn't
+    fn new_revocations(&self, t: &SlotTable) -> Vec<DeviceId> {
+        let now = self.current();
+        revoked_ids(t)
+            .filter(|d| !revoked_ids(now).any(|r| r == *d) && !now.retired.contains(d))
+            .collect()
+    }
+
+    // a dropped branch whose revocation counts now
+    fn applies(&self, hash: &ObjectId, held: &Held) -> bool {
+        !self.new_revocations(&held.table).is_empty() && !self.early_of(hash, held).is_empty()
+    }
+
+    // kept with only the signatures that verify against the current signers, the branch's own parent is gone
+    fn drop_branch(&mut self, hash: ObjectId, mut held: Held) {
+        let now = &self.head.table;
+        held.sigs
+            .retain(|s| verified(&self.vault, &hash, &now.signers, s).is_some());
+        if self.applies(&hash, &held) || self.dropped.len() < DROPPED_MAX {
+            self.dropped.insert(hash, held);
+        } else {
+            self.dropped_more += 1;
         }
     }
 
@@ -300,8 +444,37 @@ impl Chain {
             .others
             .iter()
             .filter(|(h, _)| !behind_current.contains(*h))
+            .chain(self.dropped.iter())
             .flat_map(|(h, held)| self.early_of(h, held))
             .collect();
+    }
+
+    // branches that forked below the prune point, to be shown until dismissed. grouped by `parent`, the table they forked from
+    pub fn dropped(&self) -> Vec<Dropped> {
+        let mut out: Vec<Dropped> = self
+            .dropped
+            .iter()
+            .map(|(h, held)| Dropped {
+                hash: *h,
+                parent: held.table.parent,
+                revoked: self.new_revocations(&held.table),
+                applied: self.applies(h, held),
+            })
+            .collect();
+        out.sort_by_key(|d| (d.parent, d.hash));
+        out
+    }
+
+    // dropped branches turned away past the cap, which applied nothing
+    pub fn dropped_unshown(&self) -> usize {
+        self.dropped_more
+    }
+
+    // the user acted on it (redid it as one table, or let it go)
+    pub fn dismiss(&mut self, hash: &ObjectId) {
+        if self.dropped.remove(hash).is_some() {
+            self.refresh_early();
+        }
     }
 
     pub fn is_revoked(&self, id: &DeviceId) -> bool {
@@ -1448,5 +1621,148 @@ mod tests {
             Ok(Offer::Accepted(Placement::Current))
         );
         assert_eq!(c.current().floor.ep, 2);
+    }
+
+    // the anchor, a checkpoint opened and committed, and two branches off the anchor from before it: one adds a device, one revokes device 1
+    fn committed_with_two_old_forks() -> (Chain, SlotTable, SlotTable, SlotTable, SlotTable) {
+        let mut c = chain();
+        let anchor = c.current().clone();
+        let open = opened(&anchor, cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        let side = with_device(child(&anchor), 4);
+        let fork = revoking(&anchor);
+        assert_eq!(
+            offer(&mut c, &side, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+        assert_eq!(
+            offer(&mut c, &fork, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+        c.set_ack(Some(ack_of(&open, vec![])));
+        let commit = commit_of(&open, vec![]);
+        offer(&mut c, &commit, &[33, 31]).unwrap();
+        (c, anchor, side, fork, commit)
+    }
+
+    #[test]
+    fn the_prune_point_is_the_newest_commit_every_device_has_reached() {
+        let (c, anchor, _, _, commit) = committed_with_two_old_forks();
+        let at = commit.hash(&VAULT).unwrap();
+        let old = anchor.hash(&VAULT).unwrap();
+        assert_eq!(c.prune_point(&[at, at]), Some(at));
+        // one device still on the anchor, one on a table that isn't held, and nobody
+        assert_eq!(c.prune_point(&[at, old]), None);
+        assert_eq!(c.prune_point(&[at, [3; 32]]), None);
+        assert_eq!(c.prune_point(&[]), None);
+    }
+
+    #[test]
+    fn pruning_drops_the_old_tables_and_shows_the_branches_that_forked_before() {
+        let (mut c, anchor, side, fork, commit) = committed_with_two_old_forks();
+        let (at, d1) = (commit.hash(&VAULT).unwrap(), anchor.devices[0].id);
+        assert_eq!(c.forks().len(), 2);
+        assert!(c.revoked_early().contains(&d1));
+        c.prune(at).unwrap();
+        assert!(c.forks().is_empty());
+        let shown = c.dropped();
+        assert_eq!(shown.len(), 2);
+        let revoking = shown
+            .iter()
+            .find(|d| d.hash == fork.hash(&VAULT).unwrap())
+            .unwrap();
+        assert!(revoking.applied && revoking.revoked.contains(&d1));
+        let plain = shown
+            .iter()
+            .find(|d| d.hash == side.hash(&VAULT).unwrap())
+            .unwrap();
+        assert!(!plain.applied && plain.revoked.is_empty());
+        assert_eq!(plain.parent, revoking.parent);
+        // the revocation stays applied while the branch is shown, and goes when it is dismissed
+        assert!(c.is_revoked(&d1));
+        c.dismiss(&fork.hash(&VAULT).unwrap());
+        assert!(!c.is_revoked(&d1));
+        assert_eq!(c.dropped().len(), 1);
+    }
+
+    #[test]
+    fn a_table_below_the_prune_point_is_dropped_not_waited_on() {
+        let (mut c, anchor, _, _, commit) = committed_with_two_old_forks();
+        c.prune(commit.hash(&VAULT).unwrap()).unwrap();
+        // its parent is gone, so it would wait forever otherwise
+        let late = with_device(child(&anchor), 5);
+        assert_eq!(offer(&mut c, &late, &[33, 31]), Ok(Offer::Dropped));
+        assert_eq!(offer(&mut c, &late, &[33, 31, 34]), Ok(Offer::Dropped));
+        assert!(
+            c.dropped()
+                .iter()
+                .any(|d| d.hash == late.hash(&VAULT).unwrap())
+        );
+        // above the point it still waits for its parent like before
+        let mut above = child(&commit);
+        above.parent = Some([4; 32]);
+        assert_eq!(
+            offer(&mut c, &above, &[33, 31]),
+            Ok(Offer::Waiting(Wait::Parent([4; 32])))
+        );
+        // and the point doesn't move back
+        let own = c.current_hash();
+        assert!(c.prune([8; 32]).is_err());
+        c.prune(own).unwrap();
+        assert!(c.prune(commit.hash(&VAULT).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_commit_after_the_prune_point_still_has_to_retire_exactly_what_was_revoked() {
+        let mut c = chain();
+        let anchor = c.current().clone();
+        let open = opened(&anchor, cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        // a commit that opens the next checkpoint right away, and revokes a device in it
+        let mut commit = commit_of(&open, vec![]);
+        commit.next = Some(Next {
+            ep: commit.epoch,
+            cut: Vv::new(vec![([1; 16], 5)]),
+        });
+        commit.devices[0].state = DeviceState::Revoked;
+        offer(&mut c, &commit, &[33, 31]).unwrap();
+        let gone = child(&commit);
+        offer(&mut c, &gone, &[33, 31]).unwrap();
+        c.prune(commit.hash(&VAULT).unwrap()).unwrap();
+        c.set_ack(Some(ack_of(&gone, vec![])));
+        // the opener is gone with the old tables, but the point is where it stops
+        let mut lazy = commit_of(&gone, vec![]);
+        lazy.retired = gone.retired.clone();
+        lazy.devices = gone.devices.clone();
+        assert_eq!(
+            offer(&mut c, &lazy, &[33, 31]),
+            Err(Error::Malformed("retired isn't what the commit retires"))
+        );
+        let honest = commit_of(&gone, vec![]);
+        assert_eq!(
+            offer(&mut c, &honest, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+    }
+
+    #[test]
+    fn dropped_branches_that_revoke_nothing_stop_at_the_cap() {
+        let (mut c, anchor, _, _, commit) = committed_with_two_old_forks();
+        c.prune(commit.hash(&VAULT).unwrap()).unwrap();
+        for n in 10..(10 + DROPPED_MAX as u8 + 5) {
+            offer(&mut c, &with_device(child(&anchor), n), &[33, 31]).unwrap();
+        }
+        assert_eq!(c.dropped().len(), DROPPED_MAX);
+        assert!(c.dropped_unshown() > 0);
+        // one that revokes is still kept
+        let mut more = with_device(child(&anchor), 7);
+        more.devices.last_mut().unwrap().state = DeviceState::Revoked;
+        offer(&mut c, &more, &[33, 31]).unwrap();
+        assert!(
+            c.dropped()
+                .iter()
+                .any(|d| d.hash == more.hash(&VAULT).unwrap())
+        );
     }
 }

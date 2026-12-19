@@ -44,6 +44,16 @@ impl Peers {
         self.latest.get(dev)
     }
 
+    // the table each device that isn't revoked last named, for `Chain::prune_point`. a device that hasn't published one yet holds everything up
+    pub fn tabs(&self, table: &SlotTable) -> Option<Vec<ObjectId>> {
+        table
+            .devices
+            .iter()
+            .filter(|d| d.state != DeviceState::Revoked)
+            .map(|d| self.latest.get(&d.id).map(|s| s.tab))
+            .collect()
+    }
+
     // where an open checkpoint stands. a commit needs every device that isn't revoked to ack it with the same `live`
     pub fn progress(&self, table: &SlotTable, next: &Next) -> Result<Progress> {
         let want = next.hash()?;
@@ -157,6 +167,19 @@ mod tests {
         let mut forged = summary(2, 1, None);
         forged.dev = [3; 16];
         assert!(p.offer(forged, &VAULT, &t).is_err());
+    }
+
+    #[test]
+    fn the_tabs_wait_for_every_device_that_isnt_revoked() {
+        let t = table();
+        let mut p = Peers::default();
+        assert_eq!(p.tabs(&t), None);
+        for d in 1..=2 {
+            p.offer(summary(d, 1, None), &VAULT, &t).unwrap();
+        }
+        assert_eq!(p.tabs(&t), None);
+        p.offer(summary(3, 1, None), &VAULT, &t).unwrap();
+        assert_eq!(p.tabs(&t), Some(vec![[7; 32]; 3]));
     }
 
     #[test]

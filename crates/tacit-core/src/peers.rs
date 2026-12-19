@@ -141,6 +141,19 @@ mod tests {
         Summary::sign(&seed(d), &VAULT, [d; 16], n, [7; 32], ack, 0).unwrap()
     }
 
+    #[test]
+    fn a_summary_with_a_broken_signature_or_the_wrong_signer_is_an_error_and_counts_for_nothing() {
+        let t = table();
+        let mut peers = Peers::default();
+        let mut bad = summary(1, 5, None);
+        bad.sig[0] ^= 1;
+        assert!(peers.offer(bad, &VAULT, &t).is_err());
+        let mut wrong = summary(1, 6, None);
+        wrong.dev = [2; 16];
+        assert!(peers.offer(wrong, &VAULT, &t).is_err());
+        assert!(peers.latest(&[1; 16]).is_none() && peers.latest(&[2; 16]).is_none());
+    }
+
     fn ack(t: &SlotTable, live: &[u8]) -> Option<Ack> {
         Some(Ack {
             next: t.next.as_ref().unwrap().hash().unwrap(),

@@ -38,6 +38,8 @@ pub mod words;
 mod signed;
 
 #[cfg(test)]
+mod lifecycle;
+#[cfg(test)]
 mod testutil;
 #[cfg(test)]
 mod vector;

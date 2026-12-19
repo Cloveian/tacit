@@ -1,5 +1,6 @@
 // one device's view of a vault, in memory
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rand_core::CryptoRng;
 use zeroize::Zeroizing;
@@ -8,10 +9,12 @@ use crate::content::{self, Place};
 use crate::entry::{Entry, EntryId, FieldValue};
 use crate::error::{Error, Result};
 use crate::keys::KeyKind;
+use crate::manifest::{self, Frozen};
 use crate::merge::State;
 use crate::object::{ObjectId, VaultId};
 use crate::secret::Secret;
-use crate::table::{DeviceState, SlotTable};
+use crate::summary::Ack;
+use crate::table::{DeviceState, Next, SlotTable};
 use crate::vv::{DeviceId, Vv};
 
 pub struct Vault {
@@ -29,6 +32,8 @@ pub struct Vault {
     // which object used each (device, n), to catch a second one
     used: BTreeMap<(DeviceId, u64), ObjectId>,
     flags: Vec<Flag>,
+    // rule 0 of the last commit this device applied
+    frozen: Option<Frozen>,
 }
 
 // what a device keeps to warn about. merge is a function of the objects and can't hold these
@@ -37,6 +42,10 @@ pub enum Flag {
     // two objects under one device and n, most likely a resotre from backup
     CounterReused {
         dev: DeviceId,
+        n: u64,
+    },
+    // a commit's cut has a counter of this device's above its own, so it was restored from backup. n is the one in the cut
+    Restored {
         n: u64,
     },
     // a re-seal whose plaintext *dih*fers from the copy it replaced. dev signed the higher ep copy
@@ -52,6 +61,8 @@ pub enum Flag {
 pub enum Accept {
     Merged,
     Known,
+    // nothing in it survives the last commit (rule 0, or under the floor's epoch)
+    Frozen,
     // the table or an earlier entry it depends on isn't here yet, offer it again later
     Waiting(&'static str),
 }
@@ -93,6 +104,7 @@ impl Vault {
             by_id: BTreeMap::new(),
             used: BTreeMap::new(),
             flags: Vec::new(),
+            frozen: None,
         }
     }
 
@@ -126,7 +138,19 @@ impl Vault {
         if dev.state == DeviceState::Revoked {
             return Err(Error::Malformed("device is revoked"));
         }
-        if e.vals.iter().any(|v| !t.epochs.iter().any(|x| x.n == v.ep)) {
+        if !self.survives(&e) {
+            // its counter still counts, other entries' vvs name it
+            let seen = self.seen.entry(e.dev).or_default();
+            *seen = (*seen).max(e.n);
+            return Ok(Accept::Frozen);
+        }
+        // a value under the floor was thrown out by the commit, whatever the table lists
+        let live_ep = |v: &&FieldValue| v.ep >= t.floor.ep;
+        if e.vals
+            .iter()
+            .filter(live_ep)
+            .any(|v| !t.epochs.iter().any(|x| x.n == v.ep))
+        {
             return Ok(Accept::Waiting("epoch isn't in the table"));
         }
         let listed = |d: &DeviceId| t.devices.iter().any(|x| x.id == *d);
@@ -174,6 +198,109 @@ impl Vault {
         Ok(Accept::Merged)
     }
 
+    // a table the chain accepted, with the keys of any epoch it adds
+    pub fn adopt(&mut self, table: SlotTable, keys: BTreeMap<(u64, KeyKind), Secret<32>>) {
+        self.table = table;
+        self.keys.extend(keys);
+    }
+
+    // what this device has merged from each device, the cut for a checkpoint it opens. never under the floor's
+    pub fn cut(&self) -> Vv {
+        let seen = Vv::new(self.seen.iter().map(|(d, n)| (*d, *n)).collect());
+        seen.join(&self.table.floor.cut)
+    }
+
+    // the commit's steps 1 to 4 on a table the chain accepted as one. `chunks` are the manifest objects its floor names.
+    // returns the re-seals to publish. an Err leaves this vault half way, drop it and open again
+    pub fn apply_commit(
+        &mut self,
+        table: SlotTable,
+        keys: BTreeMap<(u64, KeyKind), Secret<32>>,
+        chunks: &[Vec<u8>],
+        rng: &mut impl CryptoRng,
+    ) -> Result<Vec<Entry>> {
+        let frozen = Frozen::build(&table.floor, &self.id, chunks)?;
+        let (ep, cut) = (table.floor.ep, table.floor.cut.clone());
+        self.adopt(table, keys);
+        // step 4 first, the re-seals below take fresh counters
+        self.catch_up(&cut);
+        let resealed = self.reseal(ep, Some(&cut), rng)?;
+        self.frozen = Some(frozen);
+        self.drop_frozen();
+        self.keys.retain(|(e, _), _| *e >= ep);
+        Ok(resealed)
+    }
+
+    fn catch_up(&mut self, cut: &Vv) {
+        let theirs = cut.pairs().find(|(d, _)| *d == self.device);
+        if let Some((_, n)) = theirs.filter(|(_, n)| *n > self.n) {
+            self.n = n;
+            self.flag(Flag::Restored { n });
+        }
+    }
+
+    // objects with nothing the last commit keeps, and the counters and flags that only named them
+    fn drop_frozen(&mut self) {
+        let gone: BTreeSet<ObjectId> = self
+            .held
+            .iter()
+            .filter(|(_, e)| !self.survives(e))
+            .map(|(h, _)| *h)
+            .collect();
+        self.held.retain(|h, _| !gone.contains(h));
+        for hs in self.by_id.values_mut() {
+            hs.retain(|h| !gone.contains(h));
+        }
+        self.by_id.retain(|_, hs| !hs.is_empty());
+        self.used = self.held.iter().map(|(h, e)| ((e.dev, e.n), *h)).collect();
+        let flags = std::mem::take(&mut self.flags);
+        self.flags = flags.into_iter().filter(|f| self.still_named(f)).collect();
+    }
+
+    // a flag stays while an object it is about is still held
+    fn still_named(&self, f: &Flag) -> bool {
+        match f {
+            Flag::CounterReused { dev, n } => self.used.contains_key(&(*dev, *n)),
+            Flag::Restored { .. } => true,
+            Flag::ResealChanged {
+                entry, field, vv, ..
+            } => self
+                .of(entry)
+                .any(|e| e.vals.iter().any(|v| v.f == *field && v.vv == *vv)),
+        }
+    }
+
+    // the manifest objects for an open checkpoint
+    pub fn manifest(&self, next: &Next) -> Result<Vec<Vec<u8>>> {
+        let items = manifest::items(self.held.values(), &next.cut, self.frozen.as_ref())?;
+        manifest::chunks(&self.id, &items, manifest::CHUNK_MAX)
+    }
+
+    // the ack for it. every value has to be at the checkpoint's epoch or above first (`reseal`)
+    pub fn ack(&self, next: &Next) -> Result<Ack> {
+        let stale = self
+            .by_id
+            .keys()
+            .any(|id| self.state(id).values().iter().any(|v| v.value.ep < next.ep));
+        if stale {
+            return Err(Error::Malformed("a value is under the checkpoint's epoch"));
+        }
+        Ok(Ack {
+            next: next.hash()?,
+            live: manifest::live(&self.manifest(next)?),
+        })
+    }
+
+    // anything in the entry the last commit still keeps
+    fn survives(&self, e: &Entry) -> bool {
+        self.frozen.as_ref().is_none_or(|z| {
+            e.vals
+                .iter()
+                .any(|v| z.keeps_value(&e.id, &v.f, v.ep, &v.vv))
+                || e.del.as_ref().is_some_and(|d| z.keeps_del(&e.id, d))
+        })
+    }
+
     fn of(&self, id: &EntryId) -> impl Iterator<Item = &Entry> {
         self.by_id
             .get(id)
@@ -183,7 +310,7 @@ impl Vault {
     }
 
     fn state(&self, id: &EntryId) -> State {
-        State::from_entries(self.of(id))
+        State::under(self.of(id), None, self.frozen.as_ref())
     }
 
     // the plaintext of a value, if its key is held and it opens
@@ -206,7 +333,7 @@ impl Vault {
             let twins: Vec<(&Entry, &FieldValue)> = self
                 .of(&e.id)
                 .flat_map(|h| h.vals.iter().map(move |w| (h, w)))
-                .filter(|(_, w)| w.f == v.f && w.vv == v.vv && w.ep != v.ep)
+                .filter(|(h, w)| w.f == v.f && w.vv == v.vv && (w.ep != v.ep || h.dev != e.dev))
                 .collect();
             if twins.is_empty() {
                 continue;
@@ -220,13 +347,20 @@ impl Vault {
                     continue;
                 };
                 if a.is_none() || a != b {
-                    let dev = if v.ep > w.ep { e.dev } else { h.dev };
-                    found.push(Flag::ResealChanged {
-                        entry: e.id,
-                        field: v.f.clone(),
-                        vv: v.vv.clone(),
-                        dev,
-                    });
+                    // at the same ep either device could be the one that changed it
+                    let devs = match v.ep.cmp(&w.ep) {
+                        Ordering::Greater => vec![e.dev],
+                        Ordering::Less => vec![h.dev],
+                        Ordering::Equal => vec![e.dev, h.dev],
+                    };
+                    for dev in devs {
+                        found.push(Flag::ResealChanged {
+                            entry: e.id,
+                            field: v.f.clone(),
+                            vv: v.vv.clone(),
+                            dev,
+                        });
+                    }
                 }
             }
         }
@@ -241,8 +375,47 @@ impl Vault {
         }
     }
 
+    fn next_n(&self) -> Result<u64> {
+        self.n.checked_add(1).ok_or(Error::Limit("device counter"))
+    }
+
     fn key(&self, ep: u64, kind: KeyKind) -> Result<&Secret<32>> {
         self.keys.get(&(ep, kind)).ok_or(Error::Open)
+    }
+
+    // the values of one entry held under an epoch below `ep`, sealed again under the table's epoch with their vv kept.
+    // with `above` only the ones not at or below that cut
+    fn resealed(
+        &self,
+        id: &EntryId,
+        ep: u64,
+        above: Option<&Vv>,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Vec<FieldValue>> {
+        let now = self.table.epoch;
+        let mut vals = Vec::new();
+        for v in self.state(id).values() {
+            let v = &v.value;
+            if v.ep >= ep || above.is_some_and(|c| v.vv.at_most(c)) {
+                continue;
+            }
+            let at = |epoch| Place {
+                vault: &self.id,
+                epoch,
+                kind: v.k,
+                entry: id,
+                field: &v.f,
+            };
+            let plain = content::decrypt(&at(v.ep), self.key(v.ep, v.k)?, &v.ct)?;
+            vals.push(FieldValue {
+                f: v.f.clone(),
+                k: v.k,
+                ep: now,
+                vv: v.vv.clone(),
+                ct: content::encrypt(&at(now), self.key(now, v.k)?, &plain, rng)?,
+            });
+        }
+        Ok(vals)
     }
 
     // changed fields only, the others keep their values. each is sealed under the table's current epoch
@@ -252,10 +425,7 @@ impl Vault {
         fields: &[(&str, KeyKind, &[u8])],
         rng: &mut impl CryptoRng,
     ) -> Result<Entry> {
-        let n = self
-            .n
-            .checked_add(1)
-            .ok_or(Error::Limit("device counter"))?;
+        let n = self.next_n()?;
         if fields
             .iter()
             .enumerate()
@@ -303,12 +473,30 @@ impl Vault {
         )?)
     }
 
+    // one entry per entry ID that has something to re-seal, each signed with a fresh counter
+    pub fn reseal(
+        &mut self,
+        ep: u64,
+        above: Option<&Vv>,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Vec<Entry>> {
+        let ids: Vec<EntryId> = self.by_id.keys().copied().collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let vals = self.resealed(&id, ep, above, rng)?;
+            if vals.is_empty() {
+                continue;
+            }
+            let n = self.next_n()?;
+            let e = Entry::sign(&self.seed, &self.id, id, self.device, n, vals, None)?;
+            out.push(self.publish(e)?);
+        }
+        Ok(out)
+    }
+
     // removes every value and tombstone it can see
     pub fn delete(&mut self, id: EntryId) -> Result<Entry> {
-        let n = self
-            .n
-            .checked_add(1)
-            .ok_or(Error::Limit("device counter"))?;
+        let n = self.next_n()?;
         let state = self.state(&id);
         let all = state
             .values()
@@ -682,13 +870,17 @@ mod tests {
     // epoch 2 listed and its keys held, so there is something to re-seal into
     fn with_epoch_2(dev: DeviceId) -> Vault {
         let mut v = vault_of(dev);
+        list_epoch_2(&mut v);
+        v
+    }
+
+    fn list_epoch_2(v: &mut Vault) {
         let ck = v.table.epochs[0].ck;
         v.table.epochs.push(crate::table::EpochEntry { n: 2, ck });
         for kind in KeyKind::ALL {
             let key = Secret::new(*v.keys[&(1, kind)].expose());
             v.keys.insert((2, kind), key);
         }
-        v
     }
 
     #[test]
@@ -799,6 +991,160 @@ mod tests {
         let mut v = with_epoch_2(B);
         let new = signed(B, 1, id, vec![sealed(&v, &id, 2, "title", b"bank", vv)]);
         assert!(matches!(v.accept(new).unwrap(), Accept::Waiting(_)));
+    }
+
+    #[test]
+    fn a_reseal_moves_every_value_below_the_epoch_and_keeps_what_they_say() {
+        let mut rng = Fixed(8);
+        let mut a = vault_of(A);
+        let id = [1; 16];
+        a.put(
+            id,
+            &[
+                ("title", KeyKind::Index, b"bank"),
+                ("password", KeyKind::Session, b"hunter2"),
+            ],
+            &mut rng,
+        )
+        .unwrap();
+        list_epoch_2(&mut a);
+        a.table.epoch = 2;
+        assert!(a.reseal(1, None, &mut rng).unwrap().is_empty());
+        let made = a.reseal(2, None, &mut rng).unwrap();
+        assert_eq!(made.len(), 1);
+        assert!(made[0].vals.iter().all(|v| v.ep == 2));
+        let r = a.get(&id).unwrap().unwrap();
+        assert_eq!(text(&r, "password"), ["hunter2"]);
+        assert_eq!(text(&r, "title"), ["bank"]);
+        assert!(a.flags().is_empty());
+        // nothing left below 2, a second pass has nothing to do
+        assert!(a.reseal(2, None, &mut rng).unwrap().is_empty());
+        assert_eq!(a.counter(), 2);
+    }
+
+    #[test]
+    fn a_reseal_with_a_cut_leaves_what_the_cut_covers() {
+        let mut rng = Fixed(9);
+        let mut a = vault_of(A);
+        let id = [1; 16];
+        a.put(id, &[("title", KeyKind::Index, b"old")], &mut rng)
+            .unwrap();
+        let cut = a.cut();
+        a.put(id, &[("password", KeyKind::Session, b"new")], &mut rng)
+            .unwrap();
+        list_epoch_2(&mut a);
+        a.table.epoch = 2;
+        let made = a.reseal(2, Some(&cut), &mut rng).unwrap();
+        let names: Vec<_> = made[0].vals.iter().map(|v| v.f.as_str()).collect();
+        assert_eq!(names, ["password"]);
+    }
+
+    // everything each holds goes to the other, twice so one that waited on another gets in
+    fn sync(a: &mut Vault, b: &mut Vault) {
+        for _ in 0..2 {
+            let from_a: Vec<Entry> = a.entries().cloned().collect();
+            let from_b: Vec<Entry> = b.entries().cloned().collect();
+            for e in from_a {
+                b.accept(e).unwrap();
+            }
+            for e in from_b {
+                a.accept(e).unwrap();
+            }
+        }
+    }
+
+    fn epoch_2_keys() -> BTreeMap<(u64, KeyKind), Secret<32>> {
+        KeyKind::ALL
+            .into_iter()
+            .map(|k| ((2, k), Secret::new([2; 32])))
+            .collect()
+    }
+
+    // the table that opens a checkpoint at epoch 2, which is also a rotation
+    fn opening(v: &Vault, cut: Vv) -> SlotTable {
+        let mut t = v.table().clone();
+        t.epoch = 2;
+        t.epochs.push(crate::table::EpochEntry {
+            n: 2,
+            ck: [[2; 32]; 4],
+        });
+        t.next = Some(Next { ep: 2, cut });
+        t
+    }
+
+    // the commit of what `open` opened
+    fn committed(open: &SlotTable, live: Vec<ObjectId>) -> SlotTable {
+        let next = open.next.clone().unwrap();
+        let mut t = open.clone();
+        t.epochs.retain(|e| e.n >= next.ep);
+        t.floor = crate::table::Floor {
+            ep: next.ep,
+            cut: next.cut,
+            live,
+        };
+        t.next = None;
+        t
+    }
+
+    #[test]
+    fn two_devices_converge_through_a_checkpoint_and_what_it_froze_stays_gone() {
+        let mut rng = Fixed(21);
+        let (mut a, mut b) = (vault_of(A), vault_of(B));
+        let (x, y) = ([1; 16], [2; 16]);
+        a.put(
+            x,
+            &[
+                ("title", KeyKind::Index, b"bank"),
+                ("password", KeyKind::Session, b"hunter2"),
+            ],
+            &mut rng,
+        )
+        .unwrap();
+        a.put(y, &[("title", KeyKind::Index, b"old wifi")], &mut rng)
+            .unwrap();
+        sync(&mut a, &mut b);
+        b.put(x, &[("password", KeyKind::Session, b"hunter3")], &mut rng)
+            .unwrap();
+        a.delete(y).unwrap();
+        sync(&mut a, &mut b);
+        let before = a.entries().count();
+        let stale: Vec<Entry> = a.entries().cloned().collect();
+
+        // open at what A has merged, both move to the new table and re-seal into epoch 2
+        let open = opening(&a, a.cut());
+        let next = open.next.clone().unwrap();
+        for v in [&mut a, &mut b] {
+            v.adopt(open.clone(), epoch_2_keys());
+        }
+        let resealed_a = a.reseal(2, None, &mut rng).unwrap();
+        let resealed_b = b.reseal(2, None, &mut rng).unwrap();
+        for e in resealed_a.into_iter().chain(resealed_b) {
+            a.accept(e.clone()).unwrap();
+            b.accept(e).unwrap();
+        }
+        sync(&mut a, &mut b);
+        assert_eq!(a.manifest(&next).unwrap(), b.manifest(&next).unwrap());
+        let ack = a.ack(&next).unwrap();
+        assert_eq!(ack, b.ack(&next).unwrap());
+
+        let commit = committed(&open, ack.live);
+        let chunks = a.manifest(&next).unwrap();
+        for v in [&mut a, &mut b] {
+            let more = v
+                .apply_commit(commit.clone(), BTreeMap::new(), &chunks, &mut rng)
+                .unwrap();
+            assert!(more.is_empty());
+            assert!(v.keys.keys().all(|(ep, _)| *ep == 2));
+            let r = v.get(&x).unwrap().unwrap();
+            assert_eq!(text(&r, "password"), ["hunter3"]);
+            assert_eq!(text(&r, "title"), ["bank"]);
+            assert!(v.get(&y).unwrap().is_none() && v.ids() == vec![x]);
+            assert!(v.entries().count() < before + 4, "the old objects went");
+            // a replay of anything from before the commit is thrown out
+            for old in &stale {
+                assert_eq!(v.accept(old.clone()).unwrap(), Accept::Frozen);
+            }
+        }
     }
 
     #[test]

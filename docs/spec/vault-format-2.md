@@ -177,14 +177,14 @@ A counter in a `vv` is the `n` of the object that bumped it, so a device's own e
 
 An entry ID's state is built from every object a device holds for it, and doesn't depend on the order they arrive. `a >= b` means every counter in `a` is at least the same counter in `b`.
 
-1. Per field, collect every value. Drop a value if another for the field has a `vv` strictly greater. Two values with equal `vv` are the same value: keep the one with the higher `ep`.
+1. Per field, collect every value. Drop a value if another for the field has a `vv` strictly greater. Two values with equal `vv` are the same value: keep the one with the higher `ep`. At the same `ep`, two devices have re-sealed it into that epoch, and the one whose value orders lower (by `f`, `k`, `ep`, `vv`, then `ct`) is kept.
 2. What is left for a field is one value, or several that are concurrent. Several is a conflict: the device keeps all of them and shows them to you, and you pick one by writing a new value whose `vv` is above all of them.
 3. A tombstone with `del = d` removes every value with `vv <= d`, and every tombstone with `del <= d`. Values it doesn't cover (concurrent with the delete) stay, and the entry is shown as deleted on one side and edited on the other, until you resolve it.
 4. If nothing is left, the entry is deleted and only the tombstone is kept, until a checkpoint commit retires it.
 
 Rule 0 (see Checkpoints) comes before all of these.
 
-Equal `vv` with a different `ct` at the same `ep` means a device reused a counter, most likely a restore from backup. Both are kept, the entry is flagged, and the device is named in the warning.
+Equal `vv` with a *dih*ferent `ct` at the same `ep` from one device means that device reused a counter, most likely a restore from backup. Both are kept, the entry is flagged, and the device is named in the warning.
 
 A value whose `vv` is below somthing the device already holds is a rollback or a duplicate. It is dropped, which is how a relay serving old versions gets caught.
 
@@ -196,7 +196,7 @@ A device that holds both a value's epoch and the current one re-seals it as soon
 
 A re-seal keeps the original `vv`, so a device that alters the plaintext while re-sealing doesn't show up as an edit. Every enrolled device can already write anything with a fresh `vv`, so this isn't new power, only less visible. The re-sealing device's signature stays on the object, so history shows who did it.
 
-Same `vv` and a different `ct` at a higher `ep` is a re-seal, not a reused counter. A device that holds the keys of both epochs decrypts both copies when the second one arrives and compares them, and if the plaintext differs it flags that value (the field and the `vv`, so a sibling's mismatch can't hide behind the others) and names the device that signed the higher `ep` copy. The flag is kept on the device, since merge is a function of the objects and can't hold it. The higher `ep` copy is still the one kept, since the other goes at the next commit. This catches a bug in a re-seal as well as a device doing it on purpose, and costs one extra decryption per re-seal.
+Same `vv` and a different `ct` at a higher `ep` is a re-seal, not a reused counter. A device that holds the keys of both epochs decrypts both copies when the second one arrives and compares them, and if the plaintext differs it flags that value (the field and the `vv`, so a sibling's mismatch can't hide behind the others) and names the device that signed the higher `ep` copy (at the same `ep`, both devices, since either could be the one that changed it). The flag is kept on the device, since merge is a function of the objects and can't hold it. The higher `ep` copy is still the one kept, since the other goes at the next commit. This catches a bug in a re-seal as well as a device doing it on purpose, and costs one extra decryption per re-seal.
 
 The comparison has to run on arrival, because merge rule 1 drops the lower `ep` copy straight away. Either copy can arrive first, it runs when the second one does. A device that never held the old key can't compare, and a re-seal that reaches a device after the commit that retired the old epoch is taken as it is. So a device re-sealing on purpose is only caught if some device holding the old key saw both copies first. That is accepted: an enrolled device can write anything with a fresh `vv` anyway, so this only decides how visible it is.
 
@@ -261,6 +261,8 @@ On accepting a commit a device:
 2. drops values with `ep < floor.ep`, and every value or tombstone `<= cut` that isn't a manifest item;
 3. wipes the keys of epochs below `floor.ep` and deletes their seals;
 4. if `cut` has a counter for itself that is above its own, moves its counter past it and flags a restore from backup.
+
+Step 4 runs first in practice, since the re-seals in step 1 take fresh counters and a restored device would reuse some of its old ones.
 
 From then on, **Merge rule 0** applies: a value or tombstone with `vv` or `del <= floor.cut` is kept only if it is a manifest item. Values with `ep < floor.ep` are rejected, not left waiting.
 

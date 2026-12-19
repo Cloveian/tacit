@@ -20,10 +20,17 @@ pub struct State {
     tombs: Vec<Vv>,
 }
 
-// rule 1: a value goes when another for the field has a greater vv, or the same vv at a higher ep (a re-seal)
+// rule 1: a value goes when another for the field has a greater vv, or the same vv at a higher ep (a re-seal).
+// at the same ep two devices have re-sealed it, so the lower encoding stays. one device with two copies is a reused counter and keeps both
 fn beats(w: &Val, v: &Val) -> bool {
+    let (wd, vd) = (w.dev, v.dev);
     let (w, v) = (&w.value, &v.value);
-    w.f == v.f && ((v.vv != w.vv && v.vv.at_most(&w.vv)) || (v.vv == w.vv && w.ep > v.ep))
+    w.f == v.f
+        && if v.vv == w.vv {
+            w.ep > v.ep || (w.ep == v.ep && wd != vd && w < v)
+        } else {
+            v.vv.at_most(&w.vv)
+        }
 }
 
 fn reduce(mut vals: Vec<Val>, mut tombs: Vec<Vv>) -> State {
@@ -83,6 +90,7 @@ impl State {
         reduce(vals, tombs)
     }
 
+    // only the tests join states, a vault merges its whole held set. not associative when one device's reused counter meets a third device's re-seal at the same ep (the same-ep tie in `beats` isn't transitive across devices)
     pub fn join(&self, other: &State) -> State {
         reduce(
             self.vals.iter().chain(&other.vals).cloned().collect(),
@@ -197,6 +205,29 @@ mod tests {
         assert_eq!(cts(&s), vec![11]);
         assert!(s.conflicts().is_empty());
         assert!(s.reused_counters().is_empty());
+    }
+
+    #[test]
+    fn two_devices_resealing_the_same_value_leave_one_whatever_arrives_first() {
+        let orig = entry(1, vec![value("a", &[(1, 1)], 1, 10)], None);
+        let by_two = entry(2, vec![value("a", &[(1, 1)], 2, 12)], None);
+        let by_three = entry(3, vec![value("a", &[(1, 1)], 2, 11)], None);
+        let es = [orig, by_two, by_three];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let got: Vec<Entry> = order.iter().map(|i| es[*i].clone()).collect();
+            let s = state(&got);
+            assert_eq!(cts(&s), vec![11]);
+            assert!(s.conflicts().is_empty() && s.reused_counters().is_empty());
+        }
+    }
+
+    #[test]
+    fn one_device_with_two_copies_at_the_same_ep_is_still_a_reused_counter() {
+        let one = entry(2, vec![value("a", &[(1, 1)], 2, 11)], None);
+        let two = entry(2, vec![value("a", &[(1, 1)], 2, 12)], None);
+        let s = state(&[one, two]);
+        assert_eq!(s.reused_counters().len(), 1);
+        assert_eq!(cts(&s).len(), 2);
     }
 
     #[test]

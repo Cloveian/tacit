@@ -402,6 +402,15 @@ impl Chain {
         }
     }
 
+    // size of every held table but the current one, which a commit and the prune after it retire
+    pub fn old_table_bytes(&self) -> Result<usize> {
+        let mut total = 0usize;
+        for held in self.others.values() {
+            total = total.saturating_add(held.table.to_bytes(&self.vault)?.len());
+        }
+        Ok(total)
+    }
+
     // tips of the branchs that aren't the current one
     pub fn forks(&self) -> Vec<ObjectId> {
         let behind_current = self.ancestors(&[self.current]);
@@ -1710,6 +1719,17 @@ mod tests {
         assert!(c.prune([8; 32]).is_err());
         c.prune(own).unwrap();
         assert!(c.prune(commit.hash(&VAULT).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn old_table_bytes_are_every_table_but_the_current_one() {
+        let mut c = chain();
+        assert_eq!(c.old_table_bytes().unwrap(), 0);
+        let first = c.current().clone();
+        let next = with_device(child(&first), 4);
+        offer(&mut c, &next, &[33, 31]).unwrap();
+        let size = first.to_bytes(&VAULT).unwrap().len();
+        assert_eq!(c.old_table_bytes().unwrap(), size);
     }
 
     #[test]

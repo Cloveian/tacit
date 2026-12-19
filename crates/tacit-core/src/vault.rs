@@ -270,6 +270,15 @@ impl Vault {
         }
     }
 
+    // size of the tombstone objects held, which a commit retires
+    pub fn tombstone_bytes(&self) -> Result<usize> {
+        let mut total = 0usize;
+        for e in self.held.values().filter(|e| e.del.is_some()) {
+            total = total.saturating_add(e.to_bytes(&self.id)?.len());
+        }
+        Ok(total)
+    }
+
     // the manifest objects for an open checkpoint
     pub fn manifest(&self, next: &Next) -> Result<Vec<Vec<u8>>> {
         let items = manifest::items(self.held.values(), &next.cut, self.frozen.as_ref())?;
@@ -654,6 +663,21 @@ mod tests {
         assert_eq!(v.counter(), 2);
         assert_eq!(v.ids(), vec![id]);
         assert!(v.get(&[2; 16]).unwrap().is_none());
+    }
+
+    #[test]
+    fn tombstone_bytes_count_the_deletes_and_nothing_else() {
+        let mut rng = Fixed(12);
+        let mut v = vault_of(A);
+        let id = [1; 16];
+        v.put(id, &[("title", KeyKind::Index, b"bank")], &mut rng)
+            .unwrap();
+        assert_eq!(v.tombstone_bytes().unwrap(), 0);
+        let del = v.delete(id).unwrap();
+        assert_eq!(
+            v.tombstone_bytes().unwrap(),
+            del.to_bytes(&VAULT).unwrap().len()
+        );
     }
 
     #[test]

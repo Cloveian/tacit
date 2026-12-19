@@ -28,6 +28,7 @@ pub mod summary;
 pub mod table;
 pub mod tablesig;
 pub mod totp;
+pub mod trigger;
 pub mod vault;
 pub mod vv;
 pub mod words;

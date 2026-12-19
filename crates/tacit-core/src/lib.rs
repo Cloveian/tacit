@@ -17,6 +17,7 @@ pub mod manifest;
 pub mod merge;
 pub mod object;
 pub mod open;
+pub mod peers;
 pub mod recovery;
 pub mod rule;
 pub mod secret;

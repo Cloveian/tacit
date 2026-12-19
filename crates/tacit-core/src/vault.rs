@@ -138,6 +138,10 @@ impl Vault {
             return Ok(Accept::Known);
         }
         let Some(dev) = self.table.devices.iter().find(|d| d.id == e.dev) else {
+            // a retired device had nothing at or above the floor's epoch, a commit dropped all it wrote
+            if self.table.retired.contains(&e.dev) {
+                return Ok(Accept::Frozen);
+            }
             return Ok(Accept::Waiting("device isn't in the table"));
         };
         e.verify(&self.id, &dev.sign)?;

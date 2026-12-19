@@ -206,7 +206,7 @@ Revoking a device sets `state: "revoked"`. From the moment a device accepts that
 
 So once a device has accepted the revoking table, someone holding the stolen device's signing key can't slip a back-dated object in on it, because the only path left for the revoked device's work is through the others. Before it accepts the table, nothing stops it merging such an object, which is the relay withholding a revocation case in design.md. If two objects from the device then turn up with the same `n`, they are both kept and flagged, as above.
 
-Anything the revoked device wrote that no enrolled device had merged before accepting the table is lost, since nobody can re-seal it. Entries held from a suspended device count as unmerged, so revoking it drops them. The revoke screen can show how many objects that device has had since its last sync, if it's reachable.
+Anything the revoked device wrote that no enrolled device had merged before accepting the table is lost, since nobody can re-seal it. Entries held from a suspended device count as unmerged, so revoking it drops them. The revoke screen can show how many objects that device has had since its last sync, if it's reachable. Once a commit has retired the device, an entry that names it as signer is thrown away unread: the device had no key for any epoch at or above the floor, so nothing it signed can be kept, and its public key is no longer in the table to check anything against.
 
 ## Summaries
 

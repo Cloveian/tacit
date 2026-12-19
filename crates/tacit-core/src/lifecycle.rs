@@ -9,8 +9,9 @@ use crate::entry::Entry;
 use crate::hpke::PrivateKey;
 use crate::keys::KeyKind;
 use crate::object::{ObjectId, VaultId};
-use crate::open::Keys;
+use crate::open::{Keys, open_seals};
 use crate::peers::{Peer, Peers};
+use crate::rotate::{RotateIn, rotate};
 use crate::secret::Secret;
 use crate::setup::{Setup, SetupIn, setup};
 use crate::summary::{Ack, Summary};
@@ -37,6 +38,8 @@ struct Pair {
     peers_b: Peers,
     // the table both hold
     table: SlotTable,
+    // b's slot key, to show what a revoked device can't open
+    sk_b: PrivateKey,
 }
 
 fn keys_of(s: &Setup) -> Keys {
@@ -71,7 +74,7 @@ fn pair() -> Pair {
     )
     .unwrap();
     let keys = keys_of(&s);
-    let (_, slot_b) = PrivateKey::generate(&mut rng);
+    let (sk_b, slot_b) = PrivateKey::generate(&mut rng);
     let made = enroll(
         &EnrollIn {
             vault: VAULT,
@@ -107,6 +110,7 @@ fn pair() -> Pair {
         peers_a: Peers::default(),
         peers_b: Peers::default(),
         table: made.table,
+        sk_b,
         setup: s,
         keys,
     };
@@ -371,5 +375,118 @@ fn a_device_that_missed_the_delete_holds_the_commit_up_until_it_has_it() {
             assert_eq!(v.accept(e.clone()).unwrap(), crate::vault::Accept::Frozen);
         }
         assert!(v.ids().is_empty());
+    }
+}
+
+#[test]
+fn revoking_a_device_rotates_the_keys_and_the_commit_after_it_retires_the_device() {
+    let mut p = pair();
+    let mut rng = Fixed(0x55);
+    say(&mut p.a, 1, "title", b"bank", &mut rng);
+    say(&mut p.a, 1, "password", b"hunter2", &mut rng);
+    say(&mut p.a, 2, "title", b"mail", &mut rng);
+    sync(&mut p.a, &mut p.b);
+    say(&mut p.b, 1, "password", b"hunter3", &mut rng);
+    sync(&mut p.a, &mut p.b);
+    let old_entries: Vec<Entry> = p.a.entries().cloned().collect();
+
+    // a rotates and revokes b. the parent's rule signs it, and so does the new password signer
+    let parent = p.table.clone();
+    let rot = rotate(
+        &RotateIn {
+            vault: VAULT,
+            parent: &parent,
+            revoke: &[B],
+            password: PASSWORD,
+            cut: p.a.cut(),
+        },
+        &mut rng,
+    )
+    .unwrap();
+    let (bytes, mut sigs) = admin(&p, &parent, &rot.table);
+    sigs.push(rot.signer_sig.clone());
+    assert_eq!(
+        p.chain_a.offer(&bytes, &sigs),
+        Ok(Offer::Accepted(Placement::Current))
+    );
+    assert!(p.chain_a.is_revoked(&B));
+    // without the new password signer's signature the table waits (rule 6)
+    let (_, only_admin) = admin(&p, &parent, &rot.table);
+    assert!(matches!(
+        p.chain_b.offer(&bytes, &only_admin),
+        Ok(Offer::Waiting(_))
+    ));
+
+    // b's slot has no seal for the new epoch, and what b writes from here is refused
+    let b_slot = rot.table.devices.iter().find(|d| d.id == B).unwrap().slots[0];
+    assert!(open_seals(&rot.table, &VAULT, &b_slot, &p.sk_b, &rot.seals).is_err());
+    let mut keys2 = keys_of(&p.setup);
+    keys2.extend(rot.keys.iter().map(|(k, v)| (*k, Secret::new(*v.expose()))));
+    p.a.adopt(rot.table.clone(), rot.keys);
+    let late =
+        p.b.put([9; 16], &[("title", KeyKind::Index, b"late")], &mut rng)
+            .unwrap();
+    assert!(p.a.accept(late).is_err());
+
+    // a re-seals everything into the new epoch, acks, and nothing else is waited for
+    let next = rot.table.next.clone().unwrap();
+    assert_eq!(next.ep, 2);
+    assert!(!p.a.reseal(next.ep, None, &mut rng).unwrap().is_empty());
+    let ack = p.a.ack(&next).unwrap();
+    let chunks = p.a.manifest(&next).unwrap();
+    let tab = rot.hash;
+    p.peers_a
+        .offer(
+            summary(A, 0xa1, p.a.counter() + 1, tab, Some(ack.clone())),
+            &VAULT,
+            &rot.table,
+        )
+        .unwrap();
+    let progress = p.peers_a.progress(&rot.table, &next).unwrap();
+    assert!(
+        progress.blocking.is_empty(),
+        "b is revoked and isn't waited for"
+    );
+
+    // the commit retires b, signed by the table that rotated (its password signer is the new one)
+    let mut commit = child(&rot.table);
+    commit.floor = Floor {
+        ep: next.ep,
+        cut: next.cut.clone(),
+        live: progress.live.unwrap(),
+    };
+    commit.next = None;
+    commit.epochs.retain(|e| e.n >= next.ep);
+    commit.devices.retain(|d| d.id != B);
+    commit.retired.push(B);
+    let hash = commit.hash(&VAULT).unwrap();
+    let sigs = sign_with_secrets(
+        &VAULT,
+        &rot.table,
+        &keys2,
+        PASSWORD,
+        &p.setup.printed,
+        &hash,
+    )
+    .unwrap();
+    p.chain_a.set_ack(Some(ack));
+    assert_eq!(
+        p.chain_a.offer(&commit.to_bytes(&VAULT).unwrap(), &sigs),
+        Ok(Offer::Accepted(Placement::Current))
+    );
+    p.a.apply_commit(commit.clone(), BTreeMap::new(), &chunks, &mut rng)
+        .unwrap();
+
+    // everything is readable under the new epoch only, b is retired, and what it signed before stays out
+    let r = p.a.get(&[1; 16]).unwrap().unwrap();
+    let pw = r.fields.iter().find(|f| f.name == "password").unwrap();
+    assert_eq!(&**pw.plain, b"hunter3");
+    assert!(p.chain_a.is_revoked(&B));
+    assert_eq!(p.chain_a.current().retired, vec![B]);
+    for old in old_entries {
+        assert!(matches!(
+            p.a.accept(old).unwrap(),
+            crate::vault::Accept::Frozen | crate::vault::Accept::Known
+        ));
     }
 }

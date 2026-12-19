@@ -21,6 +21,7 @@ pub mod object;
 pub mod open;
 pub mod peers;
 pub mod recovery;
+pub mod rotate;
 pub mod rule;
 pub mod secret;
 pub mod setup;

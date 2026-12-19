@@ -241,7 +241,12 @@ mod demo {
         }
         assert!(!r.out.contains("\x1b["), "colour off when not a terminal");
         let kept = r.out.split("the vault is still in ").nth(1).unwrap().trim();
-        assert!(std::path::Path::new(kept).join("tables").is_dir());
+        assert!(
+            std::path::Path::new(kept)
+                .join("laptop")
+                .join("tables")
+                .is_dir()
+        );
         std::fs::remove_dir_all(kept).unwrap();
     }
 

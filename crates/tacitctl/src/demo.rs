@@ -11,14 +11,16 @@ use tacit_core::words;
 
 use crate::login::FIELDS;
 use crate::rng::SysRng;
+use crate::store;
 use crate::{Given, Res, find, first, hex, key_rows, make_vault, open_pin, open_recovered, put};
-use crate::{code_line, write_vault};
+use crate::{code_line, make_device, recovered_keys, write_vault};
 use zeroize::Zeroizing;
 
 const PIN: &str = "2468";
 const PASSWORD: &str = "correct horse battery";
 // the usual example seed from the TOTP docs
 const SEED: &str = "JBSWY3DPEHPK3PXP";
+const PHONE_PIN: &str = "1357";
 
 // (title, username, url, password, totp, notes)
 type Row = [&'static str; 6];
@@ -189,9 +191,10 @@ fn title_card(s: &Screen) {
     s.gap();
     s.say("*  everything is encrypted on your own device before it is saved or synced");
     s.say("*  a stolen disk, a cloud drive or a sync server only ever holds noise");
+    s.say("*  two devices edit on their own and their changes meet without losing either");
     s.say("*  lose every device? the password and two paper keys still get it all back");
     s.gap();
-    s.dim("what follows is the real code on a throwaway vault, about three minutes");
+    s.dim("what follows is the real code on a throwaway vault, about four minutes");
 }
 
 fn make(s: &Screen, root: &Path) -> Res<tacit_core::setup::Setup> {
@@ -363,9 +366,87 @@ fn use_it(s: &Screen, open: &crate::Open) -> Res<()> {
     Ok(())
 }
 
+// wifi password set to one value
+fn password_edit(open: &mut crate::Open, id: tacit_core::entry::EntryId, to: &str) -> Res<()> {
+    let fields = vec![(
+        "password",
+        tacit_core::keys::KeyKind::Session,
+        Zeroizing::new(to.as_bytes().to_vec()),
+    )];
+    put(open, id, &fields)
+}
+
+// one device's view of the wifi login's password
+fn password_line(s: &Screen, who: &str, root: &Path, pin: &str) -> Res<()> {
+    let open = open_pin(root, pin.as_bytes())?;
+    let (_, r) = find(&open.vault, "Home wifi")?;
+    let values: Vec<String> = r
+        .fields
+        .iter()
+        .filter(|f| f.name == "password")
+        .map(|f| format!("{:?}", String::from_utf8_lossy(&f.plain)))
+        .collect();
+    let note = if r.conflicts.is_empty() {
+        String::new()
+    } else {
+        format!("   <- {} values, both kept", values.len())
+    };
+    s.say(&format!("{who:<8} password {}{note}", values.join(" and ")));
+    Ok(())
+}
+
+// a phone joins, and both devices change one password while apart
+fn second_device(
+    s: &Screen,
+    laptop: &Path,
+    phone: &Path,
+    printed: &[tacit_core::secret::Secret<32>],
+) -> Res<()> {
+    s.act(5, "a second device");
+    s.say("a phone joins. a new device is a change to the vault's slot table, and a change like that has to be signed by the password and both paper keys");
+    s.dim("(a security key would stand in for the paper keys, it isn't part of this demo)");
+    let t = Instant::now();
+    let (parent, keys) = recovered_keys(laptop, PASSWORD.as_bytes(), printed)?;
+    make_device(laptop, phone, &parent, &keys, PASSWORD, printed, PHONE_PIN)?;
+    s.ok(&format!(
+        "the phone is in the table with its own PIN ({PHONE_PIN}) and its own device key ({:.1} s)",
+        t.elapsed().as_secs_f32()
+    ));
+    s.say("the files were copied over the way a shared folder or a relay would, and it opens the same logins:");
+    s.gap();
+    let on_phone = open_pin(phone, PHONE_PIN.as_bytes())?;
+    for line in list_lines(&on_phone.vault)? {
+        s.say(&line);
+    }
+    s.beat();
+    s.gap();
+    s.say("now both are offline, and both change the wifi password:");
+    let mut on_laptop = open_pin(laptop, PIN.as_bytes())?;
+    let (wifi, _) = find(&on_laptop.vault, "Home wifi")?;
+    password_edit(&mut on_laptop, wifi, "typed on the laptop")?;
+    let mut on_phone = open_pin(phone, PHONE_PIN.as_bytes())?;
+    password_edit(&mut on_phone, wifi, "typed on the phone")?;
+    let (to_phone, to_laptop) = store::sync(laptop, phone)?;
+    s.ok(&format!(
+        "back online, a sync trades what each wrote ({to_phone} + {to_laptop} files)"
+    ));
+    s.gap();
+    password_line(s, "laptop", laptop, PIN)?;
+    password_line(s, "phone", phone, PHONE_PIN)?;
+    s.say("neither change overwrote the other. both are kept and shown, so nothing is lost, and you pick one.");
+    s.gap();
+    s.say("the laptop picks:");
+    let mut on_laptop = open_pin(laptop, PIN.as_bytes())?;
+    password_edit(&mut on_laptop, wifi, "settled")?;
+    store::sync(laptop, phone)?;
+    password_line(s, "laptop", laptop, PIN)?;
+    password_line(s, "phone", phone, PHONE_PIN)?;
+    Ok(())
+}
+
 // a flipped byte, then a flipped byte with the file renamed to match, both refused
 fn tamper(s: &Screen, root: &Path, github: &[u8; 16]) -> Res<()> {
-    s.act(5, "change one byte");
+    s.act(6, "change one byte");
     s.say("somebody with the files, a cloud or a thief, edits the GitHub login on disk:");
     let (dir, file) = entry_file(root, github)?;
     let good = fs::read(&file)?;
@@ -398,9 +479,9 @@ fn tamper(s: &Screen, root: &Path, github: &[u8; 16]) -> Res<()> {
 }
 
 fn lose_device(s: &Screen, root: &Path, printed: &[tacit_core::secret::Secret<32>; 2]) -> Res<()> {
-    s.act(6, "lose the device");
+    s.act(7, "lose the device");
     s.say(
-        "the phone goes in a lake. the device key is gone, and so is anything the PIN could open:",
+        "the laptop goes in a lake. its device key is gone, and so is anything its PIN could open:",
     );
     fs::remove_file(root.join("local").join("device.key"))?;
     if open_pin(root, PIN.as_bytes()).is_ok() {
@@ -454,7 +535,7 @@ fn end_card(s: &Screen) {
     s.gap();
     println!("  {}", s.paint("1", "what is a stand-in, or not here yet"));
     s.say("the device key is a file here. the real one lives in a TPM or the phone's keystore.");
-    s.say("no sync between devices yet, no passkeys, no apps. this is the core, working.");
+    s.say("sync is copying files here, there is no relay yet, and no passkeys and no apps. this is the core, working.");
     s.say("unaudited. don't put anything you can't lose in it yet.");
     s.gap();
 }
@@ -481,7 +562,9 @@ pub fn run(switches: &BTreeSet<String>) -> Res<()> {
     ran
 }
 
-fn story(s: &Screen, root: &Path) -> Res<()> {
+fn story(s: &Screen, base: &Path) -> Res<()> {
+    let (laptop, phone) = (base.join("laptop"), base.join("phone"));
+    let root = laptop.as_path();
     title_card(s);
     s.beat();
     let made = make(s, root)?;
@@ -491,6 +574,8 @@ fn story(s: &Screen, root: &Path) -> Res<()> {
     thief(s, root, &github)?;
     s.beat();
     use_it(s, &open)?;
+    s.beat();
+    second_device(s, root, &phone, &made.printed)?;
     s.beat();
     tamper(s, root, &github)?;
     s.beat();

@@ -28,6 +28,7 @@ use tacit_core::table::SlotTable;
 use tacit_core::tablesig::public_key;
 use tacit_core::totp;
 use tacit_core::vault::{Accept, Flag, Record, Vault};
+use tacit_core::vv::DeviceId;
 use tacit_core::words;
 use zeroize::Zeroizing;
 
@@ -634,10 +635,20 @@ fn enroll_device(o: &Opts) -> Res<()> {
     let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed)?;
     let pin = term::new_secret("PIN for the new device", "TACIT_NEW_PIN")?;
     let made = make_device(&root, &new_root, &parent, &keys, &password, &printed, &pin);
-    if made.is_err() {
-        let _ = fs::remove_dir_all(&new_root);
+    match made {
+        Ok(id) => {
+            println!(
+                "enrolled device {} in {}",
+                &hex(&id)[..8],
+                new_root.display()
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&new_root);
+            Err(e)
+        }
     }
-    made
 }
 
 fn make_device(
@@ -648,7 +659,7 @@ fn make_device(
     password: &str,
     printed: &[Secret<32>],
     pin: &str,
-) -> Res<()> {
+) -> Res<DeviceId> {
     let mut rng = SysRng;
     let (vault, _) = device::ids(root)?;
     let local = Local::create(new_root, Some(vault), &mut rng)?;
@@ -687,12 +698,7 @@ fn make_device(
     }
     store::sync(root, new_root)?;
     device::write_anchor(new_root, &made.hash)?;
-    println!(
-        "enrolled device {} in {}",
-        &hex(&local.device)[..8],
-        new_root.display()
-    );
-    Ok(())
+    Ok(local.device)
 }
 
 // what a carrier does between two devices' directories

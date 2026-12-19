@@ -463,6 +463,12 @@ fn show(o: &Opts) -> Res<()> {
     for c in &r.conflicts {
         println!("!! {c} has concurrent values, write one over them");
     }
+    for (f, dev) in &r.reused {
+        println!(
+            "!! {f} was written twice under one counter by device {}, most likely a restore from backup",
+            &hex(dev)[..8]
+        );
+    }
     Ok(())
 }
 

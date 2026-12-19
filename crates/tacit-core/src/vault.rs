@@ -79,8 +79,8 @@ pub struct Record {
     pub conflicts: Vec<String>,
     // deleted on one side and edited on the other
     pub delete_vs_edit: bool,
-    // fields with equal vv and ep but *dih*ferent ct
-    pub reused: Vec<String>,
+    // fields with equal vv and ep but *dih*ferent ct, and the device that signed them
+    pub reused: Vec<(String, DeviceId)>,
 }
 
 impl Vault {
@@ -568,7 +568,7 @@ impl Vault {
             reused: state
                 .reused_counters()
                 .into_iter()
-                .map(|(f, _)| f.to_string())
+                .map(|(f, _, dev)| (f.to_string(), dev))
                 .collect(),
         }))
     }
@@ -938,7 +938,10 @@ mod tests {
             vec![sealed(&v, &id, 1, "title", b"two", vv)],
         ))
         .unwrap();
-        assert_eq!(v.get(&id).unwrap().unwrap().reused, ["title"]);
+        assert_eq!(
+            v.get(&id).unwrap().unwrap().reused,
+            [("title".to_string(), A)]
+        );
         assert_eq!(v.flags(), [Flag::CounterReused { dev: A, n: 3 }]);
     }
 

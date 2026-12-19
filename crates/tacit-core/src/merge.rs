@@ -33,6 +33,21 @@ fn beats(w: &Val, v: &Val) -> bool {
         }
 }
 
+// the vvs nothing else in the list is strictly above. a vv can only be below one with a larger counter sum, so going down by
+// sum each one is only compared with the maxima found so far (as many as there are concurrent devices), not with everything
+fn maximal(mut vvs: Vec<&Vv>) -> Vec<&Vv> {
+    let sum = |v: &Vv| v.pairs().map(|(_, n)| u128::from(n)).sum::<u128>();
+    vvs.sort_by(|a, b| sum(b).cmp(&sum(a)).then(a.cmp(b)));
+    vvs.dedup();
+    let mut top: Vec<&Vv> = Vec::new();
+    for v in vvs {
+        if !top.iter().any(|t| v.at_most(t)) {
+            top.push(v);
+        }
+    }
+    top
+}
+
 fn reduce(mut vals: Vec<Val>, mut tombs: Vec<Vv>) -> State {
     vals.sort();
     // the same value from two devices is one value, the lowest dev stays
@@ -40,15 +55,35 @@ fn reduce(mut vals: Vec<Val>, mut tombs: Vec<Vv>) -> State {
     tombs.sort();
     tombs.dedup();
     // rule 3: a tombstone covers every tombstone and value at or below it
-    let tombs_kept: Vec<Vv> = tombs
-        .iter()
-        .filter(|d| !tombs.iter().any(|o| o != *d && d.at_most(o)))
+    let mut tombs_kept: Vec<Vv> = maximal(tombs.iter().collect())
+        .into_iter()
         .cloned()
+        .collect();
+    tombs_kept.sort();
+    // rule 1 per field: only the vvs nothing is strictly above, and among values with one vv the ep and tie rules of `beats`
+    let mut classes: BTreeMap<(&str, &Vv), Vec<&Val>> = BTreeMap::new();
+    for v in &vals {
+        classes
+            .entry((&v.value.f, &v.value.vv))
+            .or_default()
+            .push(v);
+    }
+    let mut per_field: BTreeMap<&str, Vec<&Vv>> = BTreeMap::new();
+    for (f, vv) in classes.keys() {
+        per_field.entry(f).or_default().push(vv);
+    }
+    let tops: BTreeMap<&str, Vec<&Vv>> = per_field
+        .into_iter()
+        .map(|(f, vvs)| (f, maximal(vvs)))
         .collect();
     let vals_kept = vals
         .iter()
         .filter(|v| {
-            !tombs_kept.iter().any(|d| v.value.vv.at_most(d)) && !vals.iter().any(|w| beats(w, v))
+            let top = tops.get(v.value.f.as_str());
+            let class = classes.get(&(v.value.f.as_str(), &v.value.vv));
+            top.is_some_and(|t| t.contains(&&v.value.vv))
+                && !tombs_kept.iter().any(|d| v.value.vv.at_most(d))
+                && !class.is_some_and(|c| c.iter().any(|w| beats(w, v)))
         })
         .cloned()
         .collect();
@@ -128,14 +163,15 @@ impl State {
             .collect()
     }
 
-    // equal vv and ep with a different ct, a counter that was used twice (most likely a restore from backup)
-    pub fn reused_counters(&self) -> Vec<(&str, &Vv)> {
-        let mut out: Vec<(&str, &Vv)> = Vec::new();
+    // equal vv and ep with a different ct, a counter that one device used twice (most likely a restore from backup)
+    pub fn reused_counters(&self) -> Vec<(&str, &Vv, DeviceId)> {
+        let mut out: Vec<(&str, &Vv, DeviceId)> = Vec::new();
         for (i, a) in self.vals.iter().enumerate() {
+            // beats() leaves equal vv and ep side by side only for one device
             let twin = self.vals.iter().skip(i + 1).any(|b| {
                 a.value.f == b.value.f && a.value.vv == b.value.vv && a.value.ep == b.value.ep
             });
-            let key = (a.value.f.as_str(), &a.value.vv);
+            let key = (a.value.f.as_str(), &a.value.vv, a.dev);
             if twin && !out.contains(&key) {
                 out.push(key);
             }
@@ -205,6 +241,88 @@ mod tests {
         assert_eq!(cts(&s), vec![11]);
         assert!(s.conflicts().is_empty());
         assert!(s.reused_counters().is_empty());
+    }
+
+    // the quadratic version the sweep in `reduce` replaced, as the reference
+    fn reduce_naive(mut vals: Vec<Val>, mut tombs: Vec<Vv>) -> State {
+        vals.sort();
+        // the same value from two devices is one value, the lowest dev stays
+        vals.dedup_by(|b, a| a.value == b.value);
+        tombs.sort();
+        tombs.dedup();
+        // rule 3: a tombstone covers every tombstone and value at or below it
+        let tombs_kept: Vec<Vv> = tombs
+            .iter()
+            .filter(|d| !tombs.iter().any(|o| o != *d && d.at_most(o)))
+            .cloned()
+            .collect();
+        let vals_kept = vals
+            .iter()
+            .filter(|v| {
+                !tombs_kept.iter().any(|d| v.value.vv.at_most(d))
+                    && !vals.iter().any(|w| beats(w, v))
+            })
+            .cloned()
+            .collect();
+        State {
+            vals: vals_kept,
+            tombs: tombs_kept,
+        }
+    }
+
+    #[test]
+    fn the_sweep_gives_what_comparing_everything_with_everything_gave() {
+        let mut rng = Fixed(0xfeed_f00d);
+        let mut below = |n: u64| rng.next_u64() % n;
+        let (mut ties, mut reused) = (0, 0);
+        for round in 0..3000 {
+            let vals: Vec<Val> = (0..(1 + below(14)))
+                .map(|_| {
+                    let v = vv(&[(1, below(4)), (2, below(4)), (3, below(3))]);
+                    let f = if below(2) == 0 { "a" } else { "b" };
+                    let mut val = Val {
+                        value: value(f, &[(1, 0)], 1 + below(3), below(4) as u8),
+                        dev: [1 + below(3) as u8; 16],
+                    };
+                    val.value.vv = v;
+                    val
+                })
+                .collect();
+            let tombs: Vec<Vv> = (0..below(3))
+                .map(|_| vv(&[(1, below(5)), (2, below(5)), (3, below(4))]))
+                .collect();
+            for (i, a) in vals.iter().enumerate() {
+                for b in &vals[i + 1..] {
+                    let same = a.value.f == b.value.f
+                        && a.value.vv == b.value.vv
+                        && a.value.ep == b.value.ep
+                        && a.value.ct != b.value.ct;
+                    ties += (same && a.dev != b.dev) as u32;
+                    reused += (same && a.dev == b.dev) as u32;
+                }
+            }
+            assert_eq!(
+                reduce(vals.clone(), tombs.clone()),
+                reduce_naive(vals, tombs),
+                "round {round}"
+            );
+        }
+        // the inputs have to reach the equal vv and ep cases, across devices and within one
+        assert!(ties > 50 && reused > 50, "{ties} {reused}");
+    }
+
+    #[test]
+    fn a_long_chain_of_writes_from_one_device_reduces_without_comparing_all_pairs() {
+        // 40k values would be 1.6e9 comparisons pairwise
+        let vals: Vec<Val> = (1..=40_000u64)
+            .map(|n| Val {
+                value: value("a", &[(1, n)], 1, 7),
+                dev: [1; 16],
+            })
+            .collect();
+        let s = reduce(vals, vec![]);
+        assert_eq!(s.values().len(), 1);
+        assert_eq!(s.values()[0].value.vv, vv(&[(1, 40_000)]));
     }
 
     #[test]
@@ -290,7 +408,7 @@ mod tests {
         let b = entry(1, vec![value("a", &[(1, 5)], 1, 11)], None);
         let s = state(&[a, b]);
         assert_eq!(cts(&s).len(), 2);
-        assert_eq!(s.reused_counters(), vec![("a", &vv(&[(1, 5)]))]);
+        assert_eq!(s.reused_counters(), vec![("a", &vv(&[(1, 5)]), [1; 16])]);
     }
 
     #[test]

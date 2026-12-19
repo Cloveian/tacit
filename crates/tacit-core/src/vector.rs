@@ -275,4 +275,54 @@ mod tests {
             vec![chunks[0].1.clone()]
         );
     }
+
+    // what decoding hands back has to encode to the same bytes, and nothing may panic on the way
+    fn decodes_canonically(path: &str, b: &[u8]) -> bool {
+        use crate::keyseal::KeySeal;
+        use crate::manifest;
+        use crate::table::SlotTable;
+        let dir = path.split('/').next().unwrap_or("");
+        match dir {
+            "tables" => SlotTable::from_bytes(b, &VAULT).map(|t| t.to_bytes(&VAULT).unwrap() == b),
+            "seals" => KeySeal::from_bytes(b, &VAULT).map(|t| t.to_bytes(&VAULT).unwrap() == b),
+            "entries" => Entry::from_bytes(b, &VAULT).map(|t| t.to_bytes(&VAULT).unwrap() == b),
+            "summaries" => Summary::from_bytes(b, &VAULT).map(|t| t.to_bytes(&VAULT).unwrap() == b),
+            _ => manifest::parse(b, &VAULT).map(|items| {
+                manifest::chunks(&VAULT, &items, manifest::CHUNK_MAX).unwrap() == [b.to_vec()]
+            }),
+        }
+        .unwrap_or(true)
+    }
+
+    #[test]
+    fn damaged_objects_are_refused_or_still_canonical_and_never_panic() {
+        use rand_core::Rng;
+        let mut rng = Fixed(0xdead_beef);
+        let mut tried = 0;
+        for (path, good) in build().iter().filter(|(p, _)| p != "expect.txt") {
+            assert!(decodes_canonically(path, good), "{path} as built");
+            for _ in 0..300 {
+                let mut b = good.clone();
+                let at = (rng.next_u32() as usize) % b.len();
+                match rng.next_u32() % 5 {
+                    0 => b[at] ^= 1 << (rng.next_u32() % 8),
+                    1 => b.truncate(at),
+                    2 => {
+                        b.remove(at);
+                    }
+                    3 => b.insert(at, rng.next_u32() as u8),
+                    _ => {
+                        let other = (rng.next_u32() as usize) % b.len();
+                        b.swap(at, other);
+                    }
+                }
+                if b == *good {
+                    continue;
+                }
+                assert!(decodes_canonically(path, &b), "{path} took damaged bytes");
+                tried += 1;
+            }
+        }
+        assert!(tried > 1000);
+    }
 }

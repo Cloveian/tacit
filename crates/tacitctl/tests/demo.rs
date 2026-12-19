@@ -364,6 +364,30 @@ mod demo {
             old_epoch_seals, 0,
             "the commit took the old epoch's seals with it"
         );
+        // and the rest of what it retired: old tables, the original copy of the login, older summaries
+        let count = |sub: &str| {
+            let mut n = 0;
+            let mut todo = vec![a.join(sub)];
+            while let Some(p) = todo.pop() {
+                for e in std::fs::read_dir(p).unwrap().flatten() {
+                    if e.path().is_dir() {
+                        todo.push(e.path());
+                    } else {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert_eq!(count("tables"), 1, "only the commit's table is left");
+        let sig_dirs = std::fs::read_dir(a.join("sigs")).unwrap().count();
+        assert_eq!(sig_dirs, 1, "and only its signatures");
+        assert_eq!(count("entries"), 1, "wifi, as its re-seal");
+        assert_eq!(
+            count("summaries"),
+            2,
+            "the newest and the last one with an ack"
+        );
 
         // what the laptop writes now is sealed to the new epoch, which the phone never gets
         assert!(
@@ -382,10 +406,25 @@ mod demo {
             on_phone.err
         );
         assert!(!on_phone.out.contains("after"));
-        assert!(on_phone.err.contains("revoked"));
+        // the laptop dropped the tables the phone would need to follow the revocation, so it sits at the table it had
+        assert!(on_phone.err.contains("waiting"), "{}", on_phone.err);
 
-        // and it can't write anything new either, it has no key for the epoch the table is at
-        assert!(!run(&["add", db, "--title", "from the thief"], &pb).ok);
+        // what the phone writes in the old epoch comes back to the laptop as nothing
+        assert!(
+            run(
+                &["add", db, "--title", "from the thief", "--password", "x"],
+                &pb
+            )
+            .ok
+        );
+        assert!(run(&["sync", da, db], &[]).ok);
+        let back = run(&["list", da], &pa);
+        assert!(!back.out.contains("thief"), "{}", back.out);
+        assert_eq!(
+            count("entries"),
+            2,
+            "wifi and after, the thief entry is thrown away"
+        );
         for d in [&a, &b] {
             std::fs::remove_dir_all(d).unwrap();
         }

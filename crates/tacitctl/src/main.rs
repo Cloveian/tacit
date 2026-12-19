@@ -19,7 +19,7 @@ use tacit_core::chain::{Chain, Offer};
 use tacit_core::enroll::{EnrollIn, enroll};
 use tacit_core::entry::{Entry, EntryId};
 use tacit_core::keys::KeyKind;
-use tacit_core::object::VaultId;
+use tacit_core::object::{ObjectId, VaultId};
 use tacit_core::open::{Keys, open_seals, recovery_slot_key};
 use tacit_core::peers::Peers;
 use tacit_core::rotate::{RotateIn, rotate};
@@ -121,13 +121,17 @@ struct Open {
 }
 
 // offered again until a pass adds nothing: an entry waits for others it names, whatever order the files came in
-fn load_entries(vault: &mut Vault, mut entries: Vec<Entry>) -> Res<()> {
+// returns the entries the table's floor threw out, which the caller can delete from its disk
+fn load_entries(vault: &mut Vault, mut entries: Vec<Entry>) -> Res<Vec<Entry>> {
+    let mut thrown = Vec::new();
     loop {
         let before = entries.len();
         let mut waiting = Vec::new();
         for e in entries {
-            if let Accept::Waiting(_) = vault.accept(e.clone())? {
-                waiting.push(e);
+            match vault.accept(e.clone())? {
+                Accept::Waiting(_) => waiting.push(e),
+                Accept::Frozen => thrown.push(e),
+                _ => {}
             }
         }
         entries = waiting;
@@ -142,6 +146,15 @@ fn load_entries(vault: &mut Vault, mut entries: Vec<Entry>) -> Res<()> {
         );
     }
     warn(vault.flags());
+    Ok(thrown)
+}
+
+// rule 0 of the table's floor first, so what it threw out is told apart on arrival
+fn freeze_to_floor(root: &Path, vault: &mut Vault) -> Res<()> {
+    let floor = vault.table().floor.clone();
+    if !floor_is_start(&floor) {
+        vault.freeze(&store::read_manifests(root, &floor.live)?)?;
+    }
     Ok(())
 }
 
@@ -188,7 +201,12 @@ fn latest_of<'a>(summaries: &'a [Summary], device: &DeviceId) -> Option<&'a Summ
 
 // this device's latest ack, from the summaries it has written
 fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
-    Start::Device(latest_of(summaries, device).and_then(|s| s.ack.clone()))
+    // the latest ack it published, a later summary without one (nothing was open) doesn't take it back
+    let acked = summaries
+        .iter()
+        .filter(|s| s.dev == *device && s.ack.is_some())
+        .max_by_key(|s| s.n);
+    Start::Device(acked.and_then(|s| s.ack.clone()))
 }
 
 fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
@@ -281,7 +299,10 @@ fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
         .iter()
         .any(|d| d.id == local.device && d.state == DeviceState::Revoked);
     let mut vault = Vault::new(local.vault, table, keys, local.device, un.sign, n);
-    load_entries(&mut vault, entries)?;
+    freeze_to_floor(root, &mut vault)?;
+    for e in load_entries(&mut vault, entries)? {
+        store::delete_entry(root, &local.vault, &e)?;
+    }
     if revoked {
         eprintln!(
             "!! this device was revoked, it reads what it already had keys for and nothing newer"
@@ -335,12 +356,56 @@ fn keep_up(o: &mut Open, summaries: &[Summary]) -> Res<()> {
         }
     }
     let latest = latest_of(summaries, &o.vault.device());
-    if latest.is_some_and(|s| s.tab == tab && s.ack == ack) {
-        return Ok(());
+    if !latest.is_some_and(|s| s.tab == tab && s.ack == ack) {
+        let s = o.vault.summarize(tab, ack, now())?;
+        device::write_counter(&o.root, o.vault.counter())?;
+        store::write_summary(&o.root, &vault_id, &s)?;
     }
-    let s = o.vault.summarize(tab, ack, now())?;
-    device::write_counter(&o.root, o.vault.counter())?;
-    store::write_summary(&o.root, &vault_id, &s)
+    tidy(o)
+}
+
+// what nothing needs any more goes from the disk: older summaries, manifests no floor or ack names, and the tables below the
+// prune point (the device's anchor moves up to it, so nothing older is looked for)
+fn tidy(o: &Open) -> Res<()> {
+    let root = &o.root;
+    let vault = o.vault.id();
+    let table = o.vault.table();
+    store::keep_latest_summaries(root, &vault, table)?;
+    let latest = store::read_summaries(root, &vault)?;
+    let mut keep: Vec<ObjectId> = table.floor.live.clone();
+    keep.extend(
+        latest
+            .iter()
+            .filter_map(|s| s.ack.as_ref())
+            .flat_map(|a| a.live.clone()),
+    );
+    store::drop_manifests_except(root, &keep)?;
+
+    let mut peers = Peers::default();
+    let mut verified = Vec::new();
+    for s in latest {
+        // a summary that doesn't verify just isn't counted
+        if peers.offer(s.clone(), &vault, table).is_ok() {
+            verified.push(s);
+        }
+    }
+    let Some(tabs) = peers.tabs(table) else {
+        return Ok(());
+    };
+    // own ack from the ones the device signed only, same as when it opened
+    let me = o.vault.device();
+    let chain = load_chain(root, &vault, &own_start(&verified, &me))?;
+    if let Some(point) = chain.prune_point(&tabs) {
+        let ver = store::read_tables(root, &vault)?
+            .into_iter()
+            .find(|t| t.hash(&vault).is_ok_and(|h| h == point))
+            .map(|t| t.ver);
+        if let Some(ver) = ver {
+            device::write_anchor(root, &point)?;
+            store::drop_tables_below(root, &vault, ver)?;
+        }
+    }
+    Ok(())
 }
 
 // the counter goes to disk before the entry does
@@ -735,6 +800,7 @@ fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<V
     let (table, keys) = recovered_keys(root, password, printed, true)?;
     // read only, so there is no signing key and no device to speak of
     let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
+    freeze_to_floor(root, &mut vault)?;
     load_entries(&mut vault, store::read_entries(root, &vault_id)?)?;
     Ok(vault)
 }

@@ -239,3 +239,84 @@ pub fn drop_seals_below(root: &Path, epoch: u64) -> Res<()> {
     }
     Ok(())
 }
+
+fn remove(path: &Path) -> Res<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+// an entry the floor threw out, its file goes (and the directory when it was the last)
+pub fn delete_entry(root: &Path, vault: &VaultId, e: &Entry) -> Res<()> {
+    let dir = root.join("entries").join(hex(&e.id));
+    remove(&dir.join(hex(&name(&e.to_bytes(vault)?))))?;
+    let _ = fs::remove_dir(&dir);
+    Ok(())
+}
+
+// each device's highest-n summary stays, and the latest one with an ack (rule 8 reads it after a later one without).
+// only ones the table's device signed count, a planted one with a big n mustn't push the real ones out
+pub fn keep_latest_summaries(root: &Path, vault: &VaultId, table: &SlotTable) -> Res<()> {
+    for dev_dir in files(&root.join("summaries"))? {
+        let mut all = Vec::new();
+        for p in files(&dev_dir)? {
+            let s = Summary::from_bytes(&read_named(&p, &hash_part(&p))?, vault)?;
+            let signed = table
+                .devices
+                .iter()
+                .find(|d| d.id == s.dev)
+                .is_some_and(|d| s.verify(vault, &d.sign).is_ok());
+            if signed {
+                all.push((s.n, s.ack.is_some(), p));
+            }
+        }
+        all.sort();
+        let newest_acked = all.last().is_some_and(|(_, a, _)| *a);
+        all.pop();
+        // the latest ack is kept unless the newest summary carries one
+        let acked = all
+            .iter()
+            .rposition(|(_, a, _)| *a)
+            .filter(|_| !newest_acked);
+        for (i, (_, _, p)) in all.into_iter().enumerate() {
+            if Some(i) != acked {
+                remove(&p)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// tables below `ver` and their signatures
+pub fn drop_tables_below(root: &Path, vault: &VaultId, ver: u64) -> Res<()> {
+    for p in files(&root.join("tables"))? {
+        let hash = p
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("")
+            .to_string();
+        let t = SlotTable::from_bytes(&read_named(&p, &hash)?, vault)?;
+        if t.ver < ver {
+            remove(&p)?;
+            let sigs = root.join("sigs").join(&hash);
+            for s in files(&sigs)? {
+                remove(&s)?;
+            }
+            let _ = fs::remove_dir(&sigs);
+        }
+    }
+    Ok(())
+}
+
+// manifests nothing refers to any more
+pub fn drop_manifests_except(root: &Path, keep: &[ObjectId]) -> Res<()> {
+    let keep: Vec<String> = keep.iter().map(|h| hex(h)).collect();
+    for p in files(&root.join("manifests"))? {
+        let file = p.file_name().and_then(|f| f.to_str()).unwrap_or("");
+        if !keep.iter().any(|k| k == file) {
+            remove(&p)?;
+        }
+    }
+    Ok(())
+}

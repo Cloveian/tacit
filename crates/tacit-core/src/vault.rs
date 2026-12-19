@@ -256,6 +256,12 @@ impl Vault {
         Ok(resealed)
     }
 
+    // rule 0 of the table's floor, before the entries are loaded so the ones it threw out are told apart on arrival
+    pub fn freeze(&mut self, chunks: &[Vec<u8>]) -> Result<()> {
+        self.frozen = Some(Frozen::build(&self.table.floor, &self.id, chunks)?);
+        Ok(())
+    }
+
     fn catch_up(&mut self, cut: &Vv) {
         let theirs = cut.pairs().find(|(d, _)| *d == self.device);
         if let Some((_, n)) = theirs.filter(|(_, n)| *n > self.n) {

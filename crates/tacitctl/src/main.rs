@@ -949,7 +949,8 @@ fn commit_checkpoint(o: &Opts) -> Res<()> {
     let next = table.next.clone().ok_or("no checkpoint is open")?;
     let mut peers = Peers::default();
     for s in store::read_summaries(&root, &vault)? {
-        peers.offer(s, &vault, &table)?;
+        // a summary that doesn't verify isn't counted, so a planted one can't hold a commit up
+        let _ = peers.offer(s, &vault, &table);
     }
     let progress = peers.progress(&table, &next)?;
     for dev in &progress.blocking {
@@ -981,6 +982,20 @@ fn commit_checkpoint(o: &Opts) -> Res<()> {
     commit.well_formed()?;
     let hash = commit.hash(&vault)?;
     let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), &printed, &hash)?;
+    // the same check the other devices will make, with this device's own ack
+    let mut chain = Chain::anchor(&vault, &table.to_bytes(&vault)?)?;
+    if let Start::Device(ack) = own_start(
+        &store::read_summaries(&root, &vault)?,
+        &device::ids(&root)?.1,
+    ) {
+        chain.set_ack(ack);
+    }
+    if !matches!(
+        chain.offer(&commit.to_bytes(&vault)?, &sigs)?,
+        Offer::Accepted(_)
+    ) {
+        return Err("the commit doesn't pass the rules yet".into());
+    }
     store::write_table(&root, &vault, &commit)?;
     for s in &sigs {
         store::write_sig(&root, &vault, s)?;

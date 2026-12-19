@@ -1,11 +1,13 @@
 // vault format, keys, slots, recovery split, merge. no I/O
 #![forbid(unsafe_code)]
 
+pub mod admin;
 pub mod aead;
 pub mod argon2;
 pub mod cbor;
 pub mod chain;
 pub mod content;
+pub mod enroll;
 pub mod entry;
 pub mod error;
 pub mod hpke;

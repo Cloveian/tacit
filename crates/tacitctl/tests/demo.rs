@@ -246,6 +246,19 @@ mod demo {
     }
 
     #[test]
+    fn an_empty_pin_or_password_makes_no_vault() {
+        for (pin, password) in [("", PASSWORD), (PIN, "")] {
+            let d = dir("empty");
+            let r = run(
+                &["init", d.to_str().unwrap(), "--no-confirm"],
+                &[("TACIT_PIN", pin), ("TACIT_PASSWORD", password)],
+            );
+            assert!(!r.ok && r.err.contains("can't be empty"), "{}", r.err);
+            assert!(!d.exists());
+        }
+    }
+
+    #[test]
     fn a_directory_with_something_in_it_is_left_alone() {
         let d = dir("occupied");
         std::fs::create_dir_all(&d).unwrap();

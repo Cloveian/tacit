@@ -45,6 +45,9 @@ pub fn secret(prompt: &str, var: Option<&str>) -> io::Result<Zeroizing<String>> 
 pub fn new_secret(what: &str, var: &str) -> io::Result<Zeroizing<String>> {
     let first = secret(&format!("{what}: "), Some(var))?;
     let second = secret(&format!("{what} again: "), Some(var))?;
+    if first.is_empty() {
+        return Err(io::Error::other(format!("the {what} can't be empty")));
+    }
     if *first != *second {
         return Err(io::Error::other(format!(
             "the two typings of the {what} differ"

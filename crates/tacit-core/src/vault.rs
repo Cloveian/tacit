@@ -79,6 +79,8 @@ pub struct Record {
     pub conflicts: Vec<String>,
     // deleted on one side and edited on the other
     pub delete_vs_edit: bool,
+    // fields whose key isn't held or whose ciphertext doesn't open, left out of `fields` and never shown as empty
+    pub unreadable: Vec<String>,
     // fields with equal vv and ep but *dih*ferent ct, and the device that signed them
     pub reused: Vec<(String, DeviceId)>,
 }
@@ -547,22 +549,20 @@ impl Vault {
             return Ok(None);
         }
         let mut fields = Vec::new();
+        let mut unreadable = Vec::new();
         for v in state.values() {
             let v = &v.value;
-            let at = Place {
-                vault: &self.id,
-                epoch: v.ep,
-                kind: v.k,
-                entry: id,
-                field: &v.f,
-            };
-            fields.push(Field {
-                name: v.f.clone(),
-                plain: content::decrypt(&at, self.key(v.ep, v.k)?, &v.ct)?,
-            });
+            match self.plain(id, v) {
+                Some(Some(plain)) => fields.push(Field {
+                    name: v.f.clone(),
+                    plain,
+                }),
+                _ => unreadable.push(v.f.clone()),
+            }
         }
         Ok(Some(Record {
             fields,
+            unreadable,
             conflicts: state.conflicts().into_iter().map(String::from).collect(),
             delete_vs_edit: state.delete_vs_edit(),
             reused: state
@@ -857,14 +857,19 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_key_is_an_error_not_an_empty_field() {
+    fn a_missing_key_leaves_that_field_unreadable_and_not_empty() {
         let mut rng = Fixed(8);
         let mut v = vault_of(A);
         let id = [1; 16];
         v.put(id, &[("title", KeyKind::Index, b"x")], &mut rng)
             .unwrap();
-        v.keys.clear();
-        assert!(v.get(&id).is_err());
+        v.put(id, &[("password", KeyKind::Session, b"y")], &mut rng)
+            .unwrap();
+        v.keys.remove(&(1, KeyKind::Index));
+        let r = v.get(&id).unwrap().unwrap();
+        assert_eq!(r.unreadable, ["title"]);
+        assert_eq!(text(&r, "password"), ["y"]);
+        assert!(text(&r, "title").is_empty());
     }
 
     // a value for `field` at epoch `ep` that the device holding `v` can seal, with a chosen vv

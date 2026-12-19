@@ -295,6 +295,9 @@ fn print_export(v: &Vault) -> Res<()> {
             if !r.conflicts.is_empty() {
                 m.insert("conflicts".into(), r.conflicts.clone().into());
             }
+            if !r.unreadable.is_empty() {
+                m.insert("unreadable".into(), r.unreadable.clone().into());
+            }
             all.push(serde_json::Value::Object(m));
         }
     }
@@ -462,6 +465,9 @@ fn show(o: &Opts) -> Res<()> {
     }
     for c in &r.conflicts {
         println!("!! {c} has concurrent values, write one over them");
+    }
+    for f in &r.unreadable {
+        println!("!! {f} can't be opened, its key isn't held here or the data is damaged");
     }
     for (f, dev) in &r.reused {
         println!(

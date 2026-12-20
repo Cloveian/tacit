@@ -1,0 +1,138 @@
+/* the flow chart on top of beercss: a canvas the camera moves over, boxes laid out by dagre, arrows between them */
+:root {
+  --font-icon: "Material Symbols Rounded";
+  /* M3 Expressive springs as css linear(): one that pops past and settles, one gentle enough for the camera */
+  --spring: linear(0, 0.05 1.2%, 0.2 2.5%, 0.585 5.4%, 0.822 7.6%, 1.002 10%, 1.091 12.4%, 1.115 15%, 1.098 17.3%, 1.03 22.2%, 0.996 26.5%, 0.987 30.3%, 0.993 37.4%, 1.002 45.8%, 1);
+  --spring-soft: linear(0, 0.06 3%, 0.25 7%, 0.55 13%, 0.8 20%, 0.95 28%, 1.02 37%, 1.03 45%, 1.01 60%, 1);
+}
+/* the subset next to beer.min.css. ?v= goes up when the icon list changes, or a browser keeps the old one */
+@font-face { font-family: "Material Symbols Rounded"; font-style: normal; font-weight: 400; font-display: block; src: url(vendor/beercss/material-symbols-rounded.woff2?v=18) format("woff2"); }
+
+/* the top, a big rounded tonal panel like the chart window under it, kept short so the chart gets the screen */
+main.top { margin: 1rem 1.5rem 0; padding: 1rem 1.4rem 1.1rem; border-radius: 2rem; background: var(--surface-container-low); }
+.title { display: flex; align-items: center; gap: .75rem; }
+/* the drawn logo (lock and name) as a mask, so it takes the text colour in light, dark and any seed */
+#pitch .logo { width: 6.4rem; height: 2.4rem; margin: 0; background: var(--on-surface); mask: url(logo.svg) center / contain no-repeat; transition: rotate .5s var(--spring), scale .5s var(--spring); }
+#pitch .logo:hover { rotate: -4deg; scale: 1.06; }
+#pitch p { margin: .25rem 0 0; text-wrap: pretty; } /* beercss spaces paragraphs a whole rem apart */
+#pitch p b { color: var(--on-surface); font-weight: 700; } /* the emphasized half */
+/* the unaudited note as a tonal chip, its lock in an Expressive shape */
+.note { display: inline-flex; align-items: center; gap: .45rem; padding: .25rem .85rem .25rem .3rem; border-radius: 1rem; background: var(--tertiary-container); color: var(--on-tertiary-container); font-size: .8rem; }
+#pitch .note .shape { width: 1.5rem; height: 1.5rem; background: var(--tertiary); color: var(--on-tertiary); }
+.note .shape i { font-size: .95rem; }
+/* under the chart, a quiet row like most sites have: links, the licence, the colour picker */
+.credits { grid-row: bottom; grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding: .25rem max(1.5rem, calc((100% - 72rem) / 2)) .5rem; font-size: .95rem; line-height: 1.4; }
+.credits .links { display: flex; align-items: center; gap: 1.6rem; }
+.credits a, .credits summary { color: var(--primary); text-decoration: none; }
+.credits a:hover, .credits summary:hover { text-decoration: underline; }
+.credits > span { color: var(--on-surface); }
+/* the two pop ups, they open upwards from the bottom of the page */
+.pop { position: relative; }
+.pop summary { display: inline-flex; align-items: center; gap: .35rem; list-style: none; cursor: pointer; }
+.pop summary::-webkit-details-marker { display: none; }
+.pop.right summary { color: var(--on-surface); }
+.pop[open] summary i:last-child { transform: rotate(180deg); }
+.pop .sheet { position: absolute; bottom: calc(100% + .6rem); left: 0; z-index: 10; display: flex; flex-direction: column; gap: .45rem; padding: .8rem 1rem; border-radius: 1rem; background: var(--surface-container-high); box-shadow: var(--elevate2); white-space: nowrap; }
+.pop.right .sheet { left: auto; right: 0; flex-direction: row; align-items: center; gap: .5rem; }
+.swatch { width: 1.75rem; height: 1.75rem; min-width: 0; min-height: 0; padding: 0; border: 2px solid var(--outline-variant); }
+.swatch.custom { background: var(--surface-container-highest); color: var(--on-surface-variant); }
+#given { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin: .75rem 0 0; }
+#given .field { flex: 2; min-width: 10rem; margin: 0; }
+#given .field.totp { flex: 3; }
+#status { margin: .25rem 0 0; color: var(--error); }
+#status:empty { display: none; }
+
+
+/* the camera's window, full width, the canvas inside moves */
+#viewport { grid-row: footer; grid-column: 1 / -1; /* body is a beercss grid, under main and full width */ position: relative; /* the rest of the screen under the top, so the credits are only there for whoever scrolls on purpose */ height: calc(100dvh - var(--top, 11rem) - 2.5rem); min-height: 28rem; margin: 1rem 1.5rem .5rem; overflow: hidden; border-radius: 2rem; background: var(--surface-container-lowest); border: 1px solid var(--outline-variant); cursor: grab; }
+#viewport:active { cursor: grabbing; }
+#canvas { position: absolute; }
+/* the camera's buttons as an Expressive floating toolbar */
+.camera { position: absolute; right: 1rem; bottom: 1rem; z-index: 5; display: flex; gap: .15rem; padding: .3rem; border-radius: 2rem; background: var(--surface-container-high); box-shadow: var(--elevate2); }
+.camera button.circle { background: none; color: var(--on-surface-variant); }
+/* M3 Expressive shape morph: round buttons go squarer while pressed, Run stays that way while a run goes */
+#run, #follow, .camera button { transition: border-radius .35s var(--spring); }
+#run:active, .camera button:active { border-radius: .75rem; }
+#follow:active { border-radius: .6rem; }
+#run:disabled { border-radius: .9rem; }
+/* Run, bigger, the play icon a loading indicator and the label "Running" while a run goes */
+#run { height: 3rem; padding: 0 1.5rem 0 1.2rem; border-radius: 1.5rem; font-size: 1rem; }
+#run .shape { width: 1.5rem; height: 1.5rem; background: currentColor; }
+#run:not(.going) :is(.shape, .going), #run.going :is(i, .idle) { display: none; }
+/* shows once the camera's been taken over by hand */
+#follow { position: absolute; left: 50%; bottom: 1rem; z-index: 5; transform: translateX(-50%); height: 3.5rem; padding: 0 1.4rem 0 1.1rem; border-radius: 1.25rem; background: var(--primary-container); color: var(--on-primary-container); box-shadow: var(--elevate3); } /* an Expressive FAB, rounded square */
+#follow[hidden] { display: none; }
+
+/* a flow's shaded area, placed by chart.js. its name like a card title, scaled up, after its numbered shape */
+.group { position: absolute; display: flex; align-items: flex-start; gap: .9rem; padding: 1.1rem 1.4rem; border-radius: 2rem; background: var(--surface-container); color: var(--on-surface-variant); font-size: 1.35rem; font-weight: 700; line-height: 2.5rem; }
+#canvas .group .number { width: 2.5rem; height: 2.5rem; background: var(--primary); color: var(--on-primary); font-size: 1rem; }
+#canvas .group.active .number { animation: to-rotate 3s linear infinite; }
+#canvas .group.active .number > span { animation: to-rotate 3s linear infinite reverse; }
+@media (prefers-reduced-motion: reduce) { #canvas .group.active .number, #canvas .group.active .number > span { animation: none; } }
+
+/* dim till the run gets there, then its device's container colour */
+.laptop { --wave: var(--primary); --on-wave: var(--on-primary); --fill: var(--primary-container); --on-fill: var(--on-primary-container); }
+.relay { --wave: var(--outline); --on-wave: var(--surface); --fill: var(--surface-container-highest); --on-fill: var(--on-surface); }
+.phone { --wave: var(--tertiary); --on-wave: var(--on-tertiary); --fill: var(--tertiary-container); --on-fill: var(--on-tertiary-container); }
+#canvas .box { position: absolute; z-index: 1; width: 23rem; margin: 0; padding: .9rem 1.1rem; border-radius: 1.75rem; /* M3 extra large */ background: var(--surface-container-lowest); opacity: .45; cursor: auto; }
+#canvas #relay-login { width: 24rem; }
+/* till its step runs it's only as tall as its title and description, in the middle of the room the layout kept for it, then it opens */
+#canvas .box { height: var(--full, auto); overflow: hidden; transition: opacity .3s, height .5s var(--spring), margin-top .5s var(--spring); }
+#canvas .box:not(.lit, .running) { height: var(--short, auto); margin-top: calc((var(--full, 0px) - var(--short, 0px)) / 2); }
+#canvas .box.measuring > pre { display: none; }
+@media (prefers-reduced-motion: reduce) { #canvas .box { transition: opacity .3s; } }
+#canvas .box.lit { opacity: 1; background: var(--fill); color: var(--on-fill); animation: land .6s var(--spring); }
+/* a value landing, a small springy pop */
+@keyframes land { from { transform: scale(.94); } }
+@media (prefers-reduced-motion: reduce) { #canvas .box.lit { animation: none; } }
+/* the running step's fill and outline are one wavy shape, drawn in chart.js */
+#canvas .box:is(.running, .live) { opacity: 1; background: none; box-shadow: none; color: var(--on-fill); }
+.device { display: inline-flex; }
+/* the device's icon in its own Expressive shape, cookie for the laptop, burst for the relay, pill for the phone */
+#canvas .device .shape { width: 1.6rem; height: 1.6rem; background: var(--wave); color: var(--on-wave); }
+.device i { font-size: 1rem; }
+/* while its step works, or the pointer's on a finished card, the shape turns and breathes, the icon in it turned back so it stays upright (beercss has to-rotate) */
+#canvas .box:is(.running, .live) .device .shape, #canvas #code.live .copy, #canvas .box.lit:hover .device .shape { animation: to-rotate 4s linear infinite, breathe 1.4s ease-in-out infinite; }
+#canvas .box:is(.running, .live) .device .shape > i, #canvas #code.live .copy > i, #canvas .box.lit:hover .device .shape > i { animation: to-rotate 4s linear infinite reverse; }
+/* still while the pointer's on it, the hover tilt stays */
+#canvas #code .copy:hover, #canvas #code .copy:hover > i { animation: none; }
+@keyframes breathe { 50% { scale: 1.15; } }
+@media (prefers-reduced-motion: reduce) { #canvas .box.lit:hover .device .shape, #canvas .box.lit:hover .device .shape > i, #canvas .box:is(.running, .live) .device .shape, #canvas .box:is(.running, .live) .device .shape > i, #canvas #code .copy, #canvas #code .copy > i { animation: none; } }
+/* the device's shape and the title share the top row, the rest goes full width under them */
+#canvas .box { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: .6rem; }
+#canvas .box > :not(.device, h6) { grid-column: 1 / -1; }
+#canvas .box h6 { margin: 0; font-size: 1.05rem; font-weight: 700; line-height: 1.3; text-wrap: balance; } /* Expressive's emphasized title */
+#canvas .box p { margin: .2rem 0 .6rem; font-size: .85rem; line-height: 1.4; opacity: .85; text-wrap: pretty; }
+/* beercss draws pre as a quote, a bar down the side. here it's a value sitting in the card */
+/* rows are made to fit, pre-wrap only catches what doesn't, and then breaks at spaces first */
+#canvas .box pre { margin: 0; padding: .6rem .75rem; border: 0; border-radius: .9rem; background: color-mix(in srgb, var(--surface) 55%, transparent); font: .75rem/1.5 ui-monospace, "Roboto Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow-y: auto; }
+.box pre:empty { display: none; }
+#canvas .box h6 + pre { margin-top: .6rem; } /* no description in between, same gap as one would leave */
+#canvas :is(#recovery, #relay-login) pre { max-height: none; }
+/* the code big on the first line, the countdown small under it, room on the right for the copy button */
+#canvas #code .out { position: relative; }
+#canvas #code pre { padding-right: 3.5rem; }
+#canvas #code pre::first-line { font-size: 1.9rem; font-weight: 600; letter-spacing: .08em; line-height: 2.6rem; }
+/* an Expressive icon button in the cookie shape, turns a little on hover */
+#canvas #code .copy { position: absolute; right: .55rem; top: 50%; width: 2.4rem; height: 2.4rem; translate: 0 -50%; background: var(--wave); color: var(--on-wave); transition: rotate .4s var(--spring); }
+#canvas #code .copy:hover { rotate: 30deg; }
+#canvas #code:not(.lit) .copy { display: none; }
+.busy { display: inline-flex; align-items: center; gap: .5rem; font-style: italic; opacity: .85; }
+#canvas .busy .shape { width: 1.5rem; height: 1.5rem; background: var(--wave); } /* M3 Expressive's loading indicator */
+.nowrap { white-space: nowrap; } /* a kaomoji breaks between its symbols otherwise */
+
+#arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+#arrows path { fill: none; stroke: var(--outline); stroke-width: 2; }
+#arrows marker path { fill: var(--carries); stroke: none; }
+/* what an arrow carries */
+.key { --carries: var(--primary); }
+.login { --carries: var(--tertiary); }
+.sync { --carries: var(--outline); }
+.admin { --carries: var(--secondary); }
+#arrows :is(.key, .login, .sync, .admin) { stroke: var(--carries); }
+#arrows .far { stroke-dasharray: 0.1 7; stroke-linecap: round; stroke-width: 2.5; }
+/* while the step that uses it runs, the dots march towards it */
+#arrows .far.live { animation: march .5s linear infinite; }
+@keyframes march { to { stroke-dashoffset: -7.1; } }
+@media (prefers-reduced-motion: reduce) { #arrows .far.live { animation: none; } }
+#arrows .frame { stroke-width: 3; stroke-linecap: round; }

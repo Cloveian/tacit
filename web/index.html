@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tacit</title>
+  <link rel="stylesheet" href="vendor/beercss/beer.min.css">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="theme.js"></script>
+  <script type="module" src="flow.js"></script>
+</head>
+<body>
+  <main class="top">
+    <section class="pitch" id="pitch">
+      <div class="title">
+        <h5 class="logo" aria-label="Tacit"></h5>
+        <span class="note"><span class="shape soft-burst"><i>lock</i></span>Unaudited prototype, made-up test data only please (人>﹏<*)</span>
+      </div>
+      <p><b>End-to-end encrypted passwords and 2FA codes, the sync server only ever sees scrambled bytes.</b> Type a made-up login and press Run, the real core runs it in your browser.</p>
+    </section>
+
+    <form id="given">
+      <div class="field small label fill round"><input name="vault" value="correct horse battery" placeholder=" "><label>Vault password</label></div>
+      <div class="field small label fill round"><input name="title" value="bank" placeholder=" "><label>Site</label></div>
+      <div class="field small label fill round"><input name="username" value="me@example.com" placeholder=" "><label>Username</label></div>
+      <div class="field small label fill round"><input name="password" value="hunter2" placeholder=" "><label>Password</label></div>
+      <div class="field small label fill round totp"><input name="totp" value="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" placeholder=" "><label>TOTP secret</label></div>
+      <button id="run" type="submit" disabled><i>play_arrow</i><span class="shape loading-indicator"></span><span class="idle">Run</span><span class="going">Running</span></button>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+
+  <section id="viewport">
+    <div id="canvas">
+      <svg id="arrows" aria-hidden="true"></svg>
+      <article class="box laptop" id="password"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Your vault password</h6><p>Only you know it, it never leaves the laptop.</p><pre></pre></article>
+      <article class="box laptop" id="argon"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Stretched with Argon2id</h6><p>Slow and memory hungry on purpose, each guess costs an attacker 256 MiB of memory.</p><pre></pre></article>
+      <article class="box laptop" id="keys"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Vault keys made</h6><p>Four random keys, everything in the vault is locked with these.</p><pre></pre></article>
+      <article class="box laptop" id="recovery"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Two recovery keys to print</h6><p>With the password, these two rebuild everything if every device is lost.</p><pre></pre></article>
+      <article class="box laptop" id="table"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Slot table v1</h6><p>The signed list of who can open the vault and who can change the list. Just this laptop for now.</p><pre></pre></article>
+      <article class="box laptop" id="seals"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Keys sealed</h6><p>Locked to the laptop's own key, plus a copy for the recovery slot, which only the password and both printed keys open.</p><pre></pre></article>
+      <article class="box relay" id="first-files"><span class="device" role="img" aria-label="Relay"><span class="shape soft-burst"><i aria-hidden="true">cloud</i></span></span><h6>Uploaded</h6><p>The table and the sealed keys. None of it opens without a device key.</p><pre></pre></article>
+      <article class="box laptop" id="login"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Your login</h6><pre></pre></article>
+      <article class="box laptop" id="encrypted"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Each field encrypted</h6><p>XChaCha20-Poly1305 with the vault keys. Site and username use one key, password and TOTP another.</p><pre></pre></article>
+      <article class="box laptop" id="signed"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Signed by the laptop</h6><p>If anything changes on the way, the phone can tell.</p><pre></pre></article>
+      <article class="box relay" id="entry-file"><span class="device" role="img" aria-label="Relay"><span class="shape soft-burst"><i aria-hidden="true">cloud</i></span></span><h6>Uploaded</h6><p>One file, named by its hash.</p><pre></pre></article>
+      <article class="box relay" id="relay-files"><span class="device" role="img" aria-label="Relay"><span class="shape soft-burst"><i aria-hidden="true">cloud</i></span></span><h6>Every file it holds</h6><p>File names (hashes), sizes, and when they show up.</p><pre></pre></article>
+      <article class="box relay" id="relay-login"><span class="device" role="img" aria-label="Relay"><span class="shape soft-burst"><i aria-hidden="true">cloud</i></span></span><h6>Your login, as the relay sees it</h6><p>Field names, which device and a counter are readable. The values aren't.</p><pre></pre></article>
+      <article class="box laptop" id="phone-sealed"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Keys sealed to the phone</h6><pre></pre></article>
+      <article class="box laptop" id="phone-signed"><span class="device" role="img" aria-label="Laptop"><span class="shape sided-cookie9"><i aria-hidden="true">laptop_mac</i></span></span><h6>Signed with the password and both recovery keys</h6><p>Adding a device needs all three, so a stolen laptop can't add one.</p><pre></pre></article>
+      <article class="box relay" id="table2"><span class="device" role="img" aria-label="Relay"><span class="shape soft-burst"><i aria-hidden="true">cloud</i></span></span><h6>Slot table v2</h6><p>Same list, plus the phone.</p><pre></pre></article>
+      <article class="box phone" id="phone-keys"><span class="device" role="img" aria-label="Phone"><span class="shape pill"><i aria-hidden="true">smartphone</i></span></span><h6>The phone makes its own keys</h6><p>The private halves stay on the phone, only the public halves go to the laptop.</p><pre></pre></article>
+      <article class="box phone" id="phone-open"><span class="device" role="img" aria-label="Phone"><span class="shape pill"><i aria-hidden="true">smartphone</i></span></span><h6>Opens its sealed keys</h6><p>With its own private key and the files on the relay, the laptop doesn't need to be on.</p><pre></pre></article>
+      <article class="box phone" id="phone-check"><span class="device" role="img" aria-label="Phone"><span class="shape pill"><i aria-hidden="true">smartphone</i></span></span><h6>Checks the signature</h6><p>Only logins signed by a device in the table get in.</p><pre></pre></article>
+      <article class="box phone" id="phone-login"><span class="device" role="img" aria-label="Phone"><span class="shape pill"><i aria-hidden="true">smartphone</i></span></span><h6>Decrypted <span class="nowrap">(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧</span></h6><pre></pre></article>
+      <article class="box phone" id="code"><span class="device" role="img" aria-label="Phone"><span class="shape pill"><i aria-hidden="true">smartphone</i></span></span><h6>TOTP code</h6><p>From the decrypted secret, a new one every 30 seconds.</p><div class="out"><pre></pre><button class="shape sided-cookie9 copy panzoom-exclude" type="button" title="Copy the code"><i>content_copy</i></button></div></article>
+    </div>
+    <button id="follow" class="extra round" hidden><i>my_location</i><span>Focus</span></button>
+    <nav class="camera">
+      <button id="zoom-in" class="circle" title="Zoom in"><i>zoom_in</i></button>
+      <button id="zoom-out" class="circle" title="Zoom out"><i>zoom_out</i></button>
+      <button id="fit" class="circle" title="Show everything"><i>zoom_out_map</i></button>
+    </nav>
+  </section>
+
+  <section class="credits" id="credits" role="contentinfo">
+    <nav class="links">
+      <a href="https://github.com/Cloveian/tacit">Source</a>
+      <a href="https://github.com/Cloveian/tacit/blob/main/LICENSE">License</a>
+      <a href="https://github.com/Cloveian">Clover</a>
+      <details class="pop">
+        <summary>Built with</summary>
+        <div class="sheet">
+          <a href="https://m3.material.io">Material Design 3</a>
+          <a href="https://www.beercss.com">Beer CSS</a>
+          <a href="https://github.com/beercss/material-dynamic-colors">material-dynamic-colors</a>
+          <a href="https://github.com/material-foundation/material-color-utilities">Material Color Utilities</a>
+          <a href="https://fonts.google.com/icons">Material Symbols</a>
+          <a href="https://github.com/dagrejs/dagre">dagre</a>
+          <a href="https://github.com/timmywil/panzoom">panzoom</a>
+          <a href="https://www.adaptagrams.org/documentation/libavoid.html">libavoid</a>
+          <a href="https://github.com/Aksem/libavoid-js">libavoid-js</a>
+          <a href="https://crates.io/crates/wasm-bindgen">wasm-bindgen</a>
+        </div>
+      </details>
+    </nav>
+    <span>GPL-3.0-or-later, no warranty</span>
+    <details class="pop right">
+      <summary><i>palette</i>Colour<i>expand_more</i></summary>
+      <div class="sheet swatches" aria-label="Page colour">
+        <button class="circle swatch" data-seed="#a8c8ff" title="Blue"></button>
+        <button class="circle swatch" data-seed="#c8b6ff" title="Lavender"></button>
+        <button class="circle swatch" data-seed="#a8e6cf" title="Mint"></button>
+        <button class="circle swatch" data-seed="#ffc8a8" title="Peach"></button>
+        <button class="circle swatch" data-seed="#ffb3d1" title="Pink"></button>
+        <button class="circle swatch custom" title="Any colour"><i>palette</i><input id="seed" type="color" value="#a8c8ff"></button>
+      </div>
+    </details>
+  </section>
+</body>
+</html>

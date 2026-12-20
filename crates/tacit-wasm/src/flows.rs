@@ -111,11 +111,23 @@ fn put_table(relay: &mut Relay, vault: &VaultId, t: &SlotTable) -> Res<Json> {
     Ok(json!({"file": file, "ver": t.ver, "devices": devices}))
 }
 
-fn put_seals(relay: &mut Relay, vault: &VaultId, seals: &[KeySeal]) -> Res<Json> {
+// `device` names whoever holds the slots that aren't the recovery slot
+fn put_seals(
+    relay: &mut Relay,
+    vault: &VaultId,
+    t: &SlotTable,
+    device: &str,
+    seals: &[KeySeal],
+) -> Res<Json> {
     let mut out = Vec::new();
     for s in seals {
         let file = put_file(relay, "seals", s.to_bytes(vault)?);
-        out.push(json!({"key": kind_name(s.kind), "file": file, "sealed": hex(&s.ct)}));
+        let to = if s.slot == t.recovery.slot {
+            "recovery"
+        } else {
+            device
+        };
+        out.push(json!({"key": kind_name(s.kind), "to": to, "file": file, "sealed": hex(&s.ct)}));
     }
     Ok(Json::Array(out))
 }
@@ -184,7 +196,7 @@ impl Demo {
         let t = &made.table;
         let mut relay = Relay::new();
         let table = put_table(&mut relay, &vault, t)?;
-        let seals = put_seals(&mut relay, &vault, &made.seals)?;
+        let seals = put_seals(&mut relay, &vault, t, "laptop", &made.seals)?;
         let out = json!({
             "vault": hex(&vault),
             "laptop": hex(&laptop.id),
@@ -313,7 +325,13 @@ impl Demo {
             put_file(&mut self.relay, "sigs", s.to_bytes(&self.vault)?);
             signed.push(json!({"by": by, "sig": hex(&s.sig)}));
         }
-        let seals = put_seals(&mut self.relay, &self.vault, &made.seals)?;
+        let seals = put_seals(
+            &mut self.relay,
+            &self.vault,
+            &made.table,
+            "phone",
+            &made.seals,
+        )?;
         let out = json!({
             "phone": hex(&phone.id),
             "slot_key": hex(&phone.slot_pub),

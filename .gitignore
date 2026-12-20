@@ -5,3 +5,4 @@ __pycache__/
 .playwright-mcp/
 /.venv/
 /target
+/web/pkg

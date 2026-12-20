@@ -1,0 +1,3 @@
+beercss 5.0.3 from npm, dist/cdn/beer.min.css and beer.min.js. MIT
+material-symbols-rounded.woff2: a subset of Material Symbols Rounded from Google Fonts (icon_names check, cloud, content_copy, expand_more, laptop_mac, lock, my_location, palette, play_arrow, smartphone, zoom_in, zoom_out, zoom_out_map). Apache-2.0, LICENSE-material-symbols
+loading-indicator, sided-cookie9, soft-burst, pill, sunny, flower, leaf-clover4, burst (.svg): M3 Expressive shapes from beercss dist/cdn, used through its .shape classes

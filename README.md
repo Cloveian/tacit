@@ -18,6 +18,13 @@ A guided four-minute run of the real code on a throwaway vault (Enter moves on):
 
 [docs/how-it-works.md](docs/how-it-works.md) goes through the same acts in plain words, one at a time.
 
+Or see it as a flow chart: type a test login and follow it from a laptop, through the relay, to a phone, with the real value at every step computed by the core running in your browser (needs the wasm32 target and `wasm-bindgen`, `rust-wasm wasm-bindgen` on Arch):
+
+```
+sh tools/build-web.sh
+python3 -m http.server 8417 -d web
+```
+
 Under the demo the same pieces are plain commands, and `sh tools/demo.sh` runs a scripted session of them. A vault is a directory. `init`, `add`, `edit`, `rm`, `list`, `get`, `totp` and `export` are the everyday ones. `enroll DIR NEWDIR` adds a device, `sync DIR OTHER` copies what one directory has that the other lacks (a shared folder does the same job), and `recover` opens a vault from the password and both paper keys. `revoke DIR DEVICE`, `passwd DIR`, `checkpoint DIR` and `commit DIR` are the admin ones, and each asks for the password and both paper keys (so does `enroll`).
 
 ## Components
@@ -25,6 +32,7 @@ Under the demo the same pieces are plain commands, and `sh tools/demo.sh` runs a
 | Component | What it is | Status |
 |---|---|---|
 | `tacit-core` | Shared Rust core: vault format, unlock policies, sync | Working, unaudited (format, merge rules, recovery, TOTP, a second device, revocation, checkpoints; sync here is copying files, no relay yet) |
+| `tacit-wasm` | `tacit-core` compiled for the browser, for the flow chart page in `web/` | Working (create a vault, save a login, what the relay sees, add a phone, open it there, TOTP) |
 | `tacitd` | Desktop daemon for Linux and Windows: vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), NFC bridge for security keys on Linux | Planned |
 | `tacit-uhid` | Small root-owned Linux helper that creates only the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Planned |
 | `tacitctl` | Command-line client for everything `tacitd` does, over the same documented socket API any frontend (a Quickshell panel, a GUI) can use | Terminal demo works (two devices, revoke and commit, vault in a directory, no daemon yet) |

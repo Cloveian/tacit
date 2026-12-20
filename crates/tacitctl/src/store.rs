@@ -91,7 +91,7 @@ fn read_object<T>(
         Err(e) => return Err(e.into()),
     };
     let got = if hex(&name(&bytes)) != hash_in_name {
-        Err(format!("{} doesn't match its name", path.display()).into())
+        Err("doesn't match its name".into())
     } else {
         decode(&bytes)
     };

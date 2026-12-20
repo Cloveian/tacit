@@ -33,6 +33,18 @@ $T edit "$DIR" bank --password hunter3
 say rm mail
 $T rm "$DIR" mail
 
+note "a phone joins (password and both paper keys sign the change), then it is stolen and revoked"
+say enroll
+PHONE="$DIR-phone"
+env TACIT_RECOVERY_1="$K1" TACIT_RECOVERY_2="$K2" TACIT_NEW_PIN=1357 $T enroll "$DIR" "$PHONE" | tee "$DIR.enrolled"
+ID=$(sed 's/enrolled device \([0-9a-f]\{8\}\).*/\1/' "$DIR.enrolled" | head -1)
+TACIT_PIN=1357 $T list "$PHONE"
+say revoke
+env TACIT_RECOVERY_1="$K1" TACIT_RECOVERY_2="$K2" $T revoke "$DIR" "$ID"
+$T list "$DIR" >/dev/null
+say commit
+env TACIT_RECOVERY_1="$K1" TACIT_RECOVERY_2="$K2" $T commit "$DIR"
+
 note "what is on disk (nothing readable)"
 find "$DIR" -type f | sed "s#$DIR/##" | sort | head -12
 if grep -rqa -e hunter -e bank -e branch "$DIR"; then echo "plaintext found"; exit 1; fi
@@ -46,4 +58,4 @@ env -u TACIT_PIN TACIT_RECOVERY_1="$K1" TACIT_RECOVERY_2="$K2" $T recover "$DIR"
 
 note "recover with one key twice"
 env -u TACIT_PIN TACIT_RECOVERY_1="$K1" TACIT_RECOVERY_2="$K1" $T recover "$DIR" || true
-rm -rf "$(dirname "$DIR")" "$DIR.init"
+rm -rf "$(dirname "$DIR")" "$DIR.init" "$DIR.enrolled" "$PHONE"

@@ -5,10 +5,9 @@ use std::path::PathBuf;
 use tacit_core::secret::Secret;
 use zeroize::Zeroizing;
 
-use crate::{
-    Open, Res, commit, make_device, make_vault, open_checkpoint_on, open_pin, put, recovered_keys,
-    revoke, save, store, write_vault,
-};
+use crate::ceremony::{commit, make_device, open_checkpoint_on, recovered_keys, revoke};
+use crate::opening::{Open, open_pin, save};
+use crate::{Res, make_vault, put, store, write_vault};
 
 const PASSWORD: &str = "correct horse battery";
 const SHARED: [u8; 16] = [0xee; 16];
@@ -226,7 +225,7 @@ impl World {
         self.settle()?;
         let mut o = self.open(0)?;
         let new = "battery staple horse";
-        crate::rotation(&mut o, None, Some(new), &self.password, &self.printed)?;
+        crate::ceremony::rotation(&mut o, None, Some(new), &self.password, &self.printed)?;
         self.password = new.to_string();
         self.same("right after the password change")
     }

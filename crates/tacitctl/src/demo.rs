@@ -9,11 +9,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rand_core::Rng;
 use tacit_core::words;
 
+use crate::ceremony::{commit, make_device, open_recovered, recovered_keys, revoke};
 use crate::login::FIELDS;
+use crate::opening::{Open, open_pin};
 use crate::rng::SysRng;
 use crate::store;
-use crate::{Given, Res, find, first, hex, key_rows, make_vault, open_pin, open_recovered, put};
-use crate::{code_line, commit, make_device, recovered_keys, revoke, write_vault};
+use crate::{Given, Res, find, first, hex, key_rows, make_vault, put};
+use crate::{code_line, write_vault};
 use zeroize::Zeroizing;
 
 const PIN: &str = "2468";
@@ -224,7 +226,7 @@ fn make(s: &Screen, root: &Path) -> Res<tacit_core::setup::Setup> {
     Ok(made)
 }
 
-fn save_logins(s: &Screen, root: &Path) -> Res<(crate::Open, [u8; 16])> {
+fn save_logins(s: &Screen, root: &Path) -> Res<(Open, [u8; 16])> {
     s.act(2, "save some logins");
     let t = Instant::now();
     let mut open = open_pin(root, PIN.as_bytes())?;
@@ -344,7 +346,7 @@ fn thief(s: &Screen, root: &Path, github: &[u8; 16]) -> Res<()> {
     Ok(())
 }
 
-fn use_it(s: &Screen, open: &crate::Open) -> Res<()> {
+fn use_it(s: &Screen, open: &Open) -> Res<()> {
     s.act(4, "use it");
     let (_, r) = find(&open.vault, "GitHub")?;
     let seed = first(&r, "totp").ok_or("no seed")?;
@@ -367,7 +369,7 @@ fn use_it(s: &Screen, open: &crate::Open) -> Res<()> {
 }
 
 // wifi password set to one value
-fn password_edit(open: &mut crate::Open, id: tacit_core::entry::EntryId, to: &str) -> Res<()> {
+fn password_edit(open: &mut Open, id: tacit_core::entry::EntryId, to: &str) -> Res<()> {
     let fields = vec![(
         "password",
         tacit_core::keys::KeyKind::Session,

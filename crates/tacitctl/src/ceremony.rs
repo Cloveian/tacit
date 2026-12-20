@@ -1,0 +1,398 @@
+// the admin ceremonies, signed with the password and both printed keys: recover, enrol, revoke, new password, checkpoint, commit
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tacit_core::admin::sign_with_secrets;
+use tacit_core::chain::{Chain, Offer};
+use tacit_core::checkpoint;
+use tacit_core::enroll::{EnrollIn, enroll};
+use tacit_core::open::{Keys, open_seals, recovery_slot_key};
+use tacit_core::peers::Peers;
+use tacit_core::rotate::{RotateIn, rotate};
+use tacit_core::secret::Secret;
+use tacit_core::slot::SlotKind;
+use tacit_core::table::{DeviceState, Floor, SlotTable};
+use tacit_core::tablesig::TableSig;
+use tacit_core::tablesig::public_key;
+use tacit_core::vault::Vault;
+use tacit_core::vv::DeviceId;
+use tacit_core::words;
+use zeroize::Zeroizing;
+
+use crate::opening::{
+    Open, Start, current_table, freeze_to_floor, load_entries, open_device, own_start, save,
+};
+use crate::{Opts, Res, device, hex, is_free, store, term};
+
+use crate::device::Local;
+use crate::rng::SysRng;
+
+// the vault password, then the two printed keys as words
+pub(crate) fn ask_password_and_keys() -> Res<(Zeroizing<String>, Vec<Secret<32>>)> {
+    let password = term::secret("vault password: ", Some("TACIT_PASSWORD"))?;
+    let mut printed = Vec::new();
+    for (i, var) in ["TACIT_RECOVERY_1", "TACIT_RECOVERY_2"]
+        .into_iter()
+        .enumerate()
+    {
+        let typed = term::secret(&format!("recovery key {} (24 words): ", i + 1), Some(var))?;
+        if let Some(at) = words::first_unknown(&typed) {
+            return Err(format!("word {at} of key {} isn't in the list", i + 1).into());
+        }
+        printed.push(words::from_words(&typed)?);
+    }
+    Ok((password, printed))
+}
+
+// the current table and every key the recovery slot holds, from the password and the printed keys
+pub(crate) fn recovered_keys(
+    root: &Path,
+    password: &[u8],
+    printed: &[Secret<32>],
+    newest: bool,
+) -> Res<(SlotTable, Keys)> {
+    let (vault_id, device) = device::ids(root)?;
+    let start = if newest {
+        Start::Newest
+    } else {
+        own_start(&store::read_summaries(root, &vault_id)?, &device)
+    };
+    let table = current_table(root, &vault_id, &start)?;
+    let sk = recovery_slot_key(&table, &vault_id, printed, password)
+        .map_err(|_| "the password and keys don't open this vault")?;
+    let slot = table
+        .slots
+        .iter()
+        .find(|s| s.kind == SlotKind::Recovery)
+        .map(|s| s.id)
+        .ok_or("no recovery slot")?;
+    let keys = open_seals(
+        &table,
+        &vault_id,
+        &slot,
+        &sk,
+        &store::read_seals(root, &vault_id)?,
+    )?;
+    Ok((table, keys))
+}
+
+pub(crate) fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<Vault> {
+    let (vault_id, _) = device::ids(root)?;
+    let (table, keys) = recovered_keys(root, password, printed, true)?;
+    // read only, so there is no signing key and no device to speak of
+    let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
+    freeze_to_floor(root, &mut vault)?;
+    load_entries(
+        &mut vault,
+        store::read_entries(root, &vault_id)?,
+        &BTreeSet::new(),
+    )?;
+    Ok(vault)
+}
+
+// a second device: the admin ceremony (the password and both printed keys, there is no security key at this step) lists it
+pub(crate) fn enroll_device(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let new_root = PathBuf::from(o.pos.get(1).ok_or("where should the new device live?")?);
+    if !is_free(&new_root) {
+        return Err("that directory already has something in it".into());
+    }
+    let (password, printed) = ask_password_and_keys()?;
+    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
+    let pin = term::new_secret("PIN for the new device", "TACIT_NEW_PIN")?;
+    let made = make_device(&root, &new_root, &parent, &keys, &password, &printed, &pin);
+    match made {
+        Ok(id) => {
+            println!(
+                "enrolled device {} in {}",
+                &hex(&id)[..8],
+                new_root.display()
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&new_root);
+            Err(e)
+        }
+    }
+}
+
+pub(crate) fn make_device(
+    root: &Path,
+    new_root: &Path,
+    parent: &SlotTable,
+    keys: &Keys,
+    password: &str,
+    printed: &[Secret<32>],
+    pin: &str,
+) -> Res<DeviceId> {
+    let mut rng = SysRng;
+    let (vault, _) = device::ids(root)?;
+    let local = Local::create(new_root, Some(vault), &mut rng)?;
+    let un = local.unlock(pin.as_bytes())?;
+    let made = enroll(
+        &EnrollIn {
+            vault,
+            parent,
+            device: local.device,
+            device_sign: public_key(&un.sign),
+            device_slot: un.slot_pub,
+            keys,
+        },
+        &mut rng,
+    )?;
+    let sigs = sign_with_secrets(
+        &vault,
+        parent,
+        keys,
+        password.as_bytes(),
+        printed,
+        &made.hash,
+    )?;
+    // what every other device will do with it, before anything is written
+    let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
+    match chain.offer(&made.table.to_bytes(&vault)?, &sigs)? {
+        Offer::Accepted(_) => {}
+        _ => return Err("the password and keys don't satisfy the admin rule".into()),
+    }
+    store::write_table(root, &vault, &made.table)?;
+    for seal in &made.seals {
+        store::write_seal(root, &vault, seal)?;
+    }
+    for s in &sigs {
+        store::write_sig(root, &vault, s)?;
+    }
+    store::sync(root, new_root)?;
+    device::write_anchor(new_root, &made.hash)?;
+    Ok(local.device)
+}
+
+// revoke a device: the keys rotate without it, and every other device re-seals into the new epoch next time it opens
+pub(crate) fn revoke_device(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let which = o.name()?.to_lowercase();
+    let mut on_this_device = open_device(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    let (victim, epoch) = revoke(&mut on_this_device, &which, &password, &printed)?;
+    println!(
+        "revoked device {}, the keys moved to epoch {}. a commit retires the old epoch once every other device has re-sealed",
+        &hex(&victim)[..8],
+        epoch
+    );
+    Ok(())
+}
+
+// returns the revoked device and the epoch the keys moved to. `which` is the start of its ID
+pub(crate) fn revoke(
+    on_this_device: &mut Open,
+    which: &str,
+    password: &str,
+    printed: &[Secret<32>],
+) -> Res<(DeviceId, u64)> {
+    let (victim, epoch) = rotation(on_this_device, Some(which), None, password, printed)?;
+    Ok((victim.ok_or("no device was revoked")?, epoch))
+}
+
+// a new password: the recovery secret is split again and every key rotates
+pub(crate) fn change_password(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let mut on_this_device = open_device(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    let new = term::new_secret("new vault password", "TACIT_NEW_PASSWORD")?;
+    let (_, epoch) = rotation(&mut on_this_device, None, Some(&new), &password, &printed)?;
+    println!(
+        "the password is changed, the keys moved to epoch {epoch}. the old password stops opening the recovery slot, and the paper keys' old shares go with it. a commit retires the old epoch once every other device has re-sealed"
+    );
+    Ok(())
+}
+
+// one rotation, signed with the password and printed keys: revokes the device `which` starts (if any) and changes the
+// password (if `new_password`). returns the revoked device and the new epoch
+pub(crate) fn rotation(
+    on_this_device: &mut Open,
+    which: Option<&str>,
+    new_password: Option<&str>,
+    password: &str,
+    printed: &[Secret<32>],
+) -> Res<(Option<DeviceId>, u64)> {
+    let root = on_this_device.root.clone();
+    let root = root.as_path();
+    let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    // revoking cant be undone, so the ID start has to be long enough and name exactly one device
+    let victim = which
+        .map(|w| {
+            let hits: Vec<DeviceId> = parent
+                .devices
+                .iter()
+                .filter(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(w))
+                .map(|d| d.id)
+                .collect();
+            match hits.as_slice() {
+                _ if w.len() < 4 => Err("give at least 4 characters of the device ID"),
+                [one] => Ok(*one),
+                [] => Err("no active device starts with that"),
+                _ => Err("several devices start with that, give more of the ID"),
+            }
+        })
+        .transpose()?;
+    if victim == Some(on_this_device.vault.device()) {
+        return Err("this is the device being revoked, run it from another one".into());
+    }
+    let vault = on_this_device.vault.id();
+    let rot = rotate(
+        &RotateIn {
+            vault,
+            parent: &parent,
+            revoke: victim.as_slice(),
+            password: new_password.unwrap_or(password).as_bytes(),
+            cut: on_this_device.vault.cut(),
+            resplit: new_password.map(str::as_bytes),
+        },
+        &mut SysRng,
+    )?;
+    let mut sigs = sign_with_secrets(
+        &vault,
+        &parent,
+        &keys,
+        password.as_bytes(),
+        printed,
+        &rot.hash,
+    )?;
+    sigs.push(rot.signer_sig.clone());
+    admit_table(root, &parent, &rot.table, &sigs)?;
+    for seal in &rot.seals {
+        store::write_seal(root, &vault, seal)?;
+    }
+    // what this device merged from the revoked one goes into the new epoch now, since the revoked device's own entries
+    // are skipped from here on and a reload wouldn't have them
+    let new_keys = rot
+        .keys
+        .iter()
+        .map(|(k, v)| (*k, Secret::new(*v.expose())))
+        .collect();
+    on_this_device.vault.adopt(rot.table.clone(), new_keys);
+    for e in on_this_device
+        .vault
+        .reseal(rot.table.epoch, None, &mut SysRng)?
+    {
+        save(on_this_device, &e)?;
+    }
+    Ok((victim, rot.table.epoch))
+}
+
+// the table goes through the same check the other devices make, then it and its signatures are written
+fn admit_table(root: &Path, parent: &SlotTable, table: &SlotTable, sigs: &[TableSig]) -> Res<()> {
+    let (vault, _) = device::ids(root)?;
+    let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
+    if !matches!(
+        chain.offer(&table.to_bytes(&vault)?, sigs)?,
+        Offer::Accepted(_)
+    ) {
+        return Err("the password and keys don't satisfy the admin rule".into());
+    }
+    store::write_table(root, &vault, table)?;
+    for s in sigs {
+        store::write_sig(root, &vault, s)?;
+    }
+    Ok(())
+}
+
+// open a checkpoint without a rotation: every device then re-seals what is under it and acks, and `commit` retires the rest
+pub(crate) fn open_checkpoint(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let this = open_device(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    open_checkpoint_on(&this, &password, &printed)?;
+    println!(
+        "a checkpoint is open. each device acks it when it next opens, then `commit` retires what it covers"
+    );
+    Ok(())
+}
+
+pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<32>]) -> Res<()> {
+    let root = this.root.as_path();
+    let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    let vault = this.vault.id();
+    let table = checkpoint::open(&vault, &parent, &this.vault.cut())?;
+    let sigs = sign_with_secrets(
+        &vault,
+        &parent,
+        &keys,
+        password.as_bytes(),
+        printed,
+        &table.hash(&vault)?,
+    )?;
+    admit_table(root, &parent, &table, &sigs)
+}
+
+// commit the open checkpoint, when every device that isn't revoked has acked the same manifest
+pub(crate) fn commit_checkpoint(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let (password, printed) = ask_password_and_keys()?;
+    let (ep, gone) = commit(&root, &password, &printed)?;
+    println!(
+        "committed: epochs below {ep} and {gone} revoked device(s) retire when each device next opens"
+    );
+    Ok(())
+}
+
+// returns the floor's epoch and how many devices retire
+pub(crate) fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res<(u64, usize)> {
+    let (table, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    let (vault, _) = device::ids(root)?;
+    let next = table.next.clone().ok_or("no checkpoint is open")?;
+    let mut peers = Peers::default();
+    for s in store::read_summaries(root, &vault)? {
+        // a summary that doesn't verify isn't counted, so a planted one can't hold a commit up
+        let _ = peers.offer(s, &vault, &table);
+    }
+    let progress = peers.progress(&table, &next)?;
+    for dev in &progress.blocking {
+        println!(
+            "device {} hasn't acked this checkpoint yet (open it once, or revoke it)",
+            &hex(dev)[..8]
+        );
+    }
+    let live = progress.live.ok_or("the checkpoint can't commit yet")?;
+    let mut commit = table.clone();
+    commit.ver += 1;
+    commit.parent = Some(table.hash(&vault)?);
+    commit.floor = Floor {
+        ep: next.ep,
+        cut: next.cut.clone(),
+        live,
+    };
+    commit.next = None;
+    commit.epochs.retain(|e| e.n >= next.ep);
+    // the devices revoked when this checkpoint opened leave the table for `retired`
+    let gone: Vec<DeviceId> = table
+        .devices
+        .iter()
+        .filter(|d| d.state == DeviceState::Revoked)
+        .map(|d| d.id)
+        .collect();
+    commit.devices.retain(|d| !gone.contains(&d.id));
+    commit.retired.extend(gone.iter().copied());
+    commit.well_formed()?;
+    let hash = commit.hash(&vault)?;
+    let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), printed, &hash)?;
+    // the same check the other devices will make, with this device's own ack
+    let mut chain = Chain::anchor(&vault, &table.to_bytes(&vault)?)?;
+    if let Start::Device(ack) =
+        own_start(&store::read_summaries(root, &vault)?, &device::ids(root)?.1)
+    {
+        chain.set_ack(ack);
+    }
+    if !matches!(
+        chain.offer(&commit.to_bytes(&vault)?, &sigs)?,
+        Offer::Accepted(_)
+    ) {
+        return Err("the commit doesn't pass the rules yet".into());
+    }
+    store::write_table(root, &vault, &commit)?;
+    for s in &sigs {
+        store::write_sig(root, &vault, s)?;
+    }
+    Ok((next.ep, gone.len()))
+}

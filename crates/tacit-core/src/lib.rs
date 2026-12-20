@@ -16,6 +16,7 @@ pub mod kdf;
 pub mod keys;
 pub mod keyseal;
 pub mod label;
+pub mod login;
 pub mod manifest;
 pub mod merge;
 pub mod object;

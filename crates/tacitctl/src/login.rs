@@ -1,14 +1,5 @@
-// the fields of a login and which key each sits under: the index key for what you look up by, the session key for what you only need when using it
-use tacit_core::keys::KeyKind;
-
-pub const FIELDS: [(&str, KeyKind); 6] = [
-    ("title", KeyKind::Index),
-    ("username", KeyKind::Index),
-    ("url", KeyKind::Index),
-    ("password", KeyKind::Session),
-    ("totp", KeyKind::Session),
-    ("notes", KeyKind::Session),
-];
+// generated passwords, and the login fields from the core
+pub use tacit_core::login::FIELDS;
 
 // 64 symbols, so a masked random byte has no bias
 const ALPHABET: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";

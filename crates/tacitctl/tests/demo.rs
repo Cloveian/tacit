@@ -349,6 +349,16 @@ mod demo {
         assert!(run(&["list", db], &pb).out.contains("wifi"));
 
         // the phone is stolen: revoked from the laptop
+        // revoking cant be undone, so 2 characters of the ID are refused
+        let short = run(
+            &["revoke", da, &phone[..2]],
+            &[pa[0], ceremony[0], ceremony[1], ceremony[2]],
+        );
+        assert!(
+            !short.ok && short.err.contains("at least 4"),
+            "{}",
+            short.err
+        );
         let revoked = run(
             &["revoke", da, &phone],
             &[pa[0], ceremony[0], ceremony[1], ceremony[2]],

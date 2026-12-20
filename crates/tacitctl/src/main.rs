@@ -989,14 +989,21 @@ fn rotation(
     let root = on_this_device.root.clone();
     let root = root.as_path();
     let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    // revoking cant be undone, so the ID start has to be long enough and name exactly one device
     let victim = which
         .map(|w| {
-            parent
+            let hits: Vec<DeviceId> = parent
                 .devices
                 .iter()
-                .find(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(w))
+                .filter(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(w))
                 .map(|d| d.id)
-                .ok_or("no active device starts with that")
+                .collect();
+            match hits.as_slice() {
+                _ if w.len() < 4 => Err("give at least 4 characters of the device ID"),
+                [one] => Ok(*one),
+                [] => Err("no active device starts with that"),
+                _ => Err("several devices start with that, give more of the ID"),
+            }
         })
         .transpose()?;
     if victim == Some(on_this_device.vault.device()) {

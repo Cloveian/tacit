@@ -1,5 +1,5 @@
 // objects on disk in the spec's layout: tables/<hash>, seals/<slot>/<epoch>-<kind>.<hash>, entries/<entry>/<hash>
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use tacit_core::object::{ObjectId, VaultId, name};
 use tacit_core::summary::Summary;
 use tacit_core::table::SlotTable;
 use tacit_core::tablesig::TableSig;
+use tacit_core::vv::DeviceId;
 
 use crate::{Res, hex};
 
@@ -329,8 +330,9 @@ pub fn delete_entry(root: &Path, vault: &VaultId, e: &Entry) -> Res<()> {
 // each device's highest-n summary stays, and the latest one with an ack (rule 8 reads it after a later one without).
 // only ones the table's device signed count, a planted one with a big n mustn't push the real ones out
 pub fn keep_latest_summaries(root: &Path, vault: &VaultId, table: &SlotTable) -> Res<()> {
+    // grouped by the device that signed them, whatever folder a copy sits in
+    let mut by_device: BTreeMap<DeviceId, Vec<(u64, bool, PathBuf)>> = BTreeMap::new();
     for dev_dir in files(&root.join("summaries"))? {
-        let mut all = Vec::new();
         for p in files(&dev_dir)? {
             let Some(s) = read_object(&p, &hash_part(&p), |b| Ok(Summary::from_bytes(b, vault)?))?
             else {
@@ -342,9 +344,14 @@ pub fn keep_latest_summaries(root: &Path, vault: &VaultId, table: &SlotTable) ->
                 .find(|d| d.id == s.dev)
                 .is_some_and(|d| s.verify(vault, &d.sign).is_ok());
             if signed {
-                all.push((s.n, s.ack.is_some(), p));
+                by_device
+                    .entry(s.dev)
+                    .or_default()
+                    .push((s.n, s.ack.is_some(), p));
             }
         }
+    }
+    for mut all in by_device.into_values() {
         all.sort();
         let newest_acked = all.last().is_some_and(|(_, a, _)| *a);
         all.pop();
@@ -395,4 +402,52 @@ pub fn drop_manifests_except(root: &Path, keep: &[ObjectId]) -> Res<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tacit_core::secret::Secret;
+    use tacit_core::table::{Device, DeviceState};
+    use tacit_core::tablesig::public_key;
+
+    #[test]
+    fn a_copy_of_one_devices_summary_in_anothers_folder_costs_neither_its_newest() {
+        let base = std::env::temp_dir().join(format!("tacitctl-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (vault, made) = crate::make_vault(&base.join("dev"), b"1234", b"password").unwrap();
+        let (seed_a, seed_b) = (Secret::new([1; 32]), Secret::new([2; 32]));
+        let mut table = made.table;
+        table.devices = [([0xa; 16], &seed_a), ([0xb; 16], &seed_b)]
+            .map(|(id, seed)| Device {
+                id,
+                sign: public_key(seed),
+                slots: vec![],
+                state: DeviceState::Active,
+            })
+            .to_vec();
+        let root = base.join("synced");
+        for n in 1..=2 {
+            for (id, seed) in [([0xa; 16], &seed_a), ([0xb; 16], &seed_b)] {
+                let s = Summary::sign(seed, &vault, id, n, [0; 32], None, 0).unwrap();
+                write_summary(&root, &vault, &s).unwrap();
+            }
+        }
+        // a's newest, copied into b's folder
+        let a_newest = Summary::sign(&seed_a, &vault, [0xa; 16], 2, [0; 32], None, 0).unwrap();
+        let hash = hex(&name(&a_newest.to_bytes(&vault).unwrap()));
+        let b_dir = root.join("summaries").join(hex(&[0xb; 16]));
+        fs::copy(
+            root.join("summaries").join(hex(&[0xa; 16])).join(&hash),
+            b_dir.join(&hash),
+        )
+        .unwrap();
+        keep_latest_summaries(&root, &vault, &table).unwrap();
+        let left = read_summaries(&root, &vault).unwrap();
+        for id in [[0xa; 16], [0xb; 16]] {
+            let ns: Vec<u64> = left.iter().filter(|s| s.dev == id).map(|s| s.n).collect();
+            assert!(ns.contains(&2), "{id:?} kept {ns:?}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 }

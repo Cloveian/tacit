@@ -323,13 +323,15 @@ impl World {
 fn three_devices_doing_random_things_end_up_with_the_same_logins() {
     let mut w = world("random").unwrap();
     let mut n = 0;
+    // password change and revoke steps come from the seed
+    let (passwd_at, revoke_at) = (3 + w.next(8), 12 + w.next(10));
     for step in 0..26 {
         let d = w.next(3);
         // a revoked device can still read, but it has no key to write with
         let can_write = w.revoked != Some(d);
         match (w.next(9), step) {
-            (_, 6) => w.passwd().unwrap(),
-            (_, 15) => w.revoke_last().unwrap(),
+            (_, s) if s == passwd_at => w.passwd().unwrap(),
+            (_, s) if s == revoke_at => w.revoke_last().unwrap(),
             (0..=2, _) if can_write => {
                 n += 1;
                 w.add(d, n).unwrap();

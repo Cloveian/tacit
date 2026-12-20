@@ -3,6 +3,8 @@ mod demo;
 mod device;
 mod login;
 mod rng;
+#[cfg(test)]
+mod sim;
 mod store;
 mod term;
 
@@ -131,6 +133,7 @@ fn load_entries(
     merged: &BTreeSet<ObjectId>,
 ) -> Res<Vec<Entry>> {
     let mut thrown = Vec::new();
+    let mut why_waiting = "";
     loop {
         let before = entries.len();
         let mut waiting = Vec::new();
@@ -141,7 +144,10 @@ fn load_entries(
                 got = vault.accept_merged_before(e.clone())?;
             }
             match got {
-                Accept::Waiting(_) => waiting.push(e),
+                Accept::Waiting(why) => {
+                    why_waiting = why;
+                    waiting.push(e)
+                }
                 Accept::Frozen => thrown.push(e),
                 _ => {}
             }
@@ -153,7 +159,7 @@ fn load_entries(
     }
     if !entries.is_empty() {
         eprintln!(
-            "{} entries are waiting for something that isn't here yet",
+            "{} entries are waiting for something that isn't here yet ({why_waiting})",
             entries.len()
         );
     }
@@ -1048,7 +1054,16 @@ fn open_checkpoint(o: &Opts) -> Res<()> {
     let root = o.dir()?;
     let this = open_device(&root)?;
     let (password, printed) = ask_password_and_keys()?;
-    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
+    open_checkpoint_on(&this, &password, &printed)?;
+    println!(
+        "a checkpoint is open. each device acks it when it next opens, then `commit` retires what it covers"
+    );
+    Ok(())
+}
+
+fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<32>]) -> Res<()> {
+    let root = this.root.as_path();
+    let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
     let vault = this.vault.id();
     let table = checkpoint::open(&vault, &parent, &this.vault.cut())?;
     let sigs = sign_with_secrets(
@@ -1056,14 +1071,10 @@ fn open_checkpoint(o: &Opts) -> Res<()> {
         &parent,
         &keys,
         password.as_bytes(),
-        &printed,
+        printed,
         &table.hash(&vault)?,
     )?;
-    admit_table(&root, &parent, &table, &sigs)?;
-    println!(
-        "a checkpoint is open. each device acks it when it next opens, then `commit` retires what it covers"
-    );
-    Ok(())
+    admit_table(root, &parent, &table, &sigs)
 }
 
 // commit the open checkpoint, when every device that isn't revoked has acked the same manifest

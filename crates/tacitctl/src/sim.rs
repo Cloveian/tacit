@@ -1,0 +1,236 @@
+// a few devices doing random things in temp directories (add, remove, sync, open, checkpoint, commit, revoke) and ending up with the same logins
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use tacit_core::secret::Secret;
+use zeroize::Zeroizing;
+
+use crate::{
+    Open, Res, commit, make_device, make_vault, open_checkpoint_on, open_pin, put, recovered_keys,
+    revoke, save, store, write_vault,
+};
+
+const PASSWORD: &str = "correct horse battery";
+const PINS: [&str; 3] = ["1111", "2222", "3333"];
+
+struct World {
+    dirs: Vec<PathBuf>,
+    printed: Vec<Secret<32>>,
+    // logins each device added and hasn't removed, id and title
+    own: Vec<BTreeMap<[u8; 16], String>>,
+    // what every device should end up listing
+    alive: BTreeSet<String>,
+    revoked: Option<usize>,
+    seed: u64,
+    commits: usize,
+}
+
+impl World {
+    // xorshift, the sequence only has to be the same on every run
+    fn next(&mut self, below: usize) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed % below as u64) as usize
+    }
+
+    fn open(&self, d: usize) -> Res<Open> {
+        open_pin(&self.dirs[d], PINS[d].as_bytes())
+    }
+}
+
+fn world(tag: &str) -> Res<World> {
+    let base = std::env::temp_dir().join(format!("tacitctl-sim-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dirs: Vec<PathBuf> = (0..3).map(|i| base.join(format!("dev{i}"))).collect();
+    let (vault, made) = make_vault(&dirs[0], PINS[0].as_bytes(), PASSWORD.as_bytes())?;
+    write_vault(&dirs[0], &vault, &made)?;
+    for i in 1..3 {
+        // each enrolment is a table on top of the last one
+        let (parent, keys) = recovered_keys(&dirs[0], PASSWORD.as_bytes(), &made.printed, false)?;
+        make_device(
+            &dirs[0],
+            &dirs[i],
+            &parent,
+            &keys,
+            PASSWORD,
+            &made.printed,
+            PINS[i],
+        )?;
+    }
+    Ok(World {
+        dirs,
+        printed: made
+            .printed
+            .iter()
+            .map(|k| Secret::new(*k.expose()))
+            .collect(),
+        own: vec![BTreeMap::new(); 3],
+        alive: BTreeSet::new(),
+        revoked: None,
+        seed: 0x2545_f491_4f6c_dd1d,
+        commits: 0,
+    })
+}
+
+impl World {
+    fn add(&mut self, d: usize, n: usize) -> Res<()> {
+        let mut o = self.open(d)?;
+        let mut id = [0u8; 16];
+        id[0] = d as u8 + 1;
+        id[1..9].copy_from_slice(&(n as u64).to_be_bytes());
+        let title = format!("login {d}-{n}");
+        let fields = [(
+            "title",
+            tacit_core::keys::KeyKind::Index,
+            Zeroizing::new(title.clone().into_bytes()),
+        )];
+        put(&mut o, id, &fields)?;
+        self.own[d].insert(id, title.clone());
+        if self.revoked != Some(d) {
+            self.alive.insert(title);
+        }
+        Ok(())
+    }
+
+    fn remove_one(&mut self, d: usize) -> Res<()> {
+        let Some((&id, title)) = self.own[d].iter().next() else {
+            return Ok(());
+        };
+        let title = title.clone();
+        let mut o = self.open(d)?;
+        let e = o.vault.delete(id)?;
+        save(&o, &e)?;
+        self.own[d].remove(&id);
+        if self.revoked != Some(d) {
+            self.alive.remove(&title);
+        }
+        Ok(())
+    }
+
+    // every pair trades files, then every device that isn't revoked opens (which acks and tidies)
+    fn settle(&self) -> Res<()> {
+        for _ in 0..2 {
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                store::sync(&self.dirs[a], &self.dirs[b])?;
+            }
+            for d in 0..3 {
+                if self.revoked != Some(d) {
+                    self.open(d)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn same(&self, when: &str) -> Res<()> {
+        for d in 0..3 {
+            if self.revoked != Some(d) {
+                let got = self.titles(d)?;
+                if got != self.alive {
+                    return Err(format!(
+                        "{when}: device {d} lists {got:?}, want {:?} (dirs kept in {:?})",
+                        self.alive,
+                        self.dirs[0].parent().unwrap()
+                    )
+                    .into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn titles(&self, d: usize) -> Res<BTreeSet<String>> {
+        let o = self.open(d)?;
+        let mut out = BTreeSet::new();
+        for id in o.vault.ids() {
+            if let Some(r) = o.vault.get(&id)? {
+                out.insert(crate::first(&r, "title").unwrap_or_default());
+            }
+        }
+        Ok(out)
+    }
+
+    // device 0 opens a checkpoint, everyone settles, device 0 commits
+    fn checkpoint(&mut self) -> Res<()> {
+        self.settle()?;
+        let o = self.open(0)?;
+        open_checkpoint_on(&o, PASSWORD, &self.printed)?;
+        self.settle()?;
+        self.same("before the commit")?;
+        commit(&self.dirs[0], PASSWORD, &self.printed)?;
+        self.commits += 1;
+        self.settle()?;
+        self.same("after the commit")
+    }
+
+    fn revoke_last(&mut self) -> Res<()> {
+        self.settle()?;
+        let mut o = self.open(0)?;
+        let victim = tacit_core::vv::DeviceId::from(crate::device::ids(&self.dirs[2])?.1);
+        revoke(&mut o, &crate::hex(&victim)[..8], PASSWORD, &self.printed)?;
+        self.revoked = Some(2);
+        self.same("right after the revoke")?;
+        self.settle()?;
+        self.same("after the revoke settled")
+    }
+}
+
+#[test]
+fn three_devices_doing_random_things_end_up_with_the_same_logins() {
+    let mut w = world("random").unwrap();
+    let mut n = 0;
+    for step in 0..26 {
+        let d = w.next(3);
+        // a revoked device can still read, but it has no key to write with
+        let can_write = w.revoked != Some(d);
+        match (w.next(8), step) {
+            (_, 15) => w.revoke_last().unwrap(),
+            (0..=2, _) if can_write => {
+                n += 1;
+                w.add(d, n).unwrap();
+            }
+            (3, _) if can_write => w.remove_one(d).unwrap(),
+            (4 | 5, _) => {
+                let e = w.next(3);
+                store::sync(&w.dirs[d], &w.dirs[e]).unwrap_or_default();
+            }
+            (6, _) => {
+                w.open(d).unwrap();
+            }
+            _ if w.revoked.is_none() && step > 8 => w.checkpoint().unwrap(),
+            _ => {
+                w.open(d).unwrap();
+            }
+        }
+    }
+    w.settle().unwrap();
+    // what the revocation opened is committed too, so the revoked device is retired
+    if w.revoked.is_some() {
+        w.same("before the final commit").unwrap();
+        commit(&w.dirs[0], PASSWORD, &w.printed).unwrap();
+        w.commits += 1;
+        w.settle().unwrap();
+    }
+    w.same("at the end").unwrap();
+    // one before the revocation and the one after it, or the seed stopped reaching them
+    assert!(w.commits >= 2, "only {} commits", w.commits);
+    let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
+}
+
+#[test]
+fn a_login_from_the_second_device_survives_two_checkpoints_a_revocation_and_the_commit_after_it() {
+    let mut w = world("script").unwrap();
+    w.add(0, 1).unwrap();
+    w.add(1, 3).unwrap();
+    w.checkpoint().unwrap();
+    w.checkpoint().unwrap();
+    w.revoke_last().unwrap();
+    w.add(0, 5).unwrap();
+    w.settle().unwrap();
+    w.same("before the final commit").unwrap();
+    commit(&w.dirs[0], PASSWORD, &w.printed).unwrap();
+    w.settle().unwrap();
+    w.same("after the final commit").unwrap();
+    let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
+}

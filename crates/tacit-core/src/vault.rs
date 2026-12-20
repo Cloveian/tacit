@@ -213,7 +213,7 @@ impl Vault {
                 return Ok(Accept::Waiting(
                     "a vv names a device the table doesn't list",
                 ));
-            } else if c > self.seen.get(&d).copied().unwrap_or(0) {
+            } else if c > self.seen_from(&d) {
                 return Ok(Accept::Waiting(
                     "a vv runs ahead of what's seen from that device",
                 ));
@@ -238,6 +238,18 @@ impl Vault {
     pub fn adopt(&mut self, table: SlotTable, keys: BTreeMap<(u64, KeyKind), Secret<32>>) {
         self.table = table;
         self.keys.extend(keys);
+    }
+
+    // the highest n seen from a device. what the floor's cut covers counts as seen, since every device merged it before the commit
+    fn seen_from(&self, d: &DeviceId) -> u64 {
+        let floor = self
+            .table
+            .floor
+            .cut
+            .pairs()
+            .find(|(id, _)| id == d)
+            .map_or(0, |(_, n)| n);
+        self.seen.get(d).copied().unwrap_or(0).max(floor)
     }
 
     // what this device has merged from each device, the cut for a checkpoint it opens. never under the floor's
@@ -820,6 +832,36 @@ mod tests {
         let r = b.get(&id).unwrap().unwrap();
         assert!(r.conflicts.is_empty());
         assert_eq!(text(&r, "password"), ["from a"]);
+    }
+
+    #[test]
+    fn a_counter_under_the_floors_cut_counts_as_seen_after_the_entries_are_gone() {
+        let mut rng = Fixed(5);
+        let (mut a, mut b) = (vault_of(A), vault_of(B));
+        let id = [1; 16];
+        let ea = a
+            .put(id, &[("title", KeyKind::Index, b"x")], &mut rng)
+            .unwrap();
+        b.accept(ea).unwrap();
+        let eb = b
+            .put(id, &[("title", KeyKind::Index, b"y")], &mut rng)
+            .unwrap();
+        // c never held A's entry, but a commit's cut covers it
+        let mut c = vault_of(OBSERVER);
+        c.table.floor.cut = Vv::new(vec![(A, 1)]);
+        assert_eq!(c.accept(eb).unwrap(), Accept::Merged);
+        // one past the cut still waits
+        let ea2 = a
+            .put(id, &[("title", KeyKind::Index, b"z")], &mut rng)
+            .unwrap();
+        b.accept(ea2).unwrap();
+        let eb2 = b
+            .put(id, &[("title", KeyKind::Index, b"w")], &mut rng)
+            .unwrap();
+        assert_eq!(
+            c.accept(eb2).unwrap(),
+            Accept::Waiting("a vv runs ahead of what's seen from that device")
+        );
     }
 
     #[test]

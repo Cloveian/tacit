@@ -10,11 +10,16 @@
 
 /* the top, a big rounded tonal panel like the chart window under it, kept short so the chart gets the screen */
 main.top { margin: 1rem 1.5rem 0; padding: 1rem 1.4rem 1.1rem; border-radius: 2rem; background: var(--surface-container-low); }
-.title { display: flex; align-items: center; gap: .75rem; }
+.title { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.25rem; }
+#pitch .tagline { flex: 1; margin: 0; text-wrap: pretty; }
+.title .note { flex: none; }
+/* the live demo pill, the note's chip in primary */
+.demo { display: inline-flex; flex: none; align-items: center; gap: .45rem; padding: .3rem .9rem .3rem .35rem; border-radius: 1.25rem; background: var(--primary-container); color: var(--on-primary-container); font-size: .95rem; font-weight: 700; }
+#pitch .demo .shape { width: 1.6rem; height: 1.6rem; background: var(--primary); color: var(--on-primary); }
+.demo .shape i { font-size: 1rem; }
 /* the drawn logo (lock and name) as a mask, so it takes the text colour in light, dark and any seed */
 #pitch .logo { width: 6.4rem; height: 2.4rem; margin: 0; background: var(--on-surface); mask: url(logo.svg) center / contain no-repeat; transition: rotate .5s var(--spring), scale .5s var(--spring); }
 #pitch .logo:hover { rotate: -4deg; scale: 1.06; }
-#pitch p { margin: .25rem 0 0; text-wrap: pretty; } /* beercss spaces paragraphs a whole rem apart */
 #pitch p b { color: var(--on-surface); font-weight: 700; } /* the emphasized half */
 /* the unaudited note as a tonal chip, its lock in an Expressive shape */
 .note { display: inline-flex; align-items: center; gap: .45rem; padding: .25rem .85rem .25rem .3rem; border-radius: 1rem; background: var(--tertiary-container); color: var(--on-tertiary-container); font-size: .8rem; }

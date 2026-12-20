@@ -131,6 +131,7 @@ pub fn sync_vector_dir(dir: &std::path::Path, files: &[(String, Vec<u8>)]) {
     use std::fs;
     if std::env::var_os("TACIT_WRITE_VECTORS").is_some() {
         let _ = fs::remove_dir_all(dir);
+        // the .diag twins go with it, check_composite.py --diag writes them again
         for (p, b) in files {
             let to = dir.join(p);
             fs::create_dir_all(to.parent().unwrap()).unwrap();

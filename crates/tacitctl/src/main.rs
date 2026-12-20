@@ -904,16 +904,46 @@ fn revoke(
     password: &str,
     printed: &[Secret<32>],
 ) -> Res<(DeviceId, u64)> {
+    let (victim, epoch) = rotation(on_this_device, Some(which), None, password, printed)?;
+    Ok((victim.ok_or("no device was revoked")?, epoch))
+}
+
+// a new password: the recovery secret is split again and every key rotates
+fn change_password(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let mut on_this_device = open_device(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    let new = term::new_secret("new vault password", "TACIT_NEW_PASSWORD")?;
+    let (_, epoch) = rotation(&mut on_this_device, None, Some(&new), &password, &printed)?;
+    println!(
+        "the password is changed, the keys moved to epoch {epoch}. the old password stops opening the recovery slot, and the paper keys' old shares go with it. a commit retires the old epoch once every other device has re-sealed"
+    );
+    Ok(())
+}
+
+// one rotation, signed with the password and printed keys: revokes the device `which` starts (if any) and changes the
+// password (if `new_password`). returns the revoked device and the new epoch
+fn rotation(
+    on_this_device: &mut Open,
+    which: Option<&str>,
+    new_password: Option<&str>,
+    password: &str,
+    printed: &[Secret<32>],
+) -> Res<(Option<DeviceId>, u64)> {
     let root = on_this_device.root.clone();
     let root = root.as_path();
     let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
-    let victim = parent
-        .devices
-        .iter()
-        .find(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(which))
-        .map(|d| d.id)
-        .ok_or("no active device starts with that")?;
-    if victim == on_this_device.vault.device() {
+    let victim = which
+        .map(|w| {
+            parent
+                .devices
+                .iter()
+                .find(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(w))
+                .map(|d| d.id)
+                .ok_or("no active device starts with that")
+        })
+        .transpose()?;
+    if victim == Some(on_this_device.vault.device()) {
         return Err("this is the device being revoked, run it from another one".into());
     }
     let vault = on_this_device.vault.id();
@@ -921,9 +951,10 @@ fn revoke(
         &RotateIn {
             vault,
             parent: &parent,
-            revoke: &[victim],
-            password: password.as_bytes(),
+            revoke: victim.as_slice(),
+            password: new_password.unwrap_or(password).as_bytes(),
             cut: on_this_device.vault.cut(),
+            resplit: new_password.map(str::as_bytes),
         },
         &mut SysRng,
     )?;
@@ -1063,6 +1094,7 @@ fn main() {
             "enroll" => enroll_device(&o),
             "sync" => sync_dirs(&o),
             "revoke" => revoke_device(&o),
+            "passwd" => change_password(&o),
             "commit" => commit_checkpoint(&o),
             "demo" => demo::run(&o.switches),
             other => Err(format!("unknown command {other}").into()),

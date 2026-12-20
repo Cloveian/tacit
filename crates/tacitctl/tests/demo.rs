@@ -431,6 +431,48 @@ mod demo {
     }
 
     #[test]
+    fn a_new_password_opens_recovery_and_the_old_one_stops_and_the_commit_still_goes_through() {
+        let a = dir("passwd");
+        let da = a.to_str().unwrap();
+        let pin = [("TACIT_PIN", PIN)];
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        assert!(run(&["add", da, "--title", "wifi", "--password", "one"], &pin).ok);
+        let keys = |password: &'static str| {
+            [
+                ("TACIT_PASSWORD", password),
+                ("TACIT_RECOVERY_1", k1.as_str()),
+                ("TACIT_RECOVERY_2", k2.as_str()),
+            ]
+        };
+        let new = "battery staple horse";
+        let mut env = keys(PASSWORD).to_vec();
+        env.push(("TACIT_NEW_PASSWORD", new));
+        let changed = run(&["passwd", da], &[&env[..], &pin[..]].concat());
+        assert!(changed.ok, "{}", changed.err);
+        assert!(run(&["list", da], &pin).out.contains("wifi"));
+
+        let recover = |password: &'static str| run(&["recover", da], &keys(password));
+        assert!(!recover(PASSWORD).ok, "the old password still opens it");
+        let ok = recover(new);
+        assert!(ok.ok && ok.out.contains("wifi"), "{}", ok.err);
+
+        // the device acked on that open, the commit then needs the new password and the keys
+        assert!(
+            !run(&["commit", da], &keys(PASSWORD)).ok,
+            "the old password still signs"
+        );
+        let commit = run(&["commit", da], &keys(new));
+        assert!(commit.ok, "{}{}", commit.out, commit.err);
+        assert!(run(&["list", da], &pin).out.contains("wifi"));
+        assert!(recover(new).ok);
+        std::fs::remove_dir_all(&a).unwrap();
+    }
+
+    #[test]
     fn an_empty_pin_or_password_makes_no_vault() {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");

@@ -399,6 +399,7 @@ fn revoking_a_device_rotates_the_keys_and_the_commit_after_it_retires_the_device
             revoke: &[B],
             password: PASSWORD,
             cut: p.a.cut(),
+            resplit: None,
         },
         &mut rng,
     )
@@ -489,4 +490,75 @@ fn revoking_a_device_rotates_the_keys_and_the_commit_after_it_retires_the_device
             crate::vault::Accept::Frozen | crate::vault::Accept::Known
         ));
     }
+}
+
+#[test]
+fn a_password_change_is_followed_by_a_device_that_was_offline_and_not_by_the_old_password() {
+    let mut p = pair();
+    let mut rng = Fixed(0x66);
+    let new = b"battery staple horse";
+    let parent = p.table.clone();
+    // a changes the password, nothing is revoked. the old password and the printed keys sign it
+    let rot = rotate(
+        &RotateIn {
+            vault: VAULT,
+            parent: &parent,
+            revoke: &[],
+            password: new,
+            cut: p.a.cut(),
+            resplit: Some(new),
+        },
+        &mut rng,
+    )
+    .unwrap();
+    let (bytes, mut sigs) = admin(&p, &parent, &rot.table);
+    sigs.push(rot.signer_sig.clone());
+    // b never saw anything after the enrolment table, and takes it like a
+    for c in [&mut p.chain_a, &mut p.chain_b] {
+        assert_eq!(
+            c.offer(&bytes, &sigs),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+    }
+    assert_eq!(p.chain_b.current().recovery.generation, 2);
+    let b_slot = rot.table.devices.iter().find(|d| d.id == B).unwrap().slots[0];
+    assert!(open_seals(&rot.table, &VAULT, &b_slot, &p.sk_b, &rot.seals).is_ok());
+
+    // the old password and both printed keys, even with a device's keys of the new epoch, sign nothing alone
+    let mut keys2 = keys_of(&p.setup);
+    keys2.extend(rot.keys.iter().map(|(k, v)| (*k, Secret::new(*v.expose()))));
+    let mut next = child(&rot.table);
+    next.next = None;
+    let hash = next.hash(&VAULT).unwrap();
+    let old_pw = sign_with_secrets(
+        &VAULT,
+        &rot.table,
+        &keys2,
+        PASSWORD,
+        &p.setup.printed,
+        &hash,
+    )
+    .unwrap();
+    assert!(matches!(
+        p.chain_b.offer(&next.to_bytes(&VAULT).unwrap(), &old_pw),
+        Ok(Offer::Waiting(_))
+    ));
+    // and without the new epoch's keys there is no password signature to make at all
+    assert!(
+        sign_with_secrets(
+            &VAULT,
+            &rot.table,
+            &p.keys,
+            PASSWORD,
+            &p.setup.printed,
+            &hash
+        )
+        .is_err()
+    );
+    // the new password with the printed keys does
+    let ok = sign_with_secrets(&VAULT, &rot.table, &keys2, new, &p.setup.printed, &hash).unwrap();
+    assert_eq!(
+        p.chain_b.offer(&next.to_bytes(&VAULT).unwrap(), &ok),
+        Ok(Offer::Accepted(Placement::Current))
+    );
 }

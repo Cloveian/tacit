@@ -7,6 +7,7 @@ use crate::keys::{self, EpochKeys, KeyKind};
 use crate::keyseal::KeySeal;
 use crate::object::{ObjectId, VaultId};
 use crate::open::Keys;
+use crate::recovery::{self, FactorIn, SplitIn};
 use crate::table::{DeviceState, EpochEntry, Next, Signer, SignerKind, SlotTable};
 use crate::tablesig::{TableSig, password_seed, public_key};
 use crate::vv::{DeviceId, Vv};
@@ -20,6 +21,8 @@ pub struct RotateIn<'a> {
     pub password: &'a [u8],
     // what the opening device has merged, the cut of the checkpoint this opens
     pub cut: Vv,
+    // a password change: `password` is the new one, this is its second typing. the recovery section is split again
+    pub resplit: Option<&'a [u8]>,
 }
 
 pub struct Rotated {
@@ -30,6 +33,57 @@ pub struct Rotated {
     pub keys: Keys,
     // the new password signer signs the table too, on top of what the parent's rule asks for
     pub signer_sig: TableSig,
+}
+
+// new shares for every factor and the password, a new recovery slot in place of the old one
+fn resplit(
+    t: &mut SlotTable,
+    inp: &RotateIn,
+    retyped: &[u8],
+    rng: &mut impl CryptoRng,
+) -> Result<()> {
+    let old = &inp.parent.recovery;
+    let factors = old
+        .sealed
+        .iter()
+        .map(|(id, seal)| {
+            let f = t
+                .factors
+                .iter()
+                .find(|f| f.id == *id)
+                .ok_or(Error::Malformed(
+                    "recovery seal for a factor the table doesn't list",
+                ))?;
+            Ok(FactorIn {
+                id: *id,
+                x: seal.x,
+                pub_key: f.pub_key,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut slot_id = [0u8; 16];
+    rng.fill_bytes(&mut slot_id);
+    let (rec, slot) = recovery::split(
+        &SplitIn {
+            vault: &inp.vault,
+            generation: old
+                .generation
+                .checked_add(1)
+                .ok_or(Error::Limit("generation"))?,
+            k: old.k,
+            slot_id,
+            factors: &factors,
+            pw_x: old.pw.x,
+            argon: old.pw.argon,
+            password: inp.password,
+            retyped,
+        },
+        rng,
+    )?;
+    t.slots.retain(|s| s.id != old.slot);
+    t.slots.push(slot);
+    t.recovery = rec;
+    Ok(())
 }
 
 pub fn rotate(inp: &RotateIn, rng: &mut impl CryptoRng) -> Result<Rotated> {
@@ -64,6 +118,11 @@ pub fn rotate(inp: &RotateIn, rng: &mut impl CryptoRng) -> Result<Rotated> {
         cut: inp.cut.join(&t.floor.cut),
     });
 
+    if let Some(retyped) = inp.resplit {
+        resplit(&mut t, inp, retyped, rng)?;
+    }
+    // fresh salt on every rotation
+    rng.fill_bytes(&mut t.pwd.salt);
     // a new vault secret is a new password signer
     let stretched = argon2::argon2id(inp.password, &t.pwd.salt, &t.pwd.argon)?;
     let seed = password_seed(&stretched, fresh.get(KeyKind::VaultSecret), vault)?;
@@ -134,8 +193,12 @@ mod tests {
     const B: DeviceId = [0xb2; 16];
     const PASSWORD: &[u8] = b"correct horse";
 
-    // a and b enrolled
     fn two() -> SlotTable {
+        two_with_keys().0
+    }
+
+    // a and b enrolled, and the printed keys
+    fn two_with_keys() -> (SlotTable, [Secret<32>; 2]) {
         let mut rng = Fixed(0x1234);
         let (_, slot_a) = PrivateKey::generate(&mut rng);
         let s = setup(
@@ -156,7 +219,7 @@ mod tests {
             .map(|k| ((1, k), Secret::new(*s.keys.get(k).expose())))
             .collect();
         let (_, slot_b) = PrivateKey::generate(&mut rng);
-        enroll(
+        let made = enroll(
             &EnrollIn {
                 vault: VAULT,
                 parent: &s.table,
@@ -167,8 +230,8 @@ mod tests {
             },
             &mut rng,
         )
-        .unwrap()
-        .table
+        .unwrap();
+        (made.table, s.printed)
     }
 
     fn rotated(parent: &SlotTable, revoke: &[DeviceId], cut: Vv) -> Result<Rotated> {
@@ -178,6 +241,7 @@ mod tests {
             revoke,
             password: PASSWORD,
             cut,
+            resplit: None,
         };
         rotate(&inp, &mut Fixed(0x77))
     }
@@ -187,6 +251,60 @@ mod tests {
         v.dedup();
         v.sort();
         v
+    }
+
+    #[test]
+    fn a_password_change_splits_the_recovery_secret_again_and_the_old_password_stops_opening_it() {
+        use crate::open::recovery_slot_key;
+        let (parent, printed) = two_with_keys();
+        let new = b"battery staple horse";
+        let r = rotate(
+            &RotateIn {
+                vault: VAULT,
+                parent: &parent,
+                revoke: &[],
+                password: new,
+                cut: Vv::default(),
+                resplit: Some(new),
+            },
+            &mut Fixed(0x78),
+        )
+        .unwrap();
+        let t = &r.table;
+        assert_eq!(t.recovery.generation, parent.recovery.generation + 1);
+        assert_ne!(t.recovery.slot, parent.recovery.slot);
+        assert!(t.slots.iter().all(|s| s.id != parent.recovery.slot));
+        assert_ne!(t.pwd.salt, parent.pwd.salt);
+        // same threshold, argon params and x for every factor and the password
+        let (old, now) = (&parent.recovery, &t.recovery);
+        assert_eq!(
+            (now.k, now.pw.x, now.pw.argon),
+            (old.k, old.pw.x, old.pw.argon)
+        );
+        let xs = |r: &crate::recovery::Recovery| -> Vec<_> {
+            r.sealed.iter().map(|(id, s)| (*id, s.x)).collect()
+        };
+        assert_eq!(xs(now), xs(old));
+        // the recovery slot has a seal of the new epoch's keys and nothing else of the old one's
+        assert!(r.seals.iter().any(|s| s.slot == t.recovery.slot));
+        assert!(r.seals.iter().all(|s| s.slot != parent.recovery.slot));
+        // new password and both keys open it, the old password doesn't
+        assert!(recovery_slot_key(t, &VAULT, &printed, new).is_ok());
+        assert!(recovery_slot_key(t, &VAULT, &printed, PASSWORD).is_err());
+        assert!(recovery_slot_key(t, &VAULT, &printed[..1], new).is_err());
+        // two typings that *dih*fer are refused
+        let bad = rotate(
+            &RotateIn {
+                vault: VAULT,
+                parent: &parent,
+                revoke: &[],
+                password: new,
+                cut: Vv::default(),
+                resplit: Some(b"battery staple hors"),
+            },
+            &mut Fixed(0x79),
+        );
+        assert!(bad.is_err());
     }
 
     #[test]

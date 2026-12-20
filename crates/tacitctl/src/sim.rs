@@ -13,7 +13,7 @@ use crate::{
 const PASSWORD: &str = "correct horse battery";
 const SHARED: [u8; 16] = [0xee; 16];
 const SHARED_TITLE: &str = "shared";
-const PINS: [&str; 3] = ["1111", "2222", "3333"];
+const PINS: [&str; 4] = ["1111", "2222", "3333", "4444"];
 
 struct World {
     dirs: Vec<PathBuf>,
@@ -168,8 +168,10 @@ impl World {
         shared_of(&self.open(d)?)
     }
 
-    // a fourth device joins after all of it: past commits, a retired device, maybe a new password
-    fn late_device(&self) -> Res<()> {
+    // a fourth device joins, with whatever came before: commits, a retired device, a new password, maybe an open checkpoint
+    fn join(&mut self) -> Res<()> {
+        // it can only list what the others have all merged by then
+        self.settle()?;
         let dir = self.dirs[0].with_file_name("dev3");
         let (parent, keys) = recovered_keys(
             &self.dirs[0],
@@ -184,21 +186,16 @@ impl World {
             &keys,
             &self.password,
             &self.printed,
-            "4444",
+            PINS[3],
         )?;
-        // the new device starts from the table it was handed and gets the files
-        store::sync(&self.dirs[0], &dir)?;
-        let o = open_pin(&dir, b"4444")?;
+        self.dirs.push(dir);
+        self.own.push(BTreeMap::new());
+        // it starts from the table it was handed and gets the files
+        store::sync(&self.dirs[0], &self.dirs[3])?;
+        let o = self.open(3)?;
         let got = titles_of(&o)?;
         if got != self.alive {
-            return Err(format!("the late device lists {got:?}, want {:?}", self.alive).into());
-        }
-        let (got, want) = (shared_of(&o)?, self.shared_values(0)?);
-        if got != want {
-            return Err(format!(
-                "the late device shows {got:?} for the shared login, want {want:?}"
-            )
-            .into());
+            return Err(format!("the new device lists {got:?}, want {:?}", self.alive).into());
         }
         Ok(())
     }
@@ -237,10 +234,12 @@ impl World {
     // every pair trades files, then every device that isn't revoked opens (which acks and tidies)
     fn settle(&self) -> Res<()> {
         for _ in 0..2 {
-            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
-                store::sync(&self.dirs[a], &self.dirs[b])?;
+            for a in 0..self.dirs.len() {
+                for b in a + 1..self.dirs.len() {
+                    store::sync(&self.dirs[a], &self.dirs[b])?;
+                }
             }
-            for d in 0..3 {
+            for d in 0..self.dirs.len() {
                 if self.revoked != Some(d) {
                     self.open(d)?;
                 }
@@ -250,7 +249,7 @@ impl World {
     }
 
     fn same(&self, when: &str) -> Res<()> {
-        for d in 0..3 {
+        for d in 0..self.dirs.len() {
             if self.revoked != Some(d) {
                 let got = self.titles(d)?;
                 if got != self.alive {
@@ -267,7 +266,9 @@ impl World {
     }
 
     fn same_shared(&self, when: &str) -> Res<()> {
-        let live: Vec<usize> = (0..3).filter(|d| self.revoked != Some(*d)).collect();
+        let live: Vec<usize> = (0..self.dirs.len())
+            .filter(|d| self.revoked != Some(*d))
+            .collect();
         let first = self.shared_values(live[0])?;
         for &d in &live[1..] {
             let got = self.shared_values(d)?;
@@ -320,18 +321,19 @@ impl World {
 }
 
 #[test]
-fn three_devices_doing_random_things_end_up_with_the_same_logins() {
+fn devices_doing_random_things_end_up_with_the_same_logins() {
     let mut w = world("random").unwrap();
     let mut n = 0;
-    // password change and revoke steps come from the seed
-    let (passwd_at, revoke_at) = (3 + w.next(8), 12 + w.next(10));
+    // password change, revoke and join steps come from the seed (a join that lands on another step runs at the end)
+    let (passwd_at, revoke_at, join_at) = (3 + w.next(8), 12 + w.next(10), 2 + w.next(22));
     for step in 0..26 {
-        let d = w.next(3);
+        let d = w.next(w.dirs.len());
         // a revoked device can still read, but it has no key to write with
         let can_write = w.revoked != Some(d);
         match (w.next(9), step) {
             (_, s) if s == passwd_at => w.passwd().unwrap(),
             (_, s) if s == revoke_at => w.revoke_last().unwrap(),
+            (_, s) if s == join_at => w.join().unwrap(),
             (0..=2, _) if can_write => {
                 n += 1;
                 w.add(d, n).unwrap();
@@ -347,7 +349,7 @@ fn three_devices_doing_random_things_end_up_with_the_same_logins() {
                 }
             }
             (4 | 5, _) => {
-                let e = w.next(3);
+                let e = w.next(w.dirs.len());
                 store::sync(&w.dirs[d], &w.dirs[e]).unwrap_or_default();
             }
             (6, _) => {
@@ -369,7 +371,11 @@ fn three_devices_doing_random_things_end_up_with_the_same_logins() {
     }
     w.same("at the end").unwrap();
     w.same_shared("at the end").unwrap();
-    w.late_device().unwrap();
+    if w.dirs.len() == 3 {
+        w.join().unwrap();
+    }
+    w.same("with the fourth device").unwrap();
+    w.same_shared("with the fourth device").unwrap();
     // at least one commit, or the seed stopped recahing them (other seeds may skip the revocation)
     assert!(w.commits >= 1, "only {} commits", w.commits);
     let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());

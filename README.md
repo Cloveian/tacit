@@ -20,10 +20,10 @@ A guided four-minute run of the real code on a throwaway vault (Enter moves on):
 
 | Component | What it is | Status |
 |---|---|---|
-| `tacit-core` | Shared Rust core: vault format, unlock policies, sync | Working, unaudited (format, merge rules, recovery, TOTP, a second device, checkpoints; sync here is copying files, no relay yet) |
+| `tacit-core` | Shared Rust core: vault format, unlock policies, sync | Working, unaudited (format, merge rules, recovery, TOTP, a second device, revocation, checkpoints; sync here is copying files, no relay yet) |
 | `tacitd` | Desktop daemon for Linux and Windows: vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), NFC bridge for security keys on Linux | Planned |
 | `tacit-uhid` | Small root-owned Linux helper that creates only the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Planned |
-| `tacitctl` | Command-line client for everything `tacitd` does, over the same documented socket API any frontend (a Quickshell panel, a GUI) can use | Terminal demo works (one device, vault in a directory, no daemon yet) |
+| `tacitctl` | Command-line client for everything `tacitd` does, over the same documented socket API any frontend (a Quickshell panel, a GUI) can use | Terminal demo works (two devices, revoke and commit, vault in a directory, no daemon yet) |
 | `tacit-relay` | Optional, self-hostable relay that stores and forwards ciphertext between devices | Planned |
 | Tacit for Android | TOTP, passkey provider, credential management | Planned |
 | Tacit Key for Wear OS | Turns a watch into a FIDO2 security key over NFC and Bluetooth, based on [WearAuthn](https://github.com/fmeum/WearAuthn) | Working, being reworked |

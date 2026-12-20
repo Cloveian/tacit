@@ -662,6 +662,64 @@ mod demo {
     }
 
     #[test]
+    fn a_carrier_that_plants_symlinks_cant_make_a_device_delete_or_overwrite_its_own_files() {
+        use std::os::unix::fs::symlink;
+        let a = dir("links");
+        let da = a.to_str().unwrap();
+        let pin = [("TACIT_PIN", PIN)];
+        run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(run(&["add", da, "--title", "x", "--password", "y"], &pin).ok);
+        let key = std::fs::read(a.join("local").join("device.key")).unwrap();
+        // a directory link into local/, and a temp name linked to the device key
+        let hash = "0".repeat(64);
+        std::fs::create_dir_all(a.join("sigs")).unwrap();
+        symlink(a.join("local"), a.join("manifests")).unwrap();
+        symlink(a.join("local"), a.join("sigs").join(&hash)).unwrap();
+        std::fs::create_dir_all(a.join("tables")).unwrap();
+        symlink(
+            a.join("local").join("device.key"),
+            a.join("tables").join(format!("{hash}.tmp")),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let l = run(&["list", da], &pin);
+            assert!(l.ok && l.out.contains("x"), "{}{}", l.out, l.err);
+        }
+        assert_eq!(
+            std::fs::read(a.join("local").join("device.key")).unwrap(),
+            key
+        );
+        assert!(a.join("local").join("vault").exists() || a.join("local").join("anchor").exists());
+        std::fs::remove_dir_all(&a).unwrap();
+    }
+
+    #[test]
+    fn a_planted_directory_link_is_never_written_through() {
+        use std::os::unix::fs::symlink;
+        let a = dir("writelink");
+        let da = a.to_str().unwrap();
+        run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        let elsewhere = dir("writelink-out");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert!(!a.join("entries").exists());
+        symlink(&elsewhere, a.join("entries")).unwrap();
+        let r = run(
+            &["add", da, "--title", "x", "--password", "y"],
+            &[("TACIT_PIN", PIN)],
+        );
+        assert!(!r.ok);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
     fn an_empty_pin_or_password_makes_no_vault() {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");

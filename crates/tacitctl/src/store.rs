@@ -13,31 +13,58 @@ use tacit_core::tablesig::TableSig;
 use crate::{Res, hex};
 
 // the temp file is renamed over, so a reader never sees hafl of one
+// a leftover or planted temp name goes first (a link, not its target), and create_new never follows one
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut f = fs::File::create(&tmp)?;
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     fs::rename(&tmp, path)?;
     Ok(())
 }
 
-// every file in one directory, or none when it isn't there yet. a .tmp is a write that died before its rename
-fn files(dir: &Path) -> Res<Vec<PathBuf>> {
-    match fs::read_dir(dir) {
-        Ok(rd) => {
-            let all: Vec<PathBuf> = rd.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
-            Ok(all
-                .into_iter()
-                .filter(|p| p.extension().is_none_or(|x| x != "tmp"))
-                .collect())
+// write_atomic under root, refuses when a directory on the way is a link
+fn write_synced(root: &Path, rel: &Path, bytes: &[u8]) -> Res<()> {
+    let mut at = root.to_path_buf();
+    let dirs = rel.parent().into_iter().flat_map(|p| p.components());
+    for c in dirs {
+        at.push(c);
+        if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a link, not writing through it", at.display()).into());
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e.into()),
     }
+    write_atomic(&root.join(rel), bytes)
+}
+
+// every file or directory in one directory, or none when it isn't there yet. symlinks are skipped (a carrier could point one at local/), a .tmp is a write that died before its rename
+fn files(dir: &Path) -> Res<Vec<PathBuf>> {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => return Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+        Ok(_) => {}
+    }
+    let mut all = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if !e.file_type()?.is_symlink() {
+            all.push(e.path());
+        }
+    }
+    Ok(all
+        .into_iter()
+        .filter(|p| p.extension().is_none_or(|x| x != "tmp"))
+        .collect())
 }
 
 // a file is named by the hash of its bytes, so a different one under that name is damage
@@ -56,7 +83,7 @@ fn hash_part(path: &Path) -> String {
 
 pub fn write_table(root: &Path, vault: &VaultId, t: &SlotTable) -> Res<()> {
     let bytes = t.to_bytes(vault)?;
-    write_atomic(&root.join("tables").join(hex(&name(&bytes))), &bytes)
+    write_synced(root, &Path::new("tables").join(hex(&name(&bytes))), &bytes)
 }
 
 pub fn read_tables(root: &Path, vault: &VaultId) -> Res<Vec<SlotTable>> {
@@ -75,7 +102,11 @@ pub fn read_tables(root: &Path, vault: &VaultId) -> Res<Vec<SlotTable>> {
 pub fn write_seal(root: &Path, vault: &VaultId, s: &KeySeal) -> Res<()> {
     let bytes = s.to_bytes(vault)?;
     let file = format!("{}-{}.{}", s.epoch, s.kind as u64, hex(&name(&bytes)));
-    write_atomic(&root.join("seals").join(hex(&s.slot)).join(file), &bytes)
+    write_synced(
+        root,
+        &Path::new("seals").join(hex(&s.slot)).join(file),
+        &bytes,
+    )
 }
 
 pub fn read_seals(root: &Path, vault: &VaultId) -> Res<Vec<KeySeal>> {
@@ -93,9 +124,9 @@ pub fn read_seals(root: &Path, vault: &VaultId) -> Res<Vec<KeySeal>> {
 
 pub fn write_entry(root: &Path, vault: &VaultId, e: &Entry) -> Res<()> {
     let bytes = e.to_bytes(vault)?;
-    write_atomic(
-        &root
-            .join("entries")
+    write_synced(
+        root,
+        &Path::new("entries")
             .join(hex(&e.id))
             .join(hex(&name(&bytes))),
         &bytes,
@@ -114,9 +145,9 @@ pub fn read_entries(root: &Path, vault: &VaultId) -> Res<Vec<Entry>> {
 
 pub fn write_sig(root: &Path, vault: &VaultId, s: &TableSig) -> Res<()> {
     let bytes = s.to_bytes(vault)?;
-    write_atomic(
-        &root
-            .join("sigs")
+    write_synced(
+        root,
+        &Path::new("sigs")
             .join(hex(&s.table))
             .join(hex(&name(&bytes))),
         &bytes,
@@ -179,7 +210,7 @@ pub fn sync(a: &Path, b: &Path) -> Res<(usize, usize)> {
             if !target.exists() {
                 // a damaged file stops the sync here, not on every device it would spread to
                 let bytes = read_named(&from.join(&rel), &hash_part(&rel))?;
-                write_atomic(&target, &bytes)?;
+                write_synced(to, &rel, &bytes)?;
                 *count += 1;
             }
         }
@@ -189,9 +220,9 @@ pub fn sync(a: &Path, b: &Path) -> Res<(usize, usize)> {
 
 pub fn write_summary(root: &Path, vault: &VaultId, s: &Summary) -> Res<()> {
     let bytes = s.to_bytes(vault)?;
-    write_atomic(
-        &root
-            .join("summaries")
+    write_synced(
+        root,
+        &Path::new("summaries")
             .join(hex(&s.dev))
             .join(hex(&name(&bytes))),
         &bytes,
@@ -212,7 +243,7 @@ pub fn read_summaries(root: &Path, vault: &VaultId) -> Res<Vec<Summary>> {
 }
 
 pub fn write_manifest(root: &Path, bytes: &[u8]) -> Res<()> {
-    write_atomic(&root.join("manifests").join(hex(&name(bytes))), bytes)
+    write_synced(root, &Path::new("manifests").join(hex(&name(bytes))), bytes)
 }
 
 // the chunks a floor names, in the order asked for

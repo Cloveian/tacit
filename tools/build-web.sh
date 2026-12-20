@@ -1,5 +1,5 @@
 #!/bin/sh
-# builds tacit-wasm into web/pkg for the flow chart page
+# builds tacit-wasm into web/pkg for the browser demo
 # usage: sh tools/build-web.sh, then python3 -m http.server 8417 -d web and open localhost:8417
 # needs the wasm32 target and the wasm-bindgen cli (pacman: rust-wasm wasm-bindgen), wasm-opt (binaryen) if it's there
 set -e

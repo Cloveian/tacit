@@ -272,12 +272,12 @@ function draw() {
     svg.innerHTML = `<defs>${KINDS.map(k => `<marker id="head-${k}" class="${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z"/></marker>`).join("")}</defs>`;
     const shown = (from, to) => is(from, "lit") && (is(to, "lit") || is(to, "running"));
     const arrows = [
-        ...FLOW.filter(([a, b]) => shown(a, b)).map(([a, b, kind]) => [b, kind, rounded(routes.get(`${a}>${b}`))]),
-        ...USES.filter(([a, b]) => shown(a, b)).map(([a, b, kind]) => [b, `${kind} far${is(b, "running") ? " live" : ""}`, rounded(routes.get(`${a}>${b}`))]),
+        ...FLOW.filter(([a, b]) => shown(a, b)).map(([a, b, kind]) => [a, b, kind, []]),
+        ...USES.filter(([a, b]) => shown(a, b)).map(([a, b, kind]) => [a, b, kind, is(b, "running") ? ["far", "live"] : ["far"]]),
     ];
-    for (const [to, kind, d] of arrows) {
-        const p = path(d, ...kind.split(" "));
-        p.setAttribute("marker-end", `url(#head-${kind.split(" ")[0]})`);
+    for (const [from, to, kind, more] of arrows) {
+        const p = path(rounded(routes.get(`${from}>${to}`)), kind, ...more);
+        p.setAttribute("marker-end", `url(#head-${kind})`);
         if (is(to, "running") && !still.matches) waving.push([p, shape(p, null)]);
     }
     for (const el of canvas.querySelectorAll(".box.running, .box.live")) {

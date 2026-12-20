@@ -33,9 +33,9 @@ function fill(id, text) {
     box.classList.replace("running", "lit") || box.classList.add("lit");
 }
 
-function run(id) {
+function run(id, camera = true) {
     document.getElementById(id).classList.add("running");
-    focus(id);
+    if (camera) focus(id);
     // the box opens as it starts, the wavy outline follows it open
     redraw(600);
 }
@@ -202,10 +202,8 @@ form.addEventListener("submit", async ev => {
         await core("new");
         // the real wait, Argon2id at 256 MiB in the worker. the camera holds still till the layout is final
         fill("password", given.vault);
-        const argon = document.getElementById("argon");
-        argon.classList.add("running");
-        argon.querySelector("pre").innerHTML = '<span class="busy"><span class="shape loading-indicator"></span>stretching, 256 MiB of memory...</span>';
-        redraw(600);
+        document.querySelector("#argon pre").innerHTML = '<span class="busy"><span class="shape loading-indicator"></span>stretching, 256 MiB of memory...</span>';
+        run("argon", false);
         const steps = [...await create(given), ...await save(given), ...await relay(), ...await addPhone(), ...await openPhone()];
         size([...steps, ["code", "000 000\nnext one in 30 s"]]);
         // the password and the stretch already happened for real, the rest plays

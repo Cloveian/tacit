@@ -10,9 +10,11 @@ Everything in the vault is encrypted on your device before it's saved or synced.
 
 ## Try it
 
-**In your browser:** [cloveian.github.io/tacit](https://cloveian.github.io/tacit/) runs the real core in the page and follows a made-up login from a laptop, through the relay, to a phone, showing the actual value at every step.
+### In your browser
 
-**In a terminal:**
+[cloveian.github.io/tacit](https://cloveian.github.io/tacit/) runs the real core in the page and follows a made-up login from a laptop, through the relay, to a phone, showing the actual value at every step.
+
+### In a terminal
 
 ```
 cargo run -p tacitctl -- demo
@@ -22,7 +24,7 @@ A guided run on a throwaway vault, about four minutes, Enter moves on. It makes 
 
 ### The commands
 
-A vault is a directory. The everyday commands are `init`, `add`, `edit`, `rm`, `list`, `get`, `totp` and `export`. `enroll DIR NEWDIR` adds a device, `sync DIR OTHER` copies whatever each directory has that the other doesn't (a shared folder does the same job), and `recover` opens a vault with the password and both paper keys. `revoke DIR DEVICE`, `passwd DIR`, `checkpoint DIR` and `commit DIR` change who can open the vault, so like `enroll` they ask for the password and both paper keys. `sh tools/demo.sh` runs a scripted session of them.
+A vault is a directory. The everyday commands are `init`, `add`, `edit`, `rm`, `list`, `get`, `totp` and `export`. `enroll DIR NEWDIR` adds a device, `sync DIR OTHER` copies whatever each directory has that the other doesn't (a shared folder does the same job), and `recover` opens a vault with the password and both paper keys. The admin commands, `revoke DIR DEVICE` and `passwd DIR`, plus `checkpoint DIR` and `commit DIR` for the clean-up that follows them, ask for the password and both paper keys, like `enroll` does. `sh tools/demo.sh` runs a scripted session of them.
 
 ### Building the browser demo
 

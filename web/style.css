@@ -12,19 +12,16 @@
 main.top { margin: 1rem 1.5rem 0; padding: 1rem 1.4rem 1.1rem; border-radius: 2rem; background: var(--surface-container-low); }
 .title { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.25rem; }
 #pitch .tagline { flex: 1; margin: 0; text-wrap: pretty; }
-.title .note { flex: none; }
-/* the live demo pill, the note's chip in primary */
-.demo { display: inline-flex; flex: none; align-items: center; gap: .45rem; padding: .3rem .9rem .3rem .35rem; border-radius: 1.25rem; background: var(--primary-container); color: var(--on-primary-container); font-size: .95rem; font-weight: 700; }
-#pitch .demo .shape { width: 1.6rem; height: 1.6rem; background: var(--primary); color: var(--on-primary); }
-.demo .shape i { font-size: 1rem; }
+/* the title row's two chips, an Expressive shape then the words */
+#pitch :is(.demo, .note) { display: inline-flex; flex: none; align-items: center; gap: .45rem; padding: .3rem .9rem .3rem .35rem; border-radius: 1.25rem; background: var(--tone-container); color: var(--on-tone-container); }
+#pitch :is(.demo, .note) .shape { width: var(--shape); height: var(--shape); background: var(--tone); color: var(--on-tone); }
+#pitch :is(.demo, .note) .shape i { font-size: calc(var(--shape) * .62); }
+.demo { --shape: 1.6rem; --tone: var(--primary); --on-tone: var(--on-primary); --tone-container: var(--primary-container); --on-tone-container: var(--on-primary-container); font-size: .95rem; font-weight: 700; }
+.note { --shape: 1.5rem; --tone: var(--tertiary); --on-tone: var(--on-tertiary); --tone-container: var(--tertiary-container); --on-tone-container: var(--on-tertiary-container); font-size: .8rem; }
 /* the drawn logo (lock and name) as a mask, so it takes the text colour in light, dark and any seed */
 #pitch .logo { width: 6.4rem; height: 2.4rem; margin: 0; background: var(--on-surface); mask: url(logo.svg) center / contain no-repeat; transition: rotate .5s var(--spring), scale .5s var(--spring); }
 #pitch .logo:hover { rotate: -4deg; scale: 1.06; }
-#pitch p b { color: var(--on-surface); font-weight: 700; } /* the emphasized half */
-/* the unaudited note as a tonal chip, its lock in an Expressive shape */
-.note { display: inline-flex; align-items: center; gap: .45rem; padding: .25rem .85rem .25rem .3rem; border-radius: 1rem; background: var(--tertiary-container); color: var(--on-tertiary-container); font-size: .8rem; }
-#pitch .note .shape { width: 1.5rem; height: 1.5rem; background: var(--tertiary); color: var(--on-tertiary); }
-.note .shape i { font-size: .95rem; }
+#pitch .tagline b { color: var(--on-surface); font-weight: 700; } /* the emphasized half */
 /* under the chart, a quiet row like most sites have: links, the licence, the colour picker */
 .credits { grid-row: bottom; grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding: .25rem max(1.5rem, calc((100% - 72rem) / 2)) .5rem; font-size: .95rem; line-height: 1.4; }
 .credits .links { display: flex; align-items: center; gap: 1.6rem; }
@@ -79,10 +76,14 @@ main.top { margin: 1rem 1.5rem 0; padding: 1rem 1.4rem 1.1rem; border-radius: 2r
 .laptop { --wave: var(--primary); --on-wave: var(--on-primary); --fill: var(--primary-container); --on-fill: var(--on-primary-container); }
 .relay { --wave: var(--outline); --on-wave: var(--surface); --fill: var(--surface-container-highest); --on-fill: var(--on-surface); }
 .phone { --wave: var(--tertiary); --on-wave: var(--on-tertiary); --fill: var(--tertiary-container); --on-fill: var(--on-tertiary-container); }
-#canvas .box { position: absolute; z-index: 1; width: 23rem; margin: 0; padding: .9rem 1.1rem; border-radius: 1.75rem; /* M3 extra large */ background: var(--surface-container-lowest); opacity: .45; cursor: auto; }
+#canvas .box {
+  position: absolute; z-index: 1; width: 23rem; height: var(--full, auto); margin: 0; padding: .9rem 1.1rem; overflow: hidden;
+  border-radius: 1.75rem; /* M3 extra large */ background: var(--surface-container-lowest); opacity: .45; cursor: auto;
+  display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: .6rem;
+  transition: opacity .3s, height .5s var(--spring), margin-top .5s var(--spring);
+}
 #canvas #relay-login { width: 24rem; }
 /* till its step runs it's only as tall as its title and description, in the middle of the room the layout kept for it, then it opens */
-#canvas .box { height: var(--full, auto); overflow: hidden; transition: opacity .3s, height .5s var(--spring), margin-top .5s var(--spring); }
 #canvas .box:not(.lit, .running) { height: var(--short, auto); margin-top: calc((var(--full, 0px) - var(--short, 0px)) / 2); }
 #canvas .box.measuring > pre { display: none; }
 @media (prefers-reduced-motion: reduce) { #canvas .box { transition: opacity .3s; } }
@@ -103,8 +104,7 @@ main.top { margin: 1rem 1.5rem 0; padding: 1rem 1.4rem 1.1rem; border-radius: 2r
 #canvas #code .copy:hover, #canvas #code .copy:hover > i { animation: none; }
 @keyframes breathe { 50% { scale: 1.15; } }
 @media (prefers-reduced-motion: reduce) { #canvas .box.lit:hover .device .shape, #canvas .box.lit:hover .device .shape > i, #canvas .box:is(.running, .live) .device .shape, #canvas .box:is(.running, .live) .device .shape > i, #canvas #code .copy, #canvas #code .copy > i { animation: none; } }
-/* the device's shape and the title share the top row, the rest goes full width under them */
-#canvas .box { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: .6rem; }
+/* the device's shape and the title share the top row of the box's grid, the rest goes full width under them */
 #canvas .box > :not(.device, h6) { grid-column: 1 / -1; }
 #canvas .box h6 { margin: 0; font-size: 1.05rem; font-weight: 700; line-height: 1.3; text-wrap: balance; } /* Expressive's emphasized title */
 #canvas .box p { margin: .2rem 0 .6rem; font-size: .85rem; line-height: 1.4; opacity: .85; text-wrap: pretty; }

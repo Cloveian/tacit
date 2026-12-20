@@ -16,6 +16,8 @@ cargo run -p tacitctl -- demo
 
 A guided four-minute run of the real code on a throwaway vault (Enter moves on): make a vault, save logins, look at what a thief would get, use a 2FA code, add a second device and change one password on both while apart, have the phone stolen and revoked, tamper with a file, lose the device, and get everything back from the password and the paper keys. `--auto` runs it on a timer for recording, `--keep` leaves the vault in `/tmp` to poke at. `tools/demo.sh` is the same story as a script of plain `tacitctl` commands.
 
+Under the demo the same pieces are plain commands, and `sh tools/demo.sh` runs a scripted session of them. A vault is a directory. `init`, `add`, `edit`, `rm`, `list`, `get`, `totp` and `export` are the everyday ones. `enroll DIR NEWDIR` adds a device, `sync DIR OTHER` copies what one directory has that the other lacks (a shared folder does the same job), and `recover` opens a vault from the password and both paper keys. `revoke DIR DEVICE`, `passwd DIR`, `checkpoint DIR` and `commit DIR` are the admin ones, and each asks for the password and both paper keys (so does `enroll`).
+
 ## Components
 
 | Component | What it is | Status |

@@ -17,3 +17,8 @@ indexing_slicing = "deny"
 # deps get optimised in dev so the 256 MiB argon2 test doesn't take minutes
 [profile.dev.package."*"]
 opt-level = 3
+
+# smaller release builds, mostly for the browser core (1.56 MB of wasm before wasm-opt), argon2 just as fast
+[profile.release]
+lto = true
+codegen-units = 1

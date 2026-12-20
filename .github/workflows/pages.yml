@@ -28,6 +28,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # the cli has to be the exact version crates/tacit-wasm pins
       - run: cargo install wasm-bindgen-cli --version "$(cargo pkgid wasm-bindgen | cut -d@ -f2)" --locked
+      # wasm-opt from binaryen's own release (ubuntu's is years old)
+      - run: |
+          v=version_134.a
+          f=binaryen-$v-x86_64-linux.tar.gz
+          curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/$v/$f"
+          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $f" | sha256sum -c
+          tar xzf "$f"
+          echo "$PWD/binaryen-$v/bin" >> "$GITHUB_PATH"
       - run: sh tools/build-web.sh
       - uses: actions/upload-pages-artifact@v3
         with:

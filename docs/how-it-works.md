@@ -1,10 +1,10 @@
 # How it works, one demo act at a time
 
-okie so this is the plain version, in the order `tacitctl demo` shows things. the exact rules are in [the spec](spec/vault-format-2.md) and the reasons are in [design.md](design.md), this is just *what happens* so the rest is easier to read.
+okie so this is the plain version, in the order `tacitctl demo` shows things. the exact rules are in [the spec](spec/vault-format-2.md) and the reasons are in [design.md](design.md), this is just *what happens* so the rest is easier to read. the [browser demo](https://cloveian.github.io/tacit/) shows acts 1 to 3 live, with the real values at every step.
 
 ## 1. A vault is a folder of files
 
-Every login, TOTP seed and note is an **entry**: one small file named by the SHA-256 of its own bytes. The titles, usernames, passwords and notes inside are encrypted (XChaCha20-Poly1305) under keys that never sit in the folder in the clear. What is left in the open is only what sync has to see: which device wrote it, that device's counter, and a version vector saying what it had seen. So a cloud drive, a thief or a relay holds noise, plus it can see when an entry changes, which device did it and what got deleted, just not what any of it says.
+Every login, TOTP seed and note is an **entry**: one small file named by the SHA-256 of its own bytes. The titles, usernames, passwords and notes inside are encrypted (XChaCha20-Poly1305) under keys that never sit in the folder in the clear. What's left readable is what sync needs: the field names and which key each one uses, which device wrote it, that device's counter, and a version vector saying what it had seen. So a cloud drive, a thief or a relay can tell when an entry changes, which device did it and what got deleted, but not what any of it says.
 
 Three keys cover the content: an **index** key (titles, so a list can be drawn), a **session** key (the secrets) and a **UV** key (what needs a fresh user verification, like exporting a passkey). The fourth, the **vault secret**, encrypts nothing and is what makes the admin password signer. A new set of all four is an **epoch**.
 
@@ -27,7 +27,7 @@ Each entry field carries a version vector. If two devices change the same passwo
 
 ## 5. Changing one byte
 
-A file is named by the hash of its bytes, so a changed one doesn't match its name. Rename it to match and the entry's signature (by the device that wrote it) no longer verifies. Either way it is skipped and said once, and it is never shown as if it were the real login. A folder full of junk, or a planted symlink, can't stop a device from opening or point it at its own key.
+A file is named by the hash of its bytes, so a changed one doesn't match its name. Rename it to match and the entry's signature (by the device that wrote it) no longer verifies. Either way it's skipped with a warning (once per run, not once per read), and it's never shown as if it were the real login. A folder full of junk can't stop a device from opening, and a planted symlink can't get it to copy its own key file out or overwrite it.
 
 ## 6. A stolen phone
 
@@ -43,4 +43,6 @@ The device key is gone, so the PIN is no use. The password plus both paper keys 
 
 ## What isn't real yet
 
-The device key is a file, sync is copying files, there is no relay, no passkeys, no apps, and it hasn't been audited. The primitives are established ones and the new part is how they fit, which is why that part is written down first and tested by random runs of a few devices adding, editing, revoking, checkpointing and syncing, which have to end up with the same logins.
+The device key is a file, sync is copying files, there is no relay, no passkeys, no apps, and it hasn't been audited. The browser demo runs the same core, compiled to WebAssembly, but on a vault that only lives in the page.
+
+The primitives are all established ones. The new part is how they fit together, so that part is written down first, in the spec, and tested with random runs where a few devices add, edit, revoke, checkpoint and sync in any order and still have to end up with the same logins.

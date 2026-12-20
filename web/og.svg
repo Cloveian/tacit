@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <!-- the link preview card, rendered to og.png: rsvg-convert web/og.svg -o web/og.png -->
+  <rect width="1200" height="630" fill="#eef2fb"/>
+  <rect x="40" y="40" width="1120" height="550" rx="64" fill="#d8e3f8"/>
+  <image href="logo.svg" x="104" y="96" width="560" height="210"/>
+  <rect x="110" y="340" width="232" height="56" rx="28" fill="#3d5f90"/>
+  <text x="226" y="377" fill="#ffffff" font-family="Inter, Roboto, sans-serif" font-size="26" font-weight="700" text-anchor="middle">Live demo</text>
+  <g fill="#1a1c20" font-family="Inter, Roboto, sans-serif" font-size="40" font-weight="700">
+    <text x="110" y="470">End-to-end encrypted vault for passkeys,</text>
+    <text x="110" y="522">2FA codes and passwords.</text>
+  </g>
+</svg>

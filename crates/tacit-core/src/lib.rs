@@ -6,6 +6,7 @@ pub mod aead;
 pub mod argon2;
 pub mod cbor;
 pub mod chain;
+pub mod checkpoint;
 pub mod content;
 pub mod enroll;
 pub mod entry;

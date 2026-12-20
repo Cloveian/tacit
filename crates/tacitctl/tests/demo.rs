@@ -473,6 +473,58 @@ mod demo {
     }
 
     #[test]
+    fn a_checkpoint_opens_without_a_rotation_and_the_commit_drops_what_a_delete_left() {
+        let a = dir("checkpoint");
+        let da = a.to_str().unwrap();
+        let pin = [("TACIT_PIN", PIN)];
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        let ceremony = [
+            ("TACIT_PIN", PIN),
+            ("TACIT_PASSWORD", PASSWORD),
+            ("TACIT_RECOVERY_1", &key_words(&init.out, 1)[..]),
+            ("TACIT_RECOVERY_2", &key_words(&init.out, 2)[..]),
+        ];
+        assert!(run(&["add", da, "--title", "keep", "--password", "one"], &pin).ok);
+        assert!(run(&["add", da, "--title", "gone", "--password", "two"], &pin).ok);
+        assert!(run(&["rm", da, "gone"], &pin).ok);
+        let files = |sub: &str| {
+            std::fs::read_dir(a.join(sub))
+                .map(|d| d.flatten().count())
+                .unwrap_or(0)
+        };
+        let before = files("entries");
+        let opened = run(&["checkpoint", da], &ceremony);
+        assert!(opened.ok, "{}", opened.err);
+        assert!(
+            !run(&["commit", da], &ceremony).ok,
+            "a commit before the device acked"
+        );
+        // the device acks when it opens, and that open keeps the deleted login's files
+        assert!(run(&["list", da], &pin).out.contains("keep"));
+        assert_eq!(files("entries"), before);
+        assert!(
+            !run(&["checkpoint", da], &ceremony).ok,
+            "a second one while it is open"
+        );
+        let commit = run(&["commit", da], &ceremony);
+        assert!(commit.ok, "{}{}", commit.out, commit.err);
+        let list = run(&["list", da], &pin);
+        assert!(
+            list.out.contains("keep") && !list.out.contains("gone"),
+            "{}",
+            list.out
+        );
+        assert!(
+            files("entries") < before,
+            "the deleted login's files went with the commit"
+        );
+        std::fs::remove_dir_all(&a).unwrap();
+    }
+
+    #[test]
     fn an_empty_pin_or_password_makes_no_vault() {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");

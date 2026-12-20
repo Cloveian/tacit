@@ -16,6 +16,7 @@ use rand_core::Rng;
 use tacit_core::admin::sign_with_secrets;
 use tacit_core::argon2::FLOOR;
 use tacit_core::chain::{Chain, Offer};
+use tacit_core::checkpoint;
 use tacit_core::enroll::{EnrollIn, enroll};
 use tacit_core::entry::{Entry, EntryId};
 use tacit_core::keys::KeyKind;
@@ -28,8 +29,10 @@ use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::slot::SlotKind;
 use tacit_core::summary::{Ack, Summary};
 use tacit_core::table::{DeviceState, Floor, SlotTable};
+use tacit_core::tablesig::TableSig;
 use tacit_core::tablesig::public_key;
 use tacit_core::totp;
+use tacit_core::trigger::{self, Retirable};
 use tacit_core::vault::{Accept, Flag, Record, Vault};
 use tacit_core::vv::DeviceId;
 use tacit_core::vv::Vv;
@@ -725,7 +728,27 @@ fn code(o: &Opts) -> Res<()> {
 }
 
 fn list(o: &Opts) -> Res<()> {
-    print_list(&open_device(&o.dir()?)?.vault)
+    let root = o.dir()?;
+    let open = open_device(&root)?;
+    print_list(&open.vault)?;
+    // on stderr like the other notes, so a piped list stays a list
+    if checkpoint_due(&root, &open.vault)? {
+        eprintln!(
+            "\na checkpoint is due, `tacitctl checkpoint` retires what deletes and old tables left"
+        );
+    }
+    Ok(())
+}
+
+// what a commit would retire has grown past the limit, and none is open already
+fn checkpoint_due(root: &Path, vault: &Vault) -> Res<bool> {
+    if vault.table().next.is_some() {
+        return Ok(false);
+    }
+    let (vault_id, device) = device::ids(root)?;
+    let start = own_start(&store::read_summaries(root, &vault_id)?, &device);
+    let chain = load_chain(root, &vault_id, &start)?;
+    Ok(Retirable::of(vault, &chain)?.due(trigger::DEFAULT_LIMIT))
 }
 
 fn export(o: &Opts) -> Res<()> {
@@ -967,19 +990,9 @@ fn rotation(
         &rot.hash,
     )?;
     sigs.push(rot.signer_sig.clone());
-    let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
-    if !matches!(
-        chain.offer(&rot.table.to_bytes(&vault)?, &sigs)?,
-        Offer::Accepted(_)
-    ) {
-        return Err("the password and keys don't satisfy the admin rule".into());
-    }
-    store::write_table(root, &vault, &rot.table)?;
+    admit_table(root, &parent, &rot.table, &sigs)?;
     for seal in &rot.seals {
         store::write_seal(root, &vault, seal)?;
-    }
-    for s in &sigs {
-        store::write_sig(root, &vault, s)?;
     }
     // what this device merged from the revoked one goes into the new epoch now, since the revoked device's own entries
     // are skipped from here on and a reload wouldn't have them
@@ -996,6 +1009,46 @@ fn rotation(
         save(on_this_device, &e)?;
     }
     Ok((victim, rot.table.epoch))
+}
+
+// the table goes through the same check the other devices make, then it and its signatures are written
+fn admit_table(root: &Path, parent: &SlotTable, table: &SlotTable, sigs: &[TableSig]) -> Res<()> {
+    let (vault, _) = device::ids(root)?;
+    let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
+    if !matches!(
+        chain.offer(&table.to_bytes(&vault)?, sigs)?,
+        Offer::Accepted(_)
+    ) {
+        return Err("the password and keys don't satisfy the admin rule".into());
+    }
+    store::write_table(root, &vault, table)?;
+    for s in sigs {
+        store::write_sig(root, &vault, s)?;
+    }
+    Ok(())
+}
+
+// open a checkpoint without a rotation: every device then re-seals what is under it and acks, and `commit` retires the rest
+fn open_checkpoint(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    let this = open_device(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
+    let vault = this.vault.id();
+    let table = checkpoint::open(&vault, &parent, &this.vault.cut())?;
+    let sigs = sign_with_secrets(
+        &vault,
+        &parent,
+        &keys,
+        password.as_bytes(),
+        &printed,
+        &table.hash(&vault)?,
+    )?;
+    admit_table(&root, &parent, &table, &sigs)?;
+    println!(
+        "a checkpoint is open. each device acks it when it next opens, then `commit` retires what it covers"
+    );
+    Ok(())
 }
 
 // commit the open checkpoint, when every device that isn't revoked has acked the same manifest
@@ -1095,6 +1148,7 @@ fn main() {
             "sync" => sync_dirs(&o),
             "revoke" => revoke_device(&o),
             "passwd" => change_password(&o),
+            "checkpoint" => open_checkpoint(&o),
             "commit" => commit_checkpoint(&o),
             "demo" => demo::run(&o.switches),
             other => Err(format!("unknown command {other}").into()),

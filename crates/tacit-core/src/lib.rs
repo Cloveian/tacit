@@ -40,6 +40,8 @@ pub mod words;
 mod signed;
 
 #[cfg(test)]
+mod chain_vector;
+#[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
 mod testutil;

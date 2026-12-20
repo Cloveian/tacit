@@ -1,0 +1,202 @@
+// slot table chain of the test vectors: creation, enrolment, a rotation that revokes it, its commit, a new checkpoint
+// fixed seeds, TACIT_WRITE_VECTORS=1 rewrites docs/spec/vectors/chain
+use std::fmt::Write as _;
+
+use crate::admin::sign_with_secrets;
+use crate::argon2;
+use crate::checkpoint;
+use crate::enroll::{EnrollIn, enroll};
+use crate::hpke::PrivateKey;
+use crate::keys::KeyKind;
+use crate::object::{VaultId, name};
+use crate::open::Keys;
+use crate::rotate::{RotateIn, rotate};
+use crate::secret::Secret;
+use crate::setup::{SetupIn, setup};
+use crate::table::{Floor, SlotTable};
+use crate::tablesig::{TableSig, public_key};
+use crate::testutil::{Fixed, hex};
+use crate::vv::{DeviceId, Vv};
+
+const VAULT: VaultId = [0x51; 16];
+const A: DeviceId = [0xa1; 16];
+const B: DeviceId = [0xb2; 16];
+const PASSWORD: &[u8] = b"correct horse battery staple";
+
+// path under the vector directory -> bytes
+type Files = Vec<(String, Vec<u8>)>;
+
+struct Built {
+    // the five tables, in order, with the signatures each one carries
+    tables: Vec<(SlotTable, Vec<TableSig>)>,
+}
+
+fn keys_of(k: impl Fn(KeyKind) -> [u8; 32], ep: u64) -> Keys {
+    KeyKind::ALL
+        .into_iter()
+        .map(|kind| ((ep, kind), Secret::new(k(kind))))
+        .collect()
+}
+
+fn build_chain() -> Built {
+    let mut rng = Fixed(0xc0de);
+    let (_, slot_a) = PrivateKey::generate(&mut rng);
+    let (_, slot_b) = PrivateKey::generate(&mut rng);
+    let s = setup(
+        &SetupIn {
+            vault: VAULT,
+            device: A,
+            device_sign: public_key(&Secret::new([0xa1; 32])),
+            device_slot: slot_a,
+            password: PASSWORD,
+            retyped: PASSWORD,
+            argon: argon2::FLOOR,
+        },
+        &mut rng,
+    )
+    .unwrap();
+    let keys1 = keys_of(|k| *s.keys.get(k).expose(), 1);
+    let sign = |parent: &SlotTable, keys: &Keys, t: &SlotTable| {
+        sign_with_secrets(
+            &VAULT,
+            parent,
+            keys,
+            PASSWORD,
+            &s.printed,
+            &t.hash(&VAULT).unwrap(),
+        )
+        .unwrap()
+    };
+
+    let t1 = s.table.clone();
+    let t2 = enroll(
+        &EnrollIn {
+            vault: VAULT,
+            parent: &t1,
+            device: B,
+            device_sign: public_key(&Secret::new([0xb2; 32])),
+            device_slot: slot_b,
+            keys: &keys1,
+        },
+        &mut rng,
+    )
+    .unwrap()
+    .table;
+    let sigs2 = sign(&t1, &keys1, &t2);
+
+    let rot = rotate(
+        &RotateIn {
+            vault: VAULT,
+            parent: &t2,
+            revoke: &[B],
+            password: PASSWORD,
+            cut: Vv::new(vec![(A, 1)]),
+            resplit: None,
+        },
+        &mut rng,
+    )
+    .unwrap();
+    let mut sigs3 = sign(&t2, &keys1, &rot.table);
+    sigs3.push(rot.signer_sig.clone());
+    let keys2: Keys = rot
+        .keys
+        .iter()
+        .map(|(k, v)| (*k, Secret::new(*v.expose())))
+        .collect();
+    let t3 = rot.table;
+
+    // the rotation opened a checkpoint already, so the next table is its commit: floor at the new epoch, the revoked device retired
+    let next = t3.next.clone().unwrap();
+    let mut t4 = t3.clone();
+    t4.ver += 1;
+    t4.parent = Some(t3.hash(&VAULT).unwrap());
+    t4.floor = Floor {
+        ep: next.ep,
+        cut: next.cut,
+        live: vec![],
+    };
+    t4.next = None;
+    t4.epochs.retain(|e| e.n >= next.ep);
+    t4.devices.retain(|d| d.id != B);
+    t4.retired.push(B);
+    let sigs4 = sign(&t3, &keys2, &t4);
+
+    // and one more checkpoint opened on top of it
+    let t5 = checkpoint::open(&VAULT, &t4, &Vv::new(vec![(A, 2)])).unwrap();
+    let sigs5 = sign(&t4, &keys2, &t5);
+
+    Built {
+        tables: vec![
+            (t1, vec![]),
+            (t2, sigs2),
+            (t3, sigs3),
+            (t4, sigs4),
+            (t5, sigs5),
+        ],
+    }
+}
+
+fn build() -> Files {
+    let b = build_chain();
+    let mut files: Files = Vec::new();
+    let mut order = Vec::new();
+    for (t, sigs) in &b.tables {
+        let bytes = t.to_bytes(&VAULT).unwrap();
+        let h = hex(&name(&bytes));
+        for s in sigs {
+            let sb = s.to_bytes(&VAULT).unwrap();
+            files.push((format!("sigs/{h}/{}", hex(&name(&sb))), sb));
+        }
+        files.push((format!("tables/{h}"), bytes));
+        order.push(h);
+    }
+    let mut ex = String::new();
+    writeln!(ex, "vault {}", hex(&VAULT)).unwrap();
+    writeln!(ex, "chain {}", order.join(" ")).unwrap();
+    writeln!(ex, "revoked {}", hex(&B)).unwrap();
+    files.push(("expect.txt".into(), ex.into_bytes()));
+    files.sort();
+    files
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use crate::chain::{Chain, Offer, Placement};
+    use crate::summary::Ack;
+    use std::path::{Path, PathBuf};
+
+    fn dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/vectors/chain")
+    }
+
+    #[test]
+    fn the_files_in_the_chain_directory_are_what_this_builds() {
+        crate::testutil::sync_vector_dir(&dir(), &build());
+    }
+
+    #[test]
+    fn a_chain_takes_every_table_in_order_and_the_commit_needs_the_ack() {
+        let b = build_chain();
+        let first = b.tables[0].0.to_bytes(&VAULT).unwrap();
+        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
+        let offer = |chain: &mut Chain, i: usize| {
+            let (t, sigs) = &b.tables[i];
+            chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap()
+        };
+        assert_eq!(offer(&mut chain, 1), Offer::Accepted(Placement::Current));
+        assert_eq!(offer(&mut chain, 2), Offer::Accepted(Placement::Current));
+        // the commit waits for this device's ack of the checkpoint the rotation opened, then goes in
+        assert!(matches!(offer(&mut chain, 3), Offer::Waiting(_)));
+        let next = b.tables[2].0.next.clone().unwrap();
+        chain.set_ack(Some(Ack {
+            next: next.hash().unwrap(),
+            live: vec![],
+        }));
+        assert_eq!(offer(&mut chain, 3), Offer::Accepted(Placement::Current));
+        assert_eq!(offer(&mut chain, 4), Offer::Accepted(Placement::Current));
+        assert!(chain.is_revoked(&B));
+        assert_eq!(chain.current().retired, vec![B]);
+    }
+}

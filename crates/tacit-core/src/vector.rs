@@ -158,46 +158,13 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/vectors/composite")
     }
 
-    // every file under `at`, relative, without the .diag twins
-    fn on_disk(at: &Path, rel: &Path, out: &mut Vec<String>) {
-        let Ok(rd) = fs::read_dir(at) else { return };
-        for e in rd.flatten() {
-            let (p, r) = (e.path(), rel.join(e.file_name()));
-            if p.is_dir() {
-                on_disk(&p, &r, out);
-            } else if p.extension().is_none_or(|x| x != "diag") {
-                out.push(r.to_string_lossy().into_owned());
-            }
-        }
-    }
-
     #[test]
     fn the_files_in_the_vector_directory_are_what_this_builds() {
-        let files = build();
-        if std::env::var_os("TACIT_WRITE_VECTORS").is_some() {
-            let _ = fs::remove_dir_all(dir());
-            for (p, b) in &files {
-                let to = dir().join(p);
-                fs::create_dir_all(to.parent().unwrap()).unwrap();
-                fs::write(to, b).unwrap();
-            }
-        }
-        for (p, b) in &files {
-            let got = fs::read(dir().join(p)).unwrap_or_default();
-            assert!(got == *b, "{p} differs, TACIT_WRITE_VECTORS=1 rewrites it");
-        }
-        let mut have = Vec::new();
-        on_disk(&dir(), Path::new(""), &mut have);
-        have.sort();
-        let want: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
-        assert_eq!(have, want);
+        crate::testutil::sync_vector_dir(&dir(), &build());
     }
 
     fn read(sub: &str) -> Vec<(String, Vec<u8>)> {
-        let mut names = Vec::new();
-        on_disk(&dir().join(sub), Path::new(""), &mut names);
-        names.sort();
-        names
+        crate::testutil::files_under(&dir().join(sub))
             .into_iter()
             .map(|n| (n.clone(), fs::read(dir().join(sub).join(&n)).unwrap()))
             .collect()

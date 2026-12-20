@@ -249,4 +249,5 @@ def main():
     print("\n".join("ok: " + x for x in ok))
 
 
-main()
+if __name__ == "__main__":
+    main()

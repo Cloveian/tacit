@@ -101,3 +101,46 @@ pub fn software_fido(
         sig,
     }
 }
+
+// every file under `at`, relative to it, sorted, without the .diag twins. the one place the core's tests touch files (the no-I/O rule is about the library)
+#[allow(clippy::disallowed_methods)]
+pub fn files_under(at: &std::path::Path) -> Vec<String> {
+    use std::path::Path;
+    fn walk(at: &Path, rel: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(at) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let (p, r) = (e.path(), rel.join(e.file_name()));
+            if p.is_dir() {
+                walk(&p, &r, out);
+            } else if p.extension().is_none_or(|x| x != "diag") {
+                out.push(r.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(at, Path::new(""), &mut out);
+    out.sort();
+    out
+}
+
+// the vector directory has to hold exactly these files. TACIT_WRITE_VECTORS=1 rewrites it first
+#[allow(clippy::disallowed_methods)]
+pub fn sync_vector_dir(dir: &std::path::Path, files: &[(String, Vec<u8>)]) {
+    use std::fs;
+    if std::env::var_os("TACIT_WRITE_VECTORS").is_some() {
+        let _ = fs::remove_dir_all(dir);
+        for (p, b) in files {
+            let to = dir.join(p);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(to, b).unwrap();
+        }
+    }
+    for (p, b) in files {
+        let got = fs::read(dir.join(p)).unwrap_or_default();
+        assert!(got == *b, "{p} differs, TACIT_WRITE_VECTORS=1 rewrites it");
+    }
+    let want: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    assert_eq!(files_under(dir), want);
+}

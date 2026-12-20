@@ -47,6 +47,18 @@ mod demo {
         d
     }
 
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let t = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy_dir(&e.path(), &t);
+            } else {
+                std::fs::copy(e.path(), t).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn a_vault_is_made_used_and_recovered_without_the_device() {
         let d = dir("demo");
@@ -600,6 +612,51 @@ mod demo {
             );
         }
         for d in [&a, &b, &c] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_device_restored_from_a_backup_that_writes_again_keeps_both_logins_and_says_so() {
+        let (a, b, snap) = (dir("rest-a"), dir("rest-b"), dir("rest-snap"));
+        let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
+        let enrolled = run(
+            &["enroll", da, db],
+            &[
+                ("TACIT_PIN", PIN),
+                ("TACIT_PASSWORD", PASSWORD),
+                ("TACIT_RECOVERY_1", k1.as_str()),
+                ("TACIT_RECOVERY_2", k2.as_str()),
+                ("TACIT_NEW_PIN", "1357"),
+            ],
+        );
+        assert!(enrolled.ok, "{}", enrolled.err);
+        copy_dir(&b, &snap);
+        assert!(run(&["add", db, "--title", "one", "--password", "x"], &pb).ok);
+        assert!(run(&["sync", da, db], &[]).ok);
+
+        // b goes back to the backup and writes before it has seen what it wrote since
+        std::fs::remove_dir_all(&b).unwrap();
+        copy_dir(&snap, &b);
+        assert!(run(&["add", db, "--title", "two", "--password", "y"], &pb).ok);
+        assert!(run(&["sync", da, db], &[]).ok);
+        for (dir, pin) in [(da, &pa), (db, &pb)] {
+            let l = run(&["list", dir], pin);
+            assert!(
+                l.out.contains("one") && l.out.contains("two"),
+                "{}{}",
+                l.out,
+                l.err
+            );
+            assert!(l.err.contains("restore from backup"), "{}", l.err);
+        }
+        for d in [&a, &b, &snap] {
             std::fs::remove_dir_all(d).unwrap();
         }
     }

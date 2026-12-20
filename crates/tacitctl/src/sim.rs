@@ -11,6 +11,8 @@ use crate::{
 };
 
 const PASSWORD: &str = "correct horse battery";
+const SHARED: [u8; 16] = [0xee; 16];
+const SHARED_TITLE: &str = "shared";
 const PINS: [&str; 3] = ["1111", "2222", "3333"];
 
 struct World {
@@ -60,7 +62,7 @@ fn world(tag: &str) -> Res<World> {
             PINS[i],
         )?;
     }
-    Ok(World {
+    let w = World {
         dirs,
         printed: made
             .printed
@@ -68,7 +70,7 @@ fn world(tag: &str) -> Res<World> {
             .map(|k| Secret::new(*k.expose()))
             .collect(),
         own: vec![BTreeMap::new(); 3],
-        alive: BTreeSet::new(),
+        alive: BTreeSet::from([SHARED_TITLE.to_string()]),
         revoked: None,
         password: PASSWORD.to_string(),
         // TACIT_SIM_SEED tries another run
@@ -77,7 +79,23 @@ fn world(tag: &str) -> Res<World> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0x2545_f491_4f6c_dd1d),
         commits: 0,
-    })
+    };
+    // one login every device edits, so the run has concurrent edits to settle
+    let mut o = w.open(0)?;
+    let fields = [
+        (
+            "title",
+            tacit_core::keys::KeyKind::Index,
+            Zeroizing::new(SHARED_TITLE.as_bytes().to_vec()),
+        ),
+        (
+            "password",
+            tacit_core::keys::KeyKind::Session,
+            Zeroizing::new(b"start".to_vec()),
+        ),
+    ];
+    put(&mut o, SHARED, &fields)?;
+    Ok(w)
 }
 
 impl World {
@@ -113,6 +131,28 @@ impl World {
             self.alive.remove(&title);
         }
         Ok(())
+    }
+
+    // every device writes its own password for the shared login, so two of them can edit it while apart
+    fn edit_shared(&mut self, d: usize, n: usize) -> Res<()> {
+        let mut o = self.open(d)?;
+        let fields = [(
+            "password",
+            tacit_core::keys::KeyKind::Session,
+            Zeroizing::new(format!("from {d} #{n}").into_bytes()),
+        )];
+        put(&mut o, SHARED, &fields)
+    }
+
+    // the passwords the shared login shows, a conflict lists each
+    fn shared_values(&self, d: usize) -> Res<BTreeSet<String>> {
+        let o = self.open(d)?;
+        let r = o.vault.get(&SHARED)?.ok_or("the shared login is gone")?;
+        Ok(r.fields
+            .iter()
+            .filter(|f| f.name == "password")
+            .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
+            .collect())
     }
 
     // renames the first login this device added
@@ -178,6 +218,22 @@ impl World {
         Ok(())
     }
 
+    fn same_shared(&self, when: &str) -> Res<()> {
+        let live: Vec<usize> = (0..3).filter(|d| self.revoked != Some(*d)).collect();
+        let first = self.shared_values(live[0])?;
+        for &d in &live[1..] {
+            let got = self.shared_values(d)?;
+            if got != first {
+                return Err(format!(
+                    "{when}: the shared login shows {got:?} on device {d}, {first:?} on device {}",
+                    live[0]
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     fn titles(&self, d: usize) -> Res<BTreeSet<String>> {
         let o = self.open(d)?;
         let mut out = BTreeSet::new();
@@ -238,7 +294,15 @@ fn three_devices_doing_random_things_end_up_with_the_same_logins() {
                 w.add(d, n).unwrap();
             }
             (3, _) if can_write => w.remove_one(d).unwrap(),
-            (7, _) if can_write => w.edit_one(d).unwrap(),
+            (7, _) if can_write => {
+                n += 1;
+                // n is also the edit's tag, its parity picks the login
+                if n % 2 == 0 {
+                    w.edit_one(d).unwrap()
+                } else {
+                    w.edit_shared(d, n).unwrap()
+                }
+            }
             (4 | 5, _) => {
                 let e = w.next(3);
                 store::sync(&w.dirs[d], &w.dirs[e]).unwrap_or_default();
@@ -261,6 +325,7 @@ fn three_devices_doing_random_things_end_up_with_the_same_logins() {
         w.settle().unwrap();
     }
     w.same("at the end").unwrap();
+    w.same_shared("at the end").unwrap();
     // at least one commit, or the seed stopped recahing them (other seeds may skip the revocation)
     assert!(w.commits >= 1, "only {} commits", w.commits);
     let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());

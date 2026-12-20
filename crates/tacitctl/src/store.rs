@@ -1,4 +1,5 @@
 // objects on disk in the spec's layout: tables/<hash>, seals/<slot>/<epoch>-<kind>.<hash>, entries/<entry>/<hash>
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,7 @@ fn files(dir: &Path) -> Res<Vec<PathBuf>> {
         Ok(m) if m.file_type().is_symlink() => return Ok(vec![]),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e.into()),
+        Ok(m) if !m.is_dir() => return Ok(vec![]),
         Ok(_) => {}
     }
     let mut all = Vec::new();
@@ -76,6 +78,40 @@ fn read_named(path: &Path, hash_in_name: &str) -> Res<Vec<u8>> {
     Ok(bytes)
 }
 
+// a file that doesn't decode or doesn't match its name is the carrier's junk or damage: skipped and said once. a disk error (permission denied) still surfaces
+fn read_object<T>(
+    path: &Path,
+    hash_in_name: &str,
+    decode: impl FnOnce(&[u8]) -> Res<T>,
+) -> Res<Option<T>> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        // gone between the listing and the read
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let got = if hex(&name(&bytes)) != hash_in_name {
+        Err(format!("{} doesn't match its name", path.display()).into())
+    } else {
+        decode(&bytes)
+    };
+    match got {
+        Ok(t) => Ok(Some(t)),
+        Err(e) => {
+            // per process, grows with the damaged files seen (a long-lived daemon would want a bound)
+            static SAID: std::sync::Mutex<BTreeSet<PathBuf>> =
+                std::sync::Mutex::new(BTreeSet::new());
+            if SAID
+                .lock()
+                .is_ok_and(|mut said| said.insert(path.to_path_buf()))
+            {
+                eprintln!("!! ignored {}: {e}", path.display());
+            }
+            Ok(None)
+        }
+    }
+}
+
 fn hash_part(path: &Path) -> String {
     let file = path.file_name().and_then(|f| f.to_str()).unwrap_or("");
     file.rsplit('.').next().unwrap_or(file).to_string()
@@ -94,7 +130,9 @@ pub fn read_tables(root: &Path, vault: &VaultId) -> Res<Vec<SlotTable>> {
             .and_then(|f| f.to_str())
             .unwrap_or("")
             .to_string();
-        out.push(SlotTable::from_bytes(&read_named(&p, &hash)?, vault)?);
+        out.extend(read_object(&p, &hash, |b| {
+            Ok(SlotTable::from_bytes(b, vault)?)
+        })?);
     }
     Ok(out)
 }
@@ -113,10 +151,9 @@ pub fn read_seals(root: &Path, vault: &VaultId) -> Res<Vec<KeySeal>> {
     let mut out = Vec::new();
     for slot_dir in files(&root.join("seals"))? {
         for p in files(&slot_dir)? {
-            out.push(KeySeal::from_bytes(
-                &read_named(&p, &hash_part(&p))?,
-                vault,
-            )?);
+            out.extend(read_object(&p, &hash_part(&p), |b| {
+                Ok(KeySeal::from_bytes(b, vault)?)
+            })?);
         }
     }
     Ok(out)
@@ -137,7 +174,9 @@ pub fn read_entries(root: &Path, vault: &VaultId) -> Res<Vec<Entry>> {
     let mut out = Vec::new();
     for entry_dir in files(&root.join("entries"))? {
         for p in files(&entry_dir)? {
-            out.push(Entry::from_bytes(&read_named(&p, &hash_part(&p))?, vault)?);
+            out.extend(read_object(&p, &hash_part(&p), |b| {
+                Ok(Entry::from_bytes(b, vault)?)
+            })?);
         }
     }
     Ok(out)
@@ -158,10 +197,9 @@ pub fn write_sig(root: &Path, vault: &VaultId, s: &TableSig) -> Res<()> {
 pub fn read_sigs(root: &Path, vault: &VaultId, table: &ObjectId) -> Res<Vec<TableSig>> {
     let mut out = Vec::new();
     for p in files(&root.join("sigs").join(hex(table)))? {
-        out.push(TableSig::from_bytes(
-            &read_named(&p, &hash_part(&p))?,
-            vault,
-        )?);
+        out.extend(read_object(&p, &hash_part(&p), |b| {
+            Ok(TableSig::from_bytes(b, vault)?)
+        })?);
     }
     Ok(out)
 }
@@ -208,10 +246,13 @@ pub fn sync(a: &Path, b: &Path) -> Res<(usize, usize)> {
         for rel in synced_paths(from)? {
             let target = to.join(&rel);
             if !target.exists() {
-                // a damaged file stops the sync here, not on every device it would spread to
-                let bytes = read_named(&from.join(&rel), &hash_part(&rel))?;
-                write_synced(to, &rel, &bytes)?;
-                *count += 1;
+                // a damaged file isn't copied, so it doesn't spread to the device on the other side
+                if let Some(bytes) =
+                    read_object(&from.join(&rel), &hash_part(&rel), |b| Ok(b.to_vec()))?
+                {
+                    write_synced(to, &rel, &bytes)?;
+                    *count += 1;
+                }
             }
         }
     }
@@ -233,10 +274,9 @@ pub fn read_summaries(root: &Path, vault: &VaultId) -> Res<Vec<Summary>> {
     let mut out = Vec::new();
     for dev_dir in files(&root.join("summaries"))? {
         for p in files(&dev_dir)? {
-            out.push(Summary::from_bytes(
-                &read_named(&p, &hash_part(&p))?,
-                vault,
-            )?);
+            out.extend(read_object(&p, &hash_part(&p), |b| {
+                Ok(Summary::from_bytes(b, vault)?)
+            })?);
         }
     }
     Ok(out)
@@ -292,7 +332,10 @@ pub fn keep_latest_summaries(root: &Path, vault: &VaultId, table: &SlotTable) ->
     for dev_dir in files(&root.join("summaries"))? {
         let mut all = Vec::new();
         for p in files(&dev_dir)? {
-            let s = Summary::from_bytes(&read_named(&p, &hash_part(&p))?, vault)?;
+            let Some(s) = read_object(&p, &hash_part(&p), |b| Ok(Summary::from_bytes(b, vault)?))?
+            else {
+                continue;
+            };
             let signed = table
                 .devices
                 .iter()
@@ -327,7 +370,9 @@ pub fn drop_tables_below(root: &Path, vault: &VaultId, ver: u64) -> Res<()> {
             .and_then(|f| f.to_str())
             .unwrap_or("")
             .to_string();
-        let t = SlotTable::from_bytes(&read_named(&p, &hash)?, vault)?;
+        let Some(t) = read_object(&p, &hash, |b| Ok(SlotTable::from_bytes(b, vault)?))? else {
+            continue;
+        };
         if t.ver < ver {
             remove(&p)?;
             let sigs = root.join("sigs").join(&hash);

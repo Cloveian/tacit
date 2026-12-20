@@ -173,7 +173,7 @@ mod demo {
         bytes[0] ^= 1;
         std::fs::write(&victim, &bytes).unwrap();
         let damaged = run(&["list", dir], &pin);
-        assert!(!damaged.ok && damaged.err.contains("doesn't match its name"));
+        assert!(damaged.ok && damaged.err.contains("doesn't match its name"));
         bytes[0] ^= 1;
         std::fs::write(&victim, &bytes).unwrap();
 
@@ -245,7 +245,7 @@ mod demo {
         for act in [
             "1. make a vault",
             "found in 0 of",
-            "refused: bad signature",
+            "refused: bad signature, ignored",
             "every login came back",
             "what is a stand-in",
         ] {
@@ -717,6 +717,59 @@ mod demo {
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
         std::fs::remove_dir_all(&a).unwrap();
         std::fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    fn junk_and_damaged_files_in_the_synced_folders_are_skipped_and_never_stop_an_open() {
+        let a = dir("junk");
+        let da = a.to_str().unwrap();
+        let pin = [("TACIT_PIN", PIN)];
+        run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(run(&["add", da, "--title", "x", "--password", "y"], &pin).ok);
+        // a file named by the hash of its own bytes, so only the decoding can refuse it
+        let named = |bytes: &[u8]| {
+            use std::io::Write;
+            let mut c = std::process::Command::new("sha256sum")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(bytes).unwrap();
+            let out = c.wait_with_output().unwrap();
+            String::from_utf8(out.stdout).unwrap()[..64].to_string()
+        };
+        let junk_name = named(b"junk");
+        for sub in ["tables", "entries/x", "summaries/x", "seals/x", "sigs/x"] {
+            std::fs::create_dir_all(a.join(sub)).unwrap();
+            std::fs::write(a.join(sub).join(&junk_name), b"junk").unwrap();
+        }
+        std::fs::write(a.join("entries").join("notadir"), b"x").unwrap();
+        // a real entry with one signature byte flipped, under its own hash
+        let real = std::fs::read_dir(a.join("entries"))
+            .unwrap()
+            .flatten()
+            .find(|d| d.path().is_dir() && d.file_name() != "x")
+            .unwrap()
+            .path();
+        let file = std::fs::read_dir(&real)
+            .unwrap()
+            .flatten()
+            .next()
+            .unwrap()
+            .path();
+        let mut bytes = std::fs::read(&file).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(real.join(named(&bytes)), &bytes).unwrap();
+        for _ in 0..2 {
+            let l = run(&["list", da], &pin);
+            assert!(l.ok && l.out.contains("x"), "{}{}", l.out, l.err);
+        }
+        assert!(run(&["add", da, "--title", "after", "--password", "z"], &pin).ok);
+        assert!(run(&["list", da], &pin).out.contains("after"));
+        std::fs::remove_dir_all(&a).unwrap();
     }
 
     #[test]

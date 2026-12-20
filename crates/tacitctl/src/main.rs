@@ -138,11 +138,22 @@ fn load_entries(
         let before = entries.len();
         let mut waiting = Vec::new();
         for e in entries {
-            let mut got = vault.accept(e.clone())?;
+            let mut got = vault.accept(e.clone());
             // a revoked device's entry that was merged before stays, the re-seal needs it
-            if got == Accept::Revoked && merged.contains(&e.hash(&vault.id())?) {
-                got = vault.accept_merged_before(e.clone())?;
+            if got == Ok(Accept::Revoked) && merged.contains(&e.hash(&vault.id())?) {
+                got = vault.accept_merged_before(e.clone());
             }
+            // one bad entry (a flipped byte, a counter it shouldn't have) is skipped, it doesn't stop the open
+            let got = match got {
+                Ok(got) => got,
+                Err(why) => {
+                    eprintln!(
+                        "!! ignored an entry from device {}: {why}",
+                        &hex(&e.dev)[..8]
+                    );
+                    continue;
+                }
+            };
             match got {
                 Accept::Waiting(why) => {
                     why_waiting = why;
@@ -299,9 +310,10 @@ fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
     .map_err(|_| "wrong PIN")?;
     // the counter file could be lost, the entries this device already wrote say how far it got
     let entries = store::read_entries(root, &local.vault)?;
+    // only what this device signed can say how far it got, a planted file with its ID and a huge n mustn't move the counter
     let own = entries
         .iter()
-        .filter(|e| e.dev == local.device)
+        .filter(|e| e.dev == local.device && e.verify(&local.vault, &pk).is_ok())
         .map(|e| e.n)
         .chain(
             summaries

@@ -486,6 +486,16 @@ fn stolen_phone(
     Ok(())
 }
 
+// an opened vault skips a changed entry, so the login must be gone from it
+fn shown_or_not(s: &Screen, root: &Path, github: &[u8; 16], line: &str) -> Res<()> {
+    let open = open_pin(root, PIN.as_bytes())?;
+    if open.vault.get(github)?.is_some() {
+        return Err("a changed entry was accepted".into());
+    }
+    s.refused(line);
+    Ok(())
+}
+
 // a flipped byte, then a flipped byte with the file renamed to match, both refused
 fn tamper(s: &Screen, root: &Path, github: &[u8; 16]) -> Res<()> {
     s.act(7, "change one byte");
@@ -498,23 +508,24 @@ fn tamper(s: &Screen, root: &Path, github: &[u8; 16]) -> Res<()> {
     }
     fs::write(&file, &bad)?;
     s.gap();
-    match open_pin(root, PIN.as_bytes()) {
-        Err(e) => s.refused(&format!(
-            "refused: {}",
-            e.to_string().replace(&root.display().to_string(), "vault")
-        )),
-        Ok(_) => return Err("a changed file was accepted".into()),
-    }
+    shown_or_not(
+        s,
+        root,
+        github,
+        "refused: the edited entry is ignored, the login isn't shown",
+    )?;
     s.gap();
     s.say("files are named by a hash of their bytes, so that one is caught right away. a smarter edit renames it to match:");
     let renamed = dir.join(hex(&tacit_core::object::name(&bad)));
     fs::rename(&file, &renamed)?;
-    match open_pin(root, PIN.as_bytes()) {
-        Err(e) => s.refused(&format!("refused: {e}")),
-        Ok(_) => return Err("a changed entry was accepted".into()),
-    }
+    shown_or_not(
+        s,
+        root,
+        github,
+        "refused: bad signature, ignored and the login isn't shown",
+    )?;
     s.gap();
-    s.say("still refused: every entry is signed by the device that wrote it, so a changed one is thrown out, never shown as if it were right.");
+    s.say("still ignored: every entry is signed by the device that wrote it, so a changed one is thrown out, never shown as if it were right.");
     fs::remove_file(&renamed)?;
     fs::write(&file, &good)?;
     Ok(())

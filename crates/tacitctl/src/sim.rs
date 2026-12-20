@@ -21,6 +21,8 @@ struct World {
     // what every device should end up listing
     alive: BTreeSet<String>,
     revoked: Option<usize>,
+    // changes once
+    password: String,
     seed: u64,
     commits: usize,
 }
@@ -68,6 +70,7 @@ fn world(tag: &str) -> Res<World> {
         own: vec![BTreeMap::new(); 3],
         alive: BTreeSet::new(),
         revoked: None,
+        password: PASSWORD.to_string(),
         // TACIT_SIM_SEED tries another run
         seed: std::env::var("TACIT_SIM_SEED")
             .ok()
@@ -110,6 +113,37 @@ impl World {
             self.alive.remove(&title);
         }
         Ok(())
+    }
+
+    // renames the first login this device added
+    fn edit_one(&mut self, d: usize) -> Res<()> {
+        let Some((&id, title)) = self.own[d].iter().next() else {
+            return Ok(());
+        };
+        let (old, new) = (title.clone(), format!("{title}+"));
+        let mut o = self.open(d)?;
+        let fields = [(
+            "title",
+            tacit_core::keys::KeyKind::Index,
+            Zeroizing::new(new.clone().into_bytes()),
+        )];
+        put(&mut o, id, &fields)?;
+        self.own[d].insert(id, new.clone());
+        if self.revoked != Some(d) {
+            self.alive.remove(&old);
+            self.alive.insert(new);
+        }
+        Ok(())
+    }
+
+    // a new password, which splits the recovery secret again and rotates everything
+    fn passwd(&mut self) -> Res<()> {
+        self.settle()?;
+        let mut o = self.open(0)?;
+        let new = "battery staple horse";
+        crate::rotation(&mut o, None, Some(new), &self.password, &self.printed)?;
+        self.password = new.to_string();
+        self.same("right after the password change")
     }
 
     // every pair trades files, then every device that isn't revoked opens (which acks and tidies)
@@ -159,10 +193,13 @@ impl World {
     fn checkpoint(&mut self) -> Res<()> {
         self.settle()?;
         let o = self.open(0)?;
-        open_checkpoint_on(&o, PASSWORD, &self.printed)?;
+        // a password change or a revocation already opened one
+        if o.vault.table().next.is_none() {
+            open_checkpoint_on(&o, &self.password, &self.printed)?;
+        }
         self.settle()?;
         self.same("before the commit")?;
-        commit(&self.dirs[0], PASSWORD, &self.printed)?;
+        commit(&self.dirs[0], &self.password, &self.printed)?;
         self.commits += 1;
         self.settle()?;
         self.same("after the commit")
@@ -172,7 +209,12 @@ impl World {
         self.settle()?;
         let mut o = self.open(0)?;
         let victim = tacit_core::vv::DeviceId::from(crate::device::ids(&self.dirs[2])?.1);
-        revoke(&mut o, &crate::hex(&victim)[..8], PASSWORD, &self.printed)?;
+        revoke(
+            &mut o,
+            &crate::hex(&victim)[..8],
+            &self.password,
+            &self.printed,
+        )?;
         self.revoked = Some(2);
         self.same("right after the revoke")?;
         self.settle()?;
@@ -188,13 +230,15 @@ fn three_devices_doing_random_things_end_up_with_the_same_logins() {
         let d = w.next(3);
         // a revoked device can still read, but it has no key to write with
         let can_write = w.revoked != Some(d);
-        match (w.next(8), step) {
+        match (w.next(9), step) {
+            (_, 6) => w.passwd().unwrap(),
             (_, 15) => w.revoke_last().unwrap(),
             (0..=2, _) if can_write => {
                 n += 1;
                 w.add(d, n).unwrap();
             }
             (3, _) if can_write => w.remove_one(d).unwrap(),
+            (7, _) if can_write => w.edit_one(d).unwrap(),
             (4 | 5, _) => {
                 let e = w.next(3);
                 store::sync(&w.dirs[d], &w.dirs[e]).unwrap_or_default();
@@ -212,7 +256,7 @@ fn three_devices_doing_random_things_end_up_with_the_same_logins() {
     // what the revocation opened is committed too, so the revoked device is retired
     if w.revoked.is_some() {
         w.same("before the final commit").unwrap();
-        commit(&w.dirs[0], PASSWORD, &w.printed).unwrap();
+        commit(&w.dirs[0], &w.password, &w.printed).unwrap();
         w.commits += 1;
         w.settle().unwrap();
     }

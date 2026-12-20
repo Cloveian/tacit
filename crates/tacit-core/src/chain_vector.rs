@@ -199,4 +199,37 @@ mod tests {
         assert!(chain.is_revoked(&B));
         assert_eq!(chain.current().retired, vec![B]);
     }
+
+    #[test]
+    fn the_tables_in_any_order_end_at_the_same_current_and_a_missing_signature_holds_one_back() {
+        let b = build_chain();
+        let first = b.tables[0].0.to_bytes(&VAULT).unwrap();
+        let last = b.tables[4].0.hash(&VAULT).unwrap();
+        let next = b.tables[2].0.next.clone().unwrap();
+        let ack = Ack {
+            next: next.hash().unwrap(),
+            live: vec![],
+        };
+        // newest first, 5 passes
+        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
+        chain.set_ack(Some(ack.clone()));
+        for _ in 0..5 {
+            for (t, sigs) in b.tables[1..].iter().rev() {
+                chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap();
+            }
+        }
+        assert_eq!(chain.current().hash(&VAULT).unwrap(), last);
+
+        // table 3 missing a signature stays out, and so does everything after it
+        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
+        chain.set_ack(Some(ack));
+        for (n, (t, sigs)) in b.tables.iter().enumerate().skip(1) {
+            let sigs = if n == 2 { &sigs[1..] } else { sigs };
+            chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap();
+        }
+        assert_eq!(
+            chain.current().hash(&VAULT).unwrap(),
+            b.tables[1].0.hash(&VAULT).unwrap()
+        );
+    }
 }

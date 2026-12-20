@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::object::{ObjectId, VaultId, name};
 use crate::rule::{tally, verified};
 use crate::summary::Ack;
-use crate::table::{DeviceState, EpochEntry, Next, SignerKind, SlotTable};
+use crate::table::{DeviceState, EpochEntry, Floor, Next, SignerKind, SlotTable};
 use crate::tablesig::TableSig;
 use crate::vv::DeviceId;
 
@@ -509,6 +509,27 @@ fn check_ver(parent: &SlotTable, merged: Option<&SlotTable>, t: &SlotTable) -> R
     Ok(())
 }
 
+// the floor a table made from these parents starts from: the higher one by epoch, then by cut. two floors at one epoch with
+// cuts that don't contain each other (two commits that never saw each other) have no higher one, and nothing resolves them
+fn top_floor<'a>(parent: &'a SlotTable, merged: Option<&'a SlotTable>) -> Result<&'a Floor> {
+    let Some(m) = merged else {
+        return Ok(&parent.floor);
+    };
+    let (a, b) = (&parent.floor, &m.floor);
+    if a.ep != b.ep {
+        return Ok(if a.ep > b.ep { a } else { b });
+    }
+    if b.cut.at_most(&a.cut) {
+        Ok(a)
+    } else if a.cut.at_most(&b.cut) {
+        Ok(b)
+    } else {
+        Err(Error::Malformed(
+            "the branches committed floors that can't be ordered",
+        ))
+    }
+}
+
 // a table whose floor moved is a commit, and it commits the checkpoint the parent has open (vault-format-2.md "Commit").
 // its `live` is whatever the acks name, which only rule 8 can check, and only for this device
 fn check_commit(
@@ -516,10 +537,7 @@ fn check_commit(
     merged: Option<&SlotTable>,
     t: &SlotTable,
 ) -> Result<Option<Next>> {
-    let floor = match merged {
-        Some(m) if m.floor.ep > parent.floor.ep => &m.floor,
-        _ => &parent.floor,
-    };
+    let floor = top_floor(parent, merged)?;
     if t.floor == *floor {
         return Ok(None);
     }
@@ -615,8 +633,9 @@ fn check_transition(
         return bad("the other branch is ahead or has other keys, so the resolution has to rotate");
     }
     // the floor: a commit moved it (check_commit), otherwise it is the parent's, or the other branch's when that is higher
+    let top = top_floor(parent, merged)?;
     let base = match merged {
-        Some(m) if m.floor.ep > parent.floor.ep => m,
+        Some(m) if std::ptr::eq(top, &m.floor) => m,
         _ => parent,
     };
     let entry = |e: &EpochEntry| (e.n, e.ck);
@@ -1630,6 +1649,101 @@ mod tests {
             Ok(Offer::Accepted(Placement::Current))
         );
         assert_eq!(c.current().floor.ep, 2);
+    }
+
+    // two branches off one table, each opens a checkpoint that revokes the other's device (4 and 5) and commits it. the
+    // device acked one next, then the other
+    fn both_committed(cut_a: Vv, cut_b: Vv) -> (Chain, SlotTable, SlotTable) {
+        let mut c = chain();
+        let anchor = c.current().clone();
+        let both = with_device(with_device(child(&anchor), 4), 5);
+        offer(&mut c, &both, &[33, 31]).unwrap();
+        let revoke = |t: &mut SlotTable, id: u8| {
+            t.devices
+                .iter_mut()
+                .find(|d| d.id == [id; 16])
+                .unwrap()
+                .state = DeviceState::Revoked;
+        };
+        let mut open_a = opened(&both, cut_a);
+        revoke(&mut open_a, 4);
+        let mut open_b = opened(&both, cut_b);
+        revoke(&mut open_b, 5);
+        assert_eq!(
+            offer(&mut c, &open_a, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert_eq!(
+            offer(&mut c, &open_b, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+        let (commit_a, commit_b) = (commit_of(&open_a, vec![]), commit_of(&open_b, vec![]));
+        // the device's one latest ack names one next: the other branch's commit waits
+        c.set_ack(Some(ack_of(&open_a, vec![])));
+        assert_eq!(
+            offer(&mut c, &commit_a, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert_eq!(
+            offer(&mut c, &commit_b, &[33, 31]),
+            Ok(Offer::Waiting(Wait::Ack))
+        );
+        // a later ack for the other branch, as if every device switched: both are committed now
+        c.set_ack(Some(ack_of(&open_b, vec![])));
+        assert_eq!(
+            offer(&mut c, &commit_b, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+        assert!(c.is_revoked(&[4; 16]) && c.is_revoked(&[5; 16]));
+        (c, commit_a, commit_b)
+    }
+
+    // the resolution of the two commits above on `on`'s floor, with both devices retired
+    fn resolving(on: &SlotTable, other: &SlotTable) -> SlotTable {
+        let mut res = child(on);
+        res.merged = Some(other.hash(&VAULT).unwrap());
+        res.ver = on.ver.max(other.ver) + 1;
+        res.devices.retain(|d| d.id != [4; 16] && d.id != [5; 16]);
+        res.retired = on.retired.iter().chain(&other.retired).copied().collect();
+        res.retired.sort();
+        res.retired.dedup();
+        res
+    }
+
+    #[test]
+    fn a_resolution_of_two_commits_takes_the_higher_floor_and_never_the_lower() {
+        let low = Vv::new(vec![([1; 16], 4)]);
+        let high = Vv::new(vec![([1; 16], 5)]);
+        let (mut c, commit_a, commit_b) = both_committed(low, high);
+        // a's floor is the lower one
+        let on_a = resolving(&commit_a, &commit_b);
+        assert_eq!(
+            offer(&mut c, &on_a, &[33, 31]),
+            Err(Error::Malformed(
+                "floor changed outside a checkpoint commit"
+            ))
+        );
+        let on_b = resolving(&commit_b, &commit_a);
+        assert_eq!(
+            offer(&mut c, &on_b, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert_eq!(c.current().floor, commit_b.floor);
+        assert!(c.forks().is_empty());
+    }
+
+    #[test]
+    fn two_commits_whose_cuts_contain_each_other_in_neither_direction_have_no_resolution() {
+        let (mut c, commit_a, commit_b) =
+            both_committed(Vv::new(vec![([1; 16], 4)]), Vv::new(vec![([2; 16], 3)]));
+        for (on, other) in [(&commit_a, &commit_b), (&commit_b, &commit_a)] {
+            assert_eq!(
+                offer(&mut c, &resolving(on, other), &[33, 31]),
+                Err(Error::Malformed(
+                    "the branches committed floors that can't be ordered"
+                ))
+            );
+        }
     }
 
     // the anchor, a checkpoint opened and committed, and two branches off the anchor from before it: one adds a device, one revokes device 1

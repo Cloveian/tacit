@@ -783,6 +783,74 @@ mod demo {
     }
 
     #[test]
+    fn a_table_branch_from_before_the_last_checkpoint_is_dropped_and_shown() {
+        let (a, b, snap, c) = (
+            dir("drop-a"),
+            dir("drop-b"),
+            dir("drop-snap"),
+            dir("drop-c"),
+        );
+        let (da, db, dc) = (
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            c.to_str().unwrap(),
+        );
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        let ceremony = |pin: &'static str, new: &'static str| {
+            [
+                ("TACIT_PIN", pin),
+                ("TACIT_PASSWORD", PASSWORD),
+                ("TACIT_RECOVERY_1", k1.as_str()),
+                ("TACIT_RECOVERY_2", k2.as_str()),
+                ("TACIT_NEW_PIN", new),
+            ]
+        };
+        let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
+        assert!(run(&["add", da, "--title", "x", "--password", "y"], &pa).ok);
+        assert!(run(&["enroll", da, db], &ceremony(PIN, "1357")).ok);
+        copy_dir(&a, &snap);
+
+        // the main line opens and commits a checkpoint that both devices ack
+        assert!(run(&["checkpoint", da], &ceremony(PIN, "")).ok);
+        for _ in 0..2 {
+            assert!(run(&["sync", da, db], &[]).ok);
+            assert!(run(&["list", da], &pa).ok);
+            assert!(run(&["list", db], &pb).ok);
+        }
+        let commit = run(&["commit", da], &ceremony(PIN, ""));
+        assert!(commit.ok, "{}{}", commit.out, commit.err);
+        for _ in 0..2 {
+            assert!(run(&["sync", da, db], &[]).ok);
+            assert!(run(&["list", da], &pa).ok);
+            assert!(run(&["list", db], &pb).ok);
+        }
+
+        // a table made on the old copy, from before the checkpoint, reaches the main line afterwards
+        assert!(
+            run(
+                &["enroll", &snap.to_string_lossy(), dc],
+                &ceremony(PIN, "9753")
+            )
+            .ok
+        );
+        assert!(run(&["sync", da, dc], &[]).ok);
+        let shown = run(&["list", da], &pa);
+        assert!(shown.ok, "{}", shown.err);
+        assert!(
+            shown.err.contains("before the last checkpoint was dropped"),
+            "{}",
+            shown.err
+        );
+        for d in [&a, &b, &snap, &c] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
     fn an_empty_pin_or_password_makes_no_vault() {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");

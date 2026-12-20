@@ -159,6 +159,16 @@ pub fn write_anchor(root: &Path, hash: &ObjectId) -> Res<()> {
     crate::store::write_atomic(&dir(root).join("anchor"), hex(hash).as_bytes())
 }
 
+// set when the anchor moved up to a prune point, so the chain built from it knows older branches are below the point
+pub fn write_pruned(root: &Path, hash: &ObjectId) -> Res<()> {
+    crate::store::write_atomic(&dir(root).join("pruned"), hex(hash).as_bytes())
+}
+
+pub fn read_pruned(root: &Path) -> Option<ObjectId> {
+    let text = fs::read_to_string(dir(root).join("pruned")).ok()?;
+    crate::unhex(text.trim()).and_then(|b| b.try_into().ok())
+}
+
 pub fn read_anchor(root: &Path) -> Res<ObjectId> {
     let text = fs::read_to_string(dir(root).join("anchor"))
         .map_err(|_| "no local/anchor, this device never got a first table")?;

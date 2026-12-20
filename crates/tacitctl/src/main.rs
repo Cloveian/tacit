@@ -253,6 +253,10 @@ fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
         .find(|t| t.0 == anchor)
         .ok_or("the table this device started from isn't here")?;
     let mut chain = Chain::anchor(vault, &first.1)?;
+    // an anchor that is a prune point knows older branches are below it
+    if matches!(start, Start::Device(_)) && device::read_pruned(root) == Some(anchor) {
+        chain.prune(anchor)?;
+    }
     if let Start::Device(ack) = start {
         chain.set_ack(ack.clone());
     }
@@ -274,6 +278,32 @@ fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
     }
     if !chain.forks().is_empty() {
         eprintln!("!! the slot tables have forked, this device keeps using the one it has");
+    }
+    // a branch that forked before the last checkpoint is never accepted, but it is shown
+    for d in chain.dropped() {
+        store::say_once(
+            &hex(&d.hash),
+            &format!(
+                "a slot table from before the last checkpoint was dropped (forked from {}), it revokes {} device(s), {}",
+                d.parent
+                    .map_or("nothing".to_string(), |p| hex(&p)[..8].to_string()),
+                d.revoked.len(),
+                if d.applied {
+                    "already applied"
+                } else {
+                    "not applied"
+                }
+            ),
+        );
+    }
+    if chain.dropped_unshown() > 0 {
+        store::say_once(
+            "dropped-more",
+            &format!(
+                "{} more dropped branches aren't listed",
+                chain.dropped_unshown()
+            ),
+        );
     }
     Ok(chain)
 }
@@ -433,6 +463,8 @@ fn tidy(o: &Open) -> Res<()> {
             .find(|t| t.hash(&vault).is_ok_and(|h| h == point))
             .map(|t| t.ver);
         if let Some(ver) = ver {
+            // pruned first, a crash between the two leaves a stale one that is ignored and the next tidy redoes both
+            device::write_pruned(root, &point)?;
             device::write_anchor(root, &point)?;
             store::drop_tables_below(root, &vault, ver)?;
         }

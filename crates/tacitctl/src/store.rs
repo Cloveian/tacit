@@ -79,6 +79,17 @@ fn read_named(path: &Path, hash_in_name: &str) -> Res<Vec<u8>> {
     Ok(bytes)
 }
 
+// a warning once per process for each key. grows with the distinct problems seen (a long-lived daemon would want a bound)
+pub fn say_once(key: &str, msg: &str) {
+    static SAID: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    if SAID
+        .lock()
+        .is_ok_and(|mut said| said.insert(key.to_string()))
+    {
+        eprintln!("!! {msg}");
+    }
+}
+
 // a file that doesn't decode or doesn't match its name is the carrier's junk or damage: skipped and said once. a disk error (permission denied) still surfaces
 fn read_object<T>(
     path: &Path,
@@ -99,15 +110,10 @@ fn read_object<T>(
     match got {
         Ok(t) => Ok(Some(t)),
         Err(e) => {
-            // per process, grows with the damaged files seen (a long-lived daemon would want a bound)
-            static SAID: std::sync::Mutex<BTreeSet<PathBuf>> =
-                std::sync::Mutex::new(BTreeSet::new());
-            if SAID
-                .lock()
-                .is_ok_and(|mut said| said.insert(path.to_path_buf()))
-            {
-                eprintln!("!! ignored {}: {e}", path.display());
-            }
+            say_once(
+                &path.display().to_string(),
+                &format!("ignored {}: {e}", path.display()),
+            );
             Ok(None)
         }
     }

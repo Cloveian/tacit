@@ -43,6 +43,25 @@ impl World {
     }
 }
 
+fn titles_of(o: &Open) -> Res<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for id in o.vault.ids() {
+        if let Some(r) = o.vault.get(&id)? {
+            out.insert(crate::first(&r, "title").unwrap_or_default());
+        }
+    }
+    Ok(out)
+}
+
+fn shared_of(o: &Open) -> Res<BTreeSet<String>> {
+    let r = o.vault.get(&SHARED)?.ok_or("the shared login is gone")?;
+    Ok(r.fields
+        .iter()
+        .filter(|f| f.name == "password")
+        .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
+        .collect())
+}
+
 fn world(tag: &str) -> Res<World> {
     let base = std::env::temp_dir().join(format!("tacitctl-sim-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -146,13 +165,42 @@ impl World {
 
     // the passwords the shared login shows, a conflict lists each
     fn shared_values(&self, d: usize) -> Res<BTreeSet<String>> {
-        let o = self.open(d)?;
-        let r = o.vault.get(&SHARED)?.ok_or("the shared login is gone")?;
-        Ok(r.fields
-            .iter()
-            .filter(|f| f.name == "password")
-            .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
-            .collect())
+        shared_of(&self.open(d)?)
+    }
+
+    // a fourth device joins after all of it: past commits, a retired device, maybe a new password
+    fn late_device(&self) -> Res<()> {
+        let dir = self.dirs[0].with_file_name("dev3");
+        let (parent, keys) = recovered_keys(
+            &self.dirs[0],
+            self.password.as_bytes(),
+            &self.printed,
+            false,
+        )?;
+        make_device(
+            &self.dirs[0],
+            &dir,
+            &parent,
+            &keys,
+            &self.password,
+            &self.printed,
+            "4444",
+        )?;
+        // the new device starts from the table it was handed and gets the files
+        store::sync(&self.dirs[0], &dir)?;
+        let o = open_pin(&dir, b"4444")?;
+        let got = titles_of(&o)?;
+        if got != self.alive {
+            return Err(format!("the late device lists {got:?}, want {:?}", self.alive).into());
+        }
+        let (got, want) = (shared_of(&o)?, self.shared_values(0)?);
+        if got != want {
+            return Err(format!(
+                "the late device shows {got:?} for the shared login, want {want:?}"
+            )
+            .into());
+        }
+        Ok(())
     }
 
     // renames the first login this device added
@@ -235,14 +283,7 @@ impl World {
     }
 
     fn titles(&self, d: usize) -> Res<BTreeSet<String>> {
-        let o = self.open(d)?;
-        let mut out = BTreeSet::new();
-        for id in o.vault.ids() {
-            if let Some(r) = o.vault.get(&id)? {
-                out.insert(crate::first(&r, "title").unwrap_or_default());
-            }
-        }
-        Ok(out)
+        titles_of(&self.open(d)?)
     }
 
     // device 0 opens a checkpoint, everyone settles, device 0 commits
@@ -326,6 +367,7 @@ fn three_devices_doing_random_things_end_up_with_the_same_logins() {
     }
     w.same("at the end").unwrap();
     w.same_shared("at the end").unwrap();
+    w.late_device().unwrap();
     // at least one commit, or the seed stopped recahing them (other seeds may skip the revocation)
     assert!(w.commits >= 1, "only {} commits", w.commits);
     let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());

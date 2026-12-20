@@ -1,5 +1,6 @@
 // this device's own files, and how the PIN unlocks it.
 // DEMO STAND-IN: the real device key sits in a TPM or the platform keystore (roadmap step 1). here it is a file in the vault directory, so whoever holds the directory and the PIN is this device, and the PIN alone is only Argon2 work against a copy of it
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -134,6 +135,23 @@ pub fn read_counter(root: &Path) -> Res<u64> {
 
 pub fn write_counter(root: &Path, n: u64) -> Res<()> {
     crate::store::write_atomic(&dir(root).join("counter"), n.to_string().as_bytes())
+}
+
+// hashes of the entries this device had merged at its last open, so a later revocation can't take back what it already had
+pub fn read_merged(root: &Path) -> Res<BTreeSet<ObjectId>> {
+    match fs::read(dir(root).join("merged")) {
+        Ok(b) => Ok(b
+            .chunks_exact(32)
+            .filter_map(|c| c.try_into().ok())
+            .collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn write_merged<'a>(root: &Path, hashes: impl Iterator<Item = &'a ObjectId>) -> Res<()> {
+    let bytes: Vec<u8> = hashes.flatten().copied().collect();
+    crate::store::write_atomic(&dir(root).join("merged"), &bytes)
 }
 
 // the table this device started from, handed to it by a trusted path (made here, or given at enrolment)

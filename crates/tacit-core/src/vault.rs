@@ -139,11 +139,20 @@ impl Vault {
 
     // the acceptance rule of vault-format-2.md "Entries"
     pub fn accept(&mut self, e: Entry) -> Result<Accept> {
-        self.admit(e, false)
+        self.admit(e, false, false)
+    }
+
+    // an entry this device merged before the table revoked its signer, for a caller that reloads from disk and kept `held_hashes`
+    pub fn accept_merged_before(&mut self, e: Entry) -> Result<Accept> {
+        self.admit(e, false, true)
+    }
+
+    pub fn held_hashes(&self) -> impl Iterator<Item = &ObjectId> {
+        self.held.keys()
     }
 
     // `fresh` is an entry this device just signed, the others come from outside
-    fn admit(&mut self, e: Entry, fresh: bool) -> Result<Accept> {
+    fn admit(&mut self, e: Entry, fresh: bool, merged_before: bool) -> Result<Accept> {
         let hash = e.hash(&self.id)?;
         if self.held.contains_key(&hash) {
             return Ok(Accept::Known);
@@ -156,7 +165,7 @@ impl Vault {
             return Ok(Accept::Waiting("device isn't in the table"));
         };
         e.verify(&self.id, &dev.sign)?;
-        if dev.state == DeviceState::Revoked {
+        if dev.state == DeviceState::Revoked && !merged_before {
             return Ok(Accept::Revoked);
         }
         if e.dev == self.device && !fresh && e.n > self.n {
@@ -579,7 +588,7 @@ impl Vault {
     fn publish(&mut self, e: Entry) -> Result<Entry> {
         // moves even if accept fails, the counter is never reused
         self.n = e.n;
-        match self.admit(e.clone(), true)? {
+        match self.admit(e.clone(), true, false)? {
             Accept::Merged => Ok(e),
             _ => Err(Error::Malformed("own entry wasn't accepted")),
         }

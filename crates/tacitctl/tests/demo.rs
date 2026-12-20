@@ -525,6 +525,86 @@ mod demo {
     }
 
     #[test]
+    fn a_third_device_keeps_what_it_merged_from_a_phone_that_is_revoked_after() {
+        let (a, b, c) = (dir("tri-a"), dir("tri-b"), dir("tri-c"));
+        let (da, db, dc) = (
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            c.to_str().unwrap(),
+        );
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        let ceremony = |pin: &'static str, new: &'static str| {
+            [
+                ("TACIT_PIN", pin),
+                ("TACIT_PASSWORD", PASSWORD),
+                ("TACIT_RECOVERY_1", k1.as_str()),
+                ("TACIT_RECOVERY_2", k2.as_str()),
+                ("TACIT_NEW_PIN", new),
+            ]
+        };
+        let (pa, pb, pc) = (
+            [("TACIT_PIN", PIN)],
+            [("TACIT_PIN", "1357")],
+            [("TACIT_PIN", "9753")],
+        );
+        assert!(run(&["add", da, "--title", "wifi", "--password", "one"], &pa).ok);
+        let phone = run(&["enroll", da, db], &ceremony(PIN, "1357"));
+        let tablet = run(&["enroll", da, dc], &ceremony(PIN, "9753"));
+        assert!(phone.ok && tablet.ok, "{}{}", phone.err, tablet.err);
+        let id: String = phone
+            .out
+            .split("enrolled device ")
+            .nth(1)
+            .unwrap()
+            .chars()
+            .take(8)
+            .collect();
+
+        // the phone edits and only the tablet hears about it
+        assert!(run(&["edit", db, "wifi", "--password", "from the phone"], &pb).ok);
+        assert!(run(&["sync", db, dc], &[]).ok);
+        let first = run(&["get", dc, "wifi", "--show"], &pc);
+        assert!(
+            first.out.contains("from the phone"),
+            "{}{}",
+            first.out,
+            first.err
+        );
+
+        // the laptop never saw it, and revokes the phone. the tablet hears about the revocation after
+        assert!(run(&["revoke", da, &id], &ceremony(PIN, "")).ok);
+        assert!(run(&["sync", da, dc], &[]).ok);
+        let got = run(&["get", dc, "wifi", "--show"], &pc);
+        assert!(got.out.contains("from the phone"), "{}{}", got.out, got.err);
+
+        // the tablet re-sealed what it had merged, so the laptop gets it too, and the commit goes through
+        for _ in 0..2 {
+            assert!(run(&["sync", da, dc], &[]).ok);
+            assert!(run(&["list", da], &pa).ok);
+            assert!(run(&["list", dc], &pc).ok);
+        }
+        let commit = run(&["commit", da], &ceremony(PIN, ""));
+        assert!(commit.ok, "{}{}", commit.out, commit.err);
+        assert!(run(&["sync", da, dc], &[]).ok);
+        for (dir, pin) in [(da, &pa), (dc, &pc)] {
+            let g = run(&["get", dir, "wifi", "--show"], pin);
+            assert!(
+                g.out.contains("from the phone"),
+                "{dir}: {}{}",
+                g.out,
+                g.err
+            );
+        }
+        for d in [&a, &b, &c] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
     fn an_empty_pin_or_password_makes_no_vault() {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");

@@ -125,13 +125,22 @@ struct Open {
 
 // offered again until a pass adds nothing: an entry waits for others it names, whatever order the files came in
 // returns the entries the table's floor threw out, which the caller can delete from its disk
-fn load_entries(vault: &mut Vault, mut entries: Vec<Entry>) -> Res<Vec<Entry>> {
+fn load_entries(
+    vault: &mut Vault,
+    mut entries: Vec<Entry>,
+    merged: &BTreeSet<ObjectId>,
+) -> Res<Vec<Entry>> {
     let mut thrown = Vec::new();
     loop {
         let before = entries.len();
         let mut waiting = Vec::new();
         for e in entries {
-            match vault.accept(e.clone())? {
+            let mut got = vault.accept(e.clone())?;
+            // a revoked device's entry that was merged before stays, the re-seal needs it
+            if got == Accept::Revoked && merged.contains(&e.hash(&vault.id())?) {
+                got = vault.accept_merged_before(e.clone())?;
+            }
+            match got {
                 Accept::Waiting(_) => waiting.push(e),
                 Accept::Frozen => thrown.push(e),
                 _ => {}
@@ -303,7 +312,8 @@ fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
         .any(|d| d.id == local.device && d.state == DeviceState::Revoked);
     let mut vault = Vault::new(local.vault, table, keys, local.device, un.sign, n);
     freeze_to_floor(root, &mut vault)?;
-    for e in load_entries(&mut vault, entries)? {
+    let merged = device::read_merged(root)?;
+    for e in load_entries(&mut vault, entries, &merged)? {
         store::delete_entry(root, &local.vault, &e)?;
     }
     if revoked {
@@ -316,6 +326,7 @@ fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
         vault,
     };
     keep_up(&mut open, &summaries)?;
+    device::write_merged(root, open.vault.held_hashes())?;
     Ok(open)
 }
 
@@ -824,7 +835,11 @@ fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<V
     // read only, so there is no signing key and no device to speak of
     let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
     freeze_to_floor(root, &mut vault)?;
-    load_entries(&mut vault, store::read_entries(root, &vault_id)?)?;
+    load_entries(
+        &mut vault,
+        store::read_entries(root, &vault_id)?,
+        &BTreeSet::new(),
+    )?;
     Ok(vault)
 }
 
@@ -1154,7 +1169,7 @@ fn main() {
             other => Err(format!("unknown command {other}").into()),
         }),
         None => Err(
-            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|sync DIR [NAME|OTHER] [flags], or demo"
+            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or demo"
                 .into(),
         ),
     };

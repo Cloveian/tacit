@@ -78,17 +78,15 @@ mod tests {
     use crate::keys::KeyKind;
     use crate::open::open_seals;
     use crate::secret::Secret;
-    use crate::setup::{SetupIn, setup};
+    use crate::setup::{Setup, SetupIn, setup};
     use crate::tablesig::public_key;
     use crate::testutil::Fixed;
 
     const VAULT: VaultId = [7; 16];
 
-    #[test]
-    fn a_second_device_is_listed_signed_by_the_password_and_both_keys_and_opens_the_current_epoch()
-    {
-        let mut rng = Fixed(99);
-        let (_, first_pub) = PrivateKey::generate(&mut rng);
+    // a vault with its first device, plus that device's content keys by epoch
+    fn first_device(rng: &mut Fixed) -> (Setup, Keys) {
+        let (_, first_pub) = PrivateKey::generate(rng);
         let s = setup(
             &SetupIn {
                 vault: VAULT,
@@ -99,13 +97,21 @@ mod tests {
                 retyped: b"correct horse",
                 argon: argon2::FLOOR,
             },
-            &mut rng,
+            rng,
         )
         .unwrap();
         let keys: Keys = KeyKind::ALL
             .into_iter()
             .map(|k| ((1, k), Secret::new(*s.keys.get(k).expose())))
             .collect();
+        (s, keys)
+    }
+
+    #[test]
+    fn a_second_device_is_listed_signed_by_the_password_and_both_keys_and_opens_the_current_epoch()
+    {
+        let mut rng = Fixed(99);
+        let (s, keys) = first_device(&mut rng);
 
         let (sk, slot_pub) = PrivateKey::generate(&mut rng);
         let made = enroll(
@@ -161,5 +167,29 @@ mod tests {
             &mut rng,
         );
         assert!(again.is_err());
+    }
+
+    #[test]
+    fn a_retired_id_cant_be_enrolled_again() {
+        let mut rng = Fixed(98);
+        let (s, keys) = first_device(&mut rng);
+        let mut parent = s.table.clone();
+        parent.retired.push([8; 16]);
+        let (_, slot_pub) = PrivateKey::generate(&mut rng);
+        let again = enroll(
+            &EnrollIn {
+                vault: VAULT,
+                parent: &parent,
+                device: [8; 16],
+                device_sign: [1; 32],
+                device_slot: slot_pub,
+                keys: &keys,
+            },
+            &mut rng,
+        );
+        assert_eq!(
+            again.err(),
+            Some(Error::Malformed("that device ID was used before"))
+        );
     }
 }

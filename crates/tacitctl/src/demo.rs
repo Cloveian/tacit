@@ -13,7 +13,7 @@ use crate::login::FIELDS;
 use crate::rng::SysRng;
 use crate::store;
 use crate::{Given, Res, find, first, hex, key_rows, make_vault, open_pin, open_recovered, put};
-use crate::{code_line, make_device, recovered_keys, write_vault};
+use crate::{code_line, commit, make_device, recovered_keys, revoke, write_vault};
 use zeroize::Zeroizing;
 
 const PIN: &str = "2468";
@@ -444,9 +444,51 @@ fn second_device(
     Ok(())
 }
 
+// the phone is stolen, the laptop revokes it and a commit retires its keys
+fn stolen_phone(
+    s: &Screen,
+    laptop: &Path,
+    phone: &Path,
+    printed: &[tacit_core::secret::Secret<32>],
+) -> Res<()> {
+    s.act(6, "the phone is stolen");
+    s.say("the thief has the phone's files and a PIN to guess. the way out is to take its place in the vault away, from the laptop, with the password and both paper keys:");
+    let id = hex(&crate::device::ids(phone)?.1);
+    let t = Instant::now();
+    let (_, epoch) = revoke(
+        &mut open_pin(laptop, PIN.as_bytes())?,
+        &id[..8],
+        PASSWORD,
+        printed,
+    )?;
+    s.ok(&format!(
+        "revoked {}, every key rotated to epoch {epoch} and sealed to the laptop only ({:.1} s)",
+        &id[..8],
+        t.elapsed().as_secs_f32()
+    ));
+    s.say("the laptop already re-sealed everything it holds into the new keys, and says so in a summary when it opens. then a commit retires the old ones:");
+    open_pin(laptop, PIN.as_bytes())?;
+    let (ep, gone) = commit(laptop, PASSWORD, printed)?;
+    s.ok(&format!(
+        "committed: keys below epoch {ep} are dropped, {gone} device retired"
+    ));
+    let mut on_laptop = open_pin(laptop, PIN.as_bytes())?;
+    let (wifi, _) = find(&on_laptop.vault, "Home wifi")?;
+    password_edit(&mut on_laptop, wifi, "changed after the theft")?;
+    store::sync(laptop, phone)?;
+    s.gap();
+    s.say("the laptop changes the password again and the folders sync. what the phone can read:");
+    password_line(s, "laptop", laptop, PIN)?;
+    password_line(s, "phone", phone, PHONE_PIN)?;
+    s.say(
+        "the phone never gets the new keys, so what was written after the theft stays shut to it.",
+    );
+    Ok(())
+}
+
 // a flipped byte, then a flipped byte with the file renamed to match, both refused
 fn tamper(s: &Screen, root: &Path, github: &[u8; 16]) -> Res<()> {
-    s.act(6, "change one byte");
+    s.act(7, "change one byte");
     s.say("somebody with the files, a cloud or a thief, edits the GitHub login on disk:");
     let (dir, file) = entry_file(root, github)?;
     let good = fs::read(&file)?;
@@ -479,7 +521,7 @@ fn tamper(s: &Screen, root: &Path, github: &[u8; 16]) -> Res<()> {
 }
 
 fn lose_device(s: &Screen, root: &Path, printed: &[tacit_core::secret::Secret<32>; 2]) -> Res<()> {
-    s.act(7, "lose the device");
+    s.act(8, "lose the device");
     s.say(
         "the laptop goes in a lake. its device key is gone, and so is anything its PIN could open:",
     );
@@ -576,6 +618,8 @@ fn story(s: &Screen, base: &Path) -> Res<()> {
     use_it(s, &open)?;
     s.beat();
     second_device(s, root, &phone, &made.printed)?;
+    s.beat();
+    stolen_phone(s, root, &phone, &made.printed)?;
     s.beat();
     tamper(s, root, &github)?;
     s.beat();

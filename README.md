@@ -14,7 +14,7 @@ Your logins, 2FA codes and passkeys are encrypted on your own device before they
 cargo run -p tacitctl -- demo
 ```
 
-A guided four-minute run of the real code on a throwaway vault (Enter moves on): make a vault, save logins, look at what a thief would get, use a 2FA code, add a second device and change one password on both while apart, tamper with a file, lose the device, and get everything back from the password and the paper keys. `--auto` runs it on a timer for recording, `--keep` leaves the vault in `/tmp` to poke at. `tools/demo.sh` is the same story as a script of plain `tacitctl` commands.
+A guided four-minute run of the real code on a throwaway vault (Enter moves on): make a vault, save logins, look at what a thief would get, use a 2FA code, add a second device and change one password on both while apart, have the phone stolen and revoked, tamper with a file, lose the device, and get everything back from the password and the paper keys. `--auto` runs it on a timer for recording, `--keep` leaves the vault in `/tmp` to poke at. `tools/demo.sh` is the same story as a script of plain `tacitctl` commands.
 
 ## Components
 

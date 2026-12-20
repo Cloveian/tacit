@@ -63,6 +63,8 @@ pub enum Accept {
     Known,
     // nothing in it survives the last commit (rule 0, or under the floor's epoch)
     Frozen,
+    // signed by a revoked device and not merged before it was, so it is skipped (a re-seal by another device is the way in)
+    Revoked,
     // the table or an earlier entry it depends on isn't here yet, offer it again later
     Waiting(&'static str),
 }
@@ -155,7 +157,7 @@ impl Vault {
         };
         e.verify(&self.id, &dev.sign)?;
         if dev.state == DeviceState::Revoked {
-            return Err(Error::Malformed("device is revoked"));
+            return Ok(Accept::Revoked);
         }
         if e.dev == self.device && !fresh && e.n > self.n {
             // signed by this device with a counter it never got to: it was restored from backup
@@ -859,10 +861,7 @@ mod tests {
         for d in &mut revoked.table.devices {
             d.state = DeviceState::Revoked;
         }
-        assert_eq!(
-            revoked.accept(e.clone()),
-            Err(Error::Malformed("device is revoked"))
-        );
+        assert_eq!(revoked.accept(e.clone()), Ok(Accept::Revoked));
 
         // an epoch the table doesn't have
         let mut off = vault_of(B);

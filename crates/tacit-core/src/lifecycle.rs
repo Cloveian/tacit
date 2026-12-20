@@ -426,7 +426,7 @@ fn revoking_a_device_rotates_the_keys_and_the_commit_after_it_retires_the_device
     let late =
         p.b.put([9; 16], &[("title", KeyKind::Index, b"late")], &mut rng)
             .unwrap();
-    assert!(p.a.accept(late).is_err());
+    assert_eq!(p.a.accept(late).unwrap(), crate::vault::Accept::Revoked);
 
     // a re-seals everything into the new epoch, acks, and nothing else is waited for
     let next = rot.table.next.clone().unwrap();

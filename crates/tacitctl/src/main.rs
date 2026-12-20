@@ -886,13 +886,31 @@ fn make_device(
 fn revoke_device(o: &Opts) -> Res<()> {
     let root = o.dir()?;
     let which = o.name()?.to_lowercase();
-    let on_this_device = open_device(&root)?;
+    let mut on_this_device = open_device(&root)?;
     let (password, printed) = ask_password_and_keys()?;
-    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
+    let (victim, epoch) = revoke(&mut on_this_device, &which, &password, &printed)?;
+    println!(
+        "revoked device {}, the keys moved to epoch {}. a commit retires the old epoch once every other device has re-sealed",
+        &hex(&victim)[..8],
+        epoch
+    );
+    Ok(())
+}
+
+// returns the revoked device and the epoch the keys moved to. `which` is the start of its ID
+fn revoke(
+    on_this_device: &mut Open,
+    which: &str,
+    password: &str,
+    printed: &[Secret<32>],
+) -> Res<(DeviceId, u64)> {
+    let root = on_this_device.root.clone();
+    let root = root.as_path();
+    let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
     let victim = parent
         .devices
         .iter()
-        .find(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(&which))
+        .find(|d| d.state == DeviceState::Active && hex(&d.id).starts_with(which))
         .map(|d| d.id)
         .ok_or("no active device starts with that")?;
     if victim == on_this_device.vault.device() {
@@ -914,7 +932,7 @@ fn revoke_device(o: &Opts) -> Res<()> {
         &parent,
         &keys,
         password.as_bytes(),
-        &printed,
+        printed,
         &rot.hash,
     )?;
     sigs.push(rot.signer_sig.clone());
@@ -925,30 +943,48 @@ fn revoke_device(o: &Opts) -> Res<()> {
     ) {
         return Err("the password and keys don't satisfy the admin rule".into());
     }
-    store::write_table(&root, &vault, &rot.table)?;
+    store::write_table(root, &vault, &rot.table)?;
     for seal in &rot.seals {
-        store::write_seal(&root, &vault, seal)?;
+        store::write_seal(root, &vault, seal)?;
     }
     for s in &sigs {
-        store::write_sig(&root, &vault, s)?;
+        store::write_sig(root, &vault, s)?;
     }
-    println!(
-        "revoked device {}, the keys moved to epoch {}. a commit retires the old epoch once every other device has re-sealed",
-        &hex(&victim)[..8],
-        rot.table.epoch
-    );
-    Ok(())
+    // what this device merged from the revoked one goes into the new epoch now, since the revoked device's own entries
+    // are skipped from here on and a reload wouldn't have them
+    let new_keys = rot
+        .keys
+        .iter()
+        .map(|(k, v)| (*k, Secret::new(*v.expose())))
+        .collect();
+    on_this_device.vault.adopt(rot.table.clone(), new_keys);
+    for e in on_this_device
+        .vault
+        .reseal(rot.table.epoch, None, &mut SysRng)?
+    {
+        save(on_this_device, &e)?;
+    }
+    Ok((victim, rot.table.epoch))
 }
 
 // commit the open checkpoint, when every device that isn't revoked has acked the same manifest
 fn commit_checkpoint(o: &Opts) -> Res<()> {
     let root = o.dir()?;
     let (password, printed) = ask_password_and_keys()?;
-    let (table, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
-    let (vault, _) = device::ids(&root)?;
+    let (ep, gone) = commit(&root, &password, &printed)?;
+    println!(
+        "committed: epochs below {ep} and {gone} revoked device(s) retire when each device next opens"
+    );
+    Ok(())
+}
+
+// returns the floor's epoch and how many devices retire
+fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res<(u64, usize)> {
+    let (table, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    let (vault, _) = device::ids(root)?;
     let next = table.next.clone().ok_or("no checkpoint is open")?;
     let mut peers = Peers::default();
-    for s in store::read_summaries(&root, &vault)? {
+    for s in store::read_summaries(root, &vault)? {
         // a summary that doesn't verify isn't counted, so a planted one can't hold a commit up
         let _ = peers.offer(s, &vault, &table);
     }
@@ -981,13 +1017,12 @@ fn commit_checkpoint(o: &Opts) -> Res<()> {
     commit.retired.extend(gone.iter().copied());
     commit.well_formed()?;
     let hash = commit.hash(&vault)?;
-    let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), &printed, &hash)?;
+    let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), printed, &hash)?;
     // the same check the other devices will make, with this device's own ack
     let mut chain = Chain::anchor(&vault, &table.to_bytes(&vault)?)?;
-    if let Start::Device(ack) = own_start(
-        &store::read_summaries(&root, &vault)?,
-        &device::ids(&root)?.1,
-    ) {
+    if let Start::Device(ack) =
+        own_start(&store::read_summaries(root, &vault)?, &device::ids(root)?.1)
+    {
         chain.set_ack(ack);
     }
     if !matches!(
@@ -996,16 +1031,11 @@ fn commit_checkpoint(o: &Opts) -> Res<()> {
     ) {
         return Err("the commit doesn't pass the rules yet".into());
     }
-    store::write_table(&root, &vault, &commit)?;
+    store::write_table(root, &vault, &commit)?;
     for s in &sigs {
-        store::write_sig(&root, &vault, s)?;
+        store::write_sig(root, &vault, s)?;
     }
-    println!(
-        "committed: epochs below {} and {} revoked device(s) retire when each device next opens",
-        next.ep,
-        gone.len()
-    );
-    Ok(())
+    Ok((next.ep, gone.len()))
 }
 
 // what a carrier does between two devices' directories

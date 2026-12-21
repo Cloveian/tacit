@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 cargo-fmt --all --check
 cargo-clippy clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+# the fuzz crate is its own workspace, this only makes sure it still builds against the core
+cargo check --quiet --manifest-path fuzz/Cargo.toml
 python3 tools/check_deps.py
 python3 -I docs/spec/vectors/check_composite.py
 python3 -I docs/spec/vectors/check_chain.py

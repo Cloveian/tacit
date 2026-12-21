@@ -1,0 +1,25 @@
+# cargo-fuzz targets for tacit-core. on a stable toolchain: sh fuzz/seeds.sh, then RUSTC_BOOTSTRAP=1 cargo fuzz run decode
+# Cargo.lock starts as a copy of the root one, so the fuzzed dependencies are the shipped versions
+[package]
+name = "tacit-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tacit-core = { path = "../crates/tacit-core" }
+
+# not in the root workspace, so cargo test and clippy there don't build libfuzzer
+[workspace]
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false

@@ -65,13 +65,15 @@ The PIN is the `authValue` of the sealed TPM object, so every guess is counted b
 
 The PIN is never mixed with a TPM-released secret through a KDF. The secret would then unseal freely, and the PIN would fall to offline guessing.
 
-PIN entry uses salted, parameter-encrypted TPM sessions, because sniffing the bus of a *dih*screte TPM is a cheap interposer attack.
+PIN entry uses salted, parameter-encrypted TPM sessions, because sniffing the bus of a *dih*screte TPM is a cheap interposer attack. An unsalted HMAC session isn't enough: its HMAC is keyed with the PIN alone, so one recorded unseal gives the PIN to offline guessing (a 4-digit PIN in under a second in the prototype). The salt is encrypted to a primary key whose name `tacitd` records at setup and checks on every session, so an interposer can't swap in its own key.
 
 #### TPM lockout policy
 
-The lockout policy belongs to the OS. It is TPM-wide and controlled by whoever holds lockout authorisation. Setup reads the maximum tries and recovery time, and sets the minimum PIN length so that exhausting the PIN space takes years.
+The lockout policy belongs to the OS. It is TPM-wide and controlled by whoever holds lockout authorisation. Setup reads the maximum tries and recovery time, and sets the minimum PIN length so that exhausting the PIN space takes years. On the firmware TPM tried (32 tries, then one every 2 hours) that's 4,412 guesses in the first year, so 4 *dih*gits last about 2.3 years and 6 digits about 228.
 
-If lockout authorisation is empty, which is common on Linux, anyone with TPM access can reset the lockout. Setup then treats guessing as unlimited and requires a password-strength PIN or a security key instead.
+A wrong PIN is only forgiven with time, not by a right one, and while the TPM is locked out the right PIN fails too, so the device + PIN slot is out until a try comes back and the other slots have to do. The count is TPM-wide, so any program that can reach the TPM can also use the tries up on purpose and lock out every PIN on the machine, Tacit's and any disk-unlock PIN alike.
+
+If lockout authorisation is empty, which is common on Linux (though it was set on the one Linux machine tried), anyone with TPM access can reset the lockout. Setup then treats guessing as unlimited and requires a password-strength PIN or a security key instead.
 
 #### Device + PIN on Android
 
@@ -170,6 +172,8 @@ Desktop Linux has no trusted path. Malware running as you can read keystrokes on
 #### `tacitd` runs as you
 
 In v1, `tacitd` runs as you, like ssh-agent and gpg-agent. Yama's default `ptrace_scope=1` is then the only thing between its memory and other programs running as you.
+
+It reaches the TPM through `/dev/tpmrm0`, which *dih*stributions give to the `tss` group and not to the logged-in user. The package adds a `uaccess` udev rule for it, so whoever is logged in at the seat gets it, with no admin step and no fresh login. The `tss` group stays the way for a machine used without a seat (over ssh only). Either way every program running as you can use the TPM too. The PIN is still counted by the lockout and the device slot already opens for code running as you, so the one new thing it gets is using up the TPM-wide tries on purpose.
 
 To limit what malware can get by asking, exports and bulk requests need confirmation on the trusted display, and requests are rate-limited and logged. Each log line is sealed with the index key, since the sites in it are index data. Only the time, request type and client stay readable without unlocking.
 
@@ -406,6 +410,8 @@ Linux has no system passkey provider API yet, so v1 presents a virtual FIDO secu
 Creating it needs `/dev/uhid`. Giving your user access to that would let any program running as you create any HID device, including a keyboard that types into other windows, which Wayland otherwise prevents.
 
 A small root-owned helper, `tacit-uhid`, holds `/dev/uhid` instead. It only ever creates a device with a fixed FIDO descriptor, and relays its reports over a socket to your `tacitd`. Malware can then reach only that fake security key, which it could already reach by asking `tacitd`. Hardened mode can absorb the helper later.
+
+systemd's `fido_id` recognises the device by its FIDO descriptor and gives it to the logged-in user like a real key, so browsers need no setup. Chromium first sends a MakeCredential for the relying party `.dummy` to ask which key to use, which `tacitd` answers like any other touch.
 
 Browsers treat the virtual key as an external security key, so Tacit's passkeys don't appear in passkey autofill and sign-ins go through "use a security key".
 

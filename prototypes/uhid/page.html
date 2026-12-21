@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><title>tacit-uhid prototype</title>
+<p>Virtual key test: <button id="reg">Register</button> <button id="sign">Sign in</button></p><pre id="out"></pre>
+<script>
+const out = document.getElementById("out");
+const say = s => (out.textContent += s + "\n");
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+let id = null;
+async function reg() {
+  const c = await navigator.credentials.create({ publicKey: {
+    challenge: rnd(32), rp: { name: "Tacit prototype" },
+    user: { id: rnd(16), name: "alice", displayName: "Alice" },
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+    authenticatorSelection: { residentKey: "required", userVerification: "discouraged", authenticatorAttachment: "cross-platform" },
+    attestation: "none", timeout: 20000 } });
+  id = c.rawId;
+  say(`registered ${c.id.slice(0, 16)}... via ${c.authenticatorAttachment ?? "?"}, transports ${c.response.getTransports?.()}`);
+  return "registered";
+}
+async function sign(discoverable) {
+  const a = await navigator.credentials.get({ publicKey: {
+    challenge: rnd(32), userVerification: "discouraged", timeout: 20000,
+    allowCredentials: discoverable || !id ? [] : [{ type: "public-key", id }] } });
+  const user = a.response.userHandle ? "with user handle" : "no user handle";
+  say(`signed in with ${a.id.slice(0, 16)}... (${discoverable ? "discoverable" : "allow list"}, ${user})`);
+  return "signed";
+}
+document.getElementById("reg").onclick = () => reg().catch(e => say("register failed: " + e));
+document.getElementById("sign").onclick = () => sign(false).catch(e => say("sign in failed: " + e));
+</script>

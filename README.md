@@ -51,6 +51,8 @@ It needs the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` at the 
 | Tacit for Android | TOTP, a passkey provider, managing your logins | Planned |
 | Tacit Key for Wear OS | Turns a watch into a FIDO2 security key over NFC and Bluetooth, based on [WearAuthn](https://github.com/fmeum/WearAuthn) | Works, being reworked |
 
+Two of the step 1 prototypes from the [roadmap](docs/roadmap.md) have run so far, the TPM PIN path and a virtual security key, both on Linux. Their scripts and results are in [prototypes/](prototypes/README.md).
+
 ## Licence
 
 Tacit is under the [GNU GPL, version 3 or later](LICENSE), with one additional term under section 7(b), set out in [NOTICE](NOTICE): every copy or derivative keeps the attribution "Based on Tacit by Clover", and any version with a user interface shows it with its legal notices.

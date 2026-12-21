@@ -1,5 +1,10 @@
 // drives the real binary through the demo: make a vault, use it, lose the device, recover
 #[cfg(test)]
+#[cfg(feature = "tpm")]
+#[path = "../../tacit-tpm/tests/common/swtpm.rs"]
+mod swtpm;
+
+#[cfg(test)]
 mod demo {
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
@@ -18,6 +23,7 @@ mod demo {
             .args(args)
             .env_remove("TACIT_PIN")
             .env_remove("TACIT_PASSWORD")
+            .env_remove("TACIT_TPM")
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()
@@ -879,6 +885,47 @@ mod demo {
         );
         assert!(!r.ok);
         assert_eq!(std::fs::read(d.join("mine")).unwrap(), b"keep");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // the device secret sealed to a (software) TPM: no key file, the PIN only goes to the TPM, which counts wrong ones
+    #[cfg(feature = "tpm")]
+    #[test]
+    fn a_device_sealed_to_a_tpm_opens_with_its_pin_and_the_tpm_counts_wrong_ones() {
+        let Some(t) = super::swtpm::swtpm() else {
+            return;
+        };
+        let tcti = format!("swtpm:host=127.0.0.1,port={}", t.port);
+        let d = dir("tpm");
+        let dir = d.to_str().unwrap();
+        let tpm = ("TACIT_TPM", tcti.as_str());
+        let init = run(
+            &["init", dir, "--no-confirm"],
+            &[tpm, ("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(init.ok, "{}", init.err);
+        assert!(d.join("local/device.tpm").exists() && !d.join("local/device.key").exists());
+
+        let pin = [tpm, ("TACIT_PIN", PIN)];
+        let add = run(
+            &["add", dir, "--title", "bank", "--password", "hunter2"],
+            &pin,
+        );
+        assert!(add.ok, "{}", add.err);
+        let get = run(&["get", dir, "bank", "--show"], &pin);
+        assert!(get.out.contains("hunter2"), "{}{}", get.out, get.err);
+
+        let wrong = run(&["list", dir], &[tpm, ("TACIT_PIN", "1111")]);
+        assert!(!wrong.ok && wrong.err.contains("counted"), "{}", wrong.err);
+        // without its TPM, the directory alone opens nothing
+        let elsewhere = run(
+            &["list", dir],
+            &[
+                ("TACIT_TPM", "swtpm:host=127.0.0.1,port=1"),
+                ("TACIT_PIN", PIN),
+            ],
+        );
+        assert!(!elsewhere.ok);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

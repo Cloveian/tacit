@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use tacit_core::secret::Secret;
 use zeroize::Zeroizing;
 
-use crate::ceremony::{commit, make_device, open_checkpoint_on, recovered_keys, revoke};
+use crate::ceremony::{NewDevice, commit, make_device, open_checkpoint_on, recovered_keys, revoke};
 use crate::opening::{Open, open_pin, save};
 use crate::{Res, make_vault, put, store, write_vault};
 
@@ -65,20 +65,17 @@ fn world(tag: &str) -> Res<World> {
     let base = std::env::temp_dir().join(format!("tacitctl-sim-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let dirs: Vec<PathBuf> = (0..3).map(|i| base.join(format!("dev{i}"))).collect();
-    let (vault, made) = make_vault(&dirs[0], PINS[0].as_bytes(), PASSWORD.as_bytes())?;
+    let (vault, made) = make_vault(&dirs[0], PINS[0].as_bytes(), PASSWORD.as_bytes(), None)?;
     write_vault(&dirs[0], &vault, &made)?;
     for i in 1..3 {
         // each enrolment is a table on top of the last one
         let (parent, keys) = recovered_keys(&dirs[0], PASSWORD.as_bytes(), &made.printed, false)?;
-        make_device(
-            &dirs[0],
-            &dirs[i],
-            &parent,
-            &keys,
-            PASSWORD,
-            &made.printed,
-            PINS[i],
-        )?;
+        let new = NewDevice {
+            root: &dirs[i],
+            pin: PINS[i],
+            tcti: None,
+        };
+        make_device(&dirs[0], &new, &parent, &keys, PASSWORD, &made.printed)?;
     }
     let w = World {
         dirs,
@@ -178,14 +175,18 @@ impl World {
             &self.printed,
             false,
         )?;
+        let new = NewDevice {
+            root: &dir,
+            pin: PINS[3],
+            tcti: None,
+        };
         make_device(
             &self.dirs[0],
-            &dir,
+            &new,
             &parent,
             &keys,
             &self.password,
             &self.printed,
-            PINS[3],
         )?;
         self.dirs.push(dir);
         self.own.push(BTreeMap::new());

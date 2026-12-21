@@ -26,6 +26,8 @@ A guided run on a throwaway vault, about four minutes, Enter moves on. It makes 
 
 A vault is a directory. The everyday commands are `init`, `add`, `edit`, `rm`, `list`, `get`, `totp` and `export`. `enroll DIR NEWDIR` adds a device, `sync DIR OTHER` copies whatever each directory has that the other doesn't (a shared folder does the same job), and `recover` opens a vault with the password and both paper keys. The admin commands, `revoke DIR DEVICE` and `passwd DIR`, plus `checkpoint DIR` and `commit DIR` for the clean-up that follows them, ask for the password and both paper keys, like `enroll` does. `sh tools/demo.sh` runs a scripted session of them.
 
+By default a device's key is a file in the vault directory, protected by the PIN through Argon2, which is only a stand-in. Built with `--features tpm` (needs tpm2-tss) and with `TACIT_TPM=device:/dev/tpmrm0` set when `init` or `enroll` makes the device, the key is sealed to the TPM instead: the PIN goes only to the TPM, which counts wrong ones and locks out after too many. Later commands find the TPM through the same `TACIT_TPM`, or `/dev/tpmrm0` without it. You need read and write access to `/dev/tpmrm0` (the `tss` group on most distributions).
+
 ### Building the browser demo
 
 ```
@@ -41,7 +43,7 @@ It needs the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` at the 
 |---|---|---|
 | `tacit-core` | The shared Rust core: vault format, unlocking, sync and recovery | Works, unaudited. Sync is copying files for now, there's no relay yet |
 | `tacit-wasm` | `tacit-core` built for the browser, used by the demo site in `web/` | Works |
-| `tacit-tpm` | Seals a device's key to its TPM behind a PIN, for `tacitd` on Linux | Works on swtpm and one firmware TPM, nothing uses it yet |
+| `tacit-tpm` | Seals a device's key to its TPM behind a PIN, on Linux | Works on swtpm and one firmware TPM, used by `tacitctl --features tpm` |
 | `tacitd` | Desktop daemon for Linux and Windows: the vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), and an NFC bridge for security keys on Linux | Planned |
 | `tacit-uhid` | A small root-owned Linux helper that only creates the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Planned |
 | `tacitctl` | Command-line client. Today it works on a vault directory directly. Later it talks to `tacitd` over the same socket API any other frontend can use | Works, no daemon yet |

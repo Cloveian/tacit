@@ -421,7 +421,8 @@ mod tests {
     fn a_copy_of_one_devices_summary_in_anothers_folder_costs_neither_its_newest() {
         let base = std::env::temp_dir().join(format!("tacitctl-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        let (vault, made) = crate::make_vault(&base.join("dev"), b"1234", b"password").unwrap();
+        let (vault, made) =
+            crate::make_vault(&base.join("dev"), b"1234", b"password", None).unwrap();
         let (seed_a, seed_b) = (Secret::new([1; 32]), Secret::new([2; 32]));
         let mut table = made.table;
         table.devices = [([0xa; 16], &seed_a), ([0xb; 16], &seed_b)]

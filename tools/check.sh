@@ -4,8 +4,10 @@
 set -e
 cd "$(dirname "$0")/.."
 cargo-fmt --all --check
-cargo-clippy clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo-clippy clippy --workspace --all-targets --all-features -- -D warnings
+# and tacitctl without its tpm feature, the build that needs no tpm2-tss
+cargo-clippy clippy -p tacitctl --all-targets -- -D warnings
+cargo test --workspace --all-features
 # the fuzz crate is its own workspace, this only makes sure it still builds against the core
 cargo check --quiet --manifest-path fuzz/Cargo.toml
 python3 tools/check_deps.py

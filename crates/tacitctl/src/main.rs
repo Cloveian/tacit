@@ -9,6 +9,7 @@ mod rng;
 mod sim;
 mod store;
 mod term;
+mod tpm;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -252,10 +253,14 @@ fn init(o: &Opts) -> Res<()> {
 }
 
 // the device files are written, the vault objects wait for write_vault (a key not confirmed keeps nothing)
-fn make_vault(root: &Path, pin: &[u8], password: &[u8]) -> Res<(VaultId, Setup)> {
+fn make_vault(
+    root: &Path,
+    pin: &[u8],
+    password: &[u8],
+    tcti: Option<&str>,
+) -> Res<(VaultId, Setup)> {
     let mut rng = SysRng;
-    let local = Local::create(root, None, &mut rng)?;
-    let un = local.unlock(pin)?;
+    let (local, un) = Local::create(root, None, pin, tcti, &mut rng)?;
     let made = setup(
         &SetupIn {
             vault: local.vault,
@@ -291,7 +296,8 @@ fn is_free(root: &Path) -> bool {
 fn run_init(root: &Path, o: &Opts) -> Res<()> {
     let pin = term::new_secret("new PIN", "TACIT_PIN")?;
     let password = term::new_secret("vault password", "TACIT_PASSWORD")?;
-    let (vault, made) = make_vault(root, pin.as_bytes(), password.as_bytes())?;
+    let tcti = device::tpm_conf();
+    let (vault, made) = make_vault(root, pin.as_bytes(), password.as_bytes(), tcti.as_deref())?;
 
     println!(
         "\nTwo recovery keys. With the password they open this vault if every device is lost."

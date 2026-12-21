@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rand_core::Rng;
 use tacit_core::words;
 
-use crate::ceremony::{commit, make_device, open_recovered, recovered_keys, revoke};
+use crate::ceremony::{NewDevice, commit, make_device, open_recovered, recovered_keys, revoke};
 use crate::login::FIELDS;
 use crate::opening::{Open, open_pin};
 use crate::rng::SysRng;
@@ -206,7 +206,7 @@ fn make(s: &Screen, root: &Path) -> Res<tacit_core::setup::Setup> {
     ));
     s.say("both get stretched with Argon2id, 256 MiB of RAM each time, so guessing them is slow");
     let t = Instant::now();
-    let (vault, made) = make_vault(root, PIN.as_bytes(), PASSWORD.as_bytes())?;
+    let (vault, made) = make_vault(root, PIN.as_bytes(), PASSWORD.as_bytes(), None)?;
     s.ok(&format!(
         "vault made ({:.1} s of stretching)",
         t.elapsed().as_secs_f32()
@@ -409,7 +409,12 @@ fn second_device(
     s.dim("(a security key would stand in for the paper keys, it isn't part of this demo)");
     let t = Instant::now();
     let (parent, keys) = recovered_keys(laptop, PASSWORD.as_bytes(), printed, false)?;
-    make_device(laptop, phone, &parent, &keys, PASSWORD, printed, PHONE_PIN)?;
+    let new = NewDevice {
+        root: phone,
+        pin: PHONE_PIN,
+        tcti: None,
+    };
+    make_device(laptop, &new, &parent, &keys, PASSWORD, printed)?;
     s.ok(&format!(
         "the phone is in the table with its own PIN ({PHONE_PIN}) and its own device key ({:.1} s)",
         t.elapsed().as_secs_f32()

@@ -1,5 +1,5 @@
 // this device's own files, and how the PIN unlocks it.
-// DEMO STAND-IN: the real device key sits in a TPM or the platform keystore (roadmap step 1). here it is a file in the vault directory, so whoever holds the directory and the PIN is this device, and the PIN alone is only Argon2 work against a copy of it
+// with TACIT_TPM the device secret is sealed to the TPM (tpm.rs). without it, DEMO STAND-IN: the secret is a file in the vault directory, so whoever holds the directory and the PIN is this device, and the PIN alone is only Argon2 work against a copy of it
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -17,12 +17,20 @@ use zeroize::Zeroizing;
 
 use crate::Res;
 use crate::hex;
+use crate::tpm::{self, Sealed};
 
 pub struct Local {
     pub vault: VaultId,
     pub device: DeviceId,
-    salt: [u8; 16],
-    secret: Secret<32>,
+    key: Key,
+}
+
+// where the device secret is kept
+enum Key {
+    // salt and secret in local/device.key, the PIN through Argon2 joined with it
+    File { salt: [u8; 16], secret: Secret<32> },
+    // sealed in local/device.tpm, the PIN is the TPM object's authValue and nothing else is mixed with it
+    Tpm(Sealed),
 }
 
 // what the PIN opens: this device's slot key and its entry signing seed
@@ -30,6 +38,11 @@ pub struct Unlocked {
     pub slot_sk: PrivateKey,
     pub slot_pub: PublicKey,
     pub sign: Secret<32>,
+}
+
+// the TPM to use, from TACIT_TPM as a tcti string ("device:/dev/tpmrm0", "swtpm:port=2321"). only init and enroll seal with it, the demo and tests stay on the file
+pub fn tpm_conf() -> Option<String> {
+    std::env::var("TACIT_TPM").ok().filter(|t| !t.is_empty())
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -54,74 +67,115 @@ pub fn ids(root: &Path) -> Res<(VaultId, DeviceId)> {
 }
 
 impl Local {
-    // a new vault, or with `vault` another device of an existing one
-    pub fn create(root: &Path, vault: Option<VaultId>, rng: &mut impl CryptoRng) -> Res<Local> {
+    // a new vault, or with `vault` another device of an existing one. sealed to a TPM when there's a tcti
+    pub fn create(
+        root: &Path,
+        vault: Option<VaultId>,
+        pin: &[u8],
+        tcti: Option<&str>,
+        rng: &mut impl CryptoRng,
+    ) -> Res<(Local, Unlocked)> {
         let mut device = [0u8; 16];
-        let mut salt = [0u8; 16];
         let vault = vault.unwrap_or_else(|| {
             let mut id = [0u8; 16];
             rng.fill_bytes(&mut id);
             id
         });
         rng.fill_bytes(&mut device);
-        rng.fill_bytes(&mut salt);
-        let local = Local {
-            vault,
-            device,
-            salt,
-            secret: Secret::random(rng),
+        let secret = Secret::<32>::random(rng);
+        let (key, file, bytes) = match tcti {
+            Some(conf) => {
+                let sealed = tpm::seal(conf, secret.expose(), pin)?;
+                let bytes = Zeroizing::new(tpm::to_bytes(&sealed));
+                (Key::Tpm(sealed), "device.tpm", bytes)
+            }
+            None => {
+                let mut salt = [0u8; 16];
+                rng.fill_bytes(&mut salt);
+                let bytes = Zeroizing::new([&salt[..], &secret.expose()[..]].concat());
+                (
+                    Key::File {
+                        salt,
+                        secret: Secret::new(*secret.expose()),
+                    },
+                    "device.key",
+                    bytes,
+                )
+            }
         };
+        let local = Local { vault, device, key };
         fs::create_dir_all(dir(root))?;
         fs::write(
             dir(root).join("vault"),
             format!("vault {}\ndevice {}\n", hex(&vault), hex(&device)),
         )?;
-        let mut key = fs::OpenOptions::new()
+        let mut out = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(dir(root).join("device.key"))?;
-        let bytes = Zeroizing::new([&salt[..], &local.secret.expose()[..]].concat());
-        io::Write::write_all(&mut key, &bytes)?;
-        Ok(local)
+            .open(dir(root).join(file))?;
+        io::Write::write_all(&mut out, &bytes)?;
+        // sealed just now, so the secret is still in hand and the TPM isn't asked again
+        let un = match &local.key {
+            Key::Tpm(_) => derive(&secret)?,
+            Key::File { .. } => local.unlock(pin)?,
+        };
+        Ok((local, un))
     }
 
     pub fn load(root: &Path) -> Res<Local> {
         let (vault, device) = ids(root)?;
-        let key = Zeroizing::new(fs::read(dir(root).join("device.key"))?);
-        let (salt, secret) = key
-            .split_at_checked(16)
-            .ok_or("local/device.key is damaged")?;
-        Ok(Local {
-            vault,
-            device,
-            salt: salt.try_into().map_err(|_| "local/device.key is damaged")?,
-            secret: Secret::new(
-                secret
-                    .try_into()
-                    .map_err(|_| "local/device.key is damaged")?,
-            ),
-        })
+        let key = match fs::read(dir(root).join("device.tpm")) {
+            Ok(bytes) => Key::Tpm(tpm::from_bytes(&bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let key = Zeroizing::new(fs::read(dir(root).join("device.key"))?);
+                let (salt, secret) = key
+                    .split_at_checked(16)
+                    .ok_or("local/device.key is damaged")?;
+                Key::File {
+                    salt: salt.try_into().map_err(|_| "local/device.key is damaged")?,
+                    secret: Secret::new(
+                        secret
+                            .try_into()
+                            .map_err(|_| "local/device.key is damaged")?,
+                    ),
+                }
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Local { vault, device, key })
     }
 
-    // Argon2id of the PIN joined with the device secret, then one key each for the slot and for signing
     pub fn unlock(&self, pin: &[u8]) -> Res<Unlocked> {
-        let stretched = argon2::argon2id(pin, &self.salt, &FLOOR)?;
-        let ikm = Secret::<64>::build(|out| {
-            let (a, b) = out.split_at_mut(32);
-            a.copy_from_slice(self.secret.expose());
-            b.copy_from_slice(stretched.expose());
-        });
-        let unlock = hkdf::<32>(ikm.expose(), b"tacitctl demo unlock")?;
-        let (slot_sk, slot_pub) =
-            PrivateKey::from_scalar(&hkdf::<32>(unlock.expose(), b"tacitctl demo slot")?)?;
-        let sign = hkdf::<32>(unlock.expose(), b"tacitctl demo sign")?;
-        Ok(Unlocked {
-            slot_sk,
-            slot_pub,
-            sign,
-        })
+        match &self.key {
+            // Argon2id of the PIN joined with the device secret
+            Key::File { salt, secret } => {
+                let stretched = argon2::argon2id(pin, salt, &FLOOR)?;
+                let ikm = Secret::<64>::build(|out| {
+                    let (a, b) = out.split_at_mut(32);
+                    a.copy_from_slice(secret.expose());
+                    b.copy_from_slice(stretched.expose());
+                });
+                derive(&hkdf::<32>(ikm.expose(), b"tacitctl demo unlock")?)
+            }
+            Key::Tpm(sealed) => {
+                let conf = tpm_conf().unwrap_or_else(|| "device:/dev/tpmrm0".into());
+                derive(&tpm::unseal(&conf, sealed, pin)?)
+            }
+        }
     }
+}
+
+// one key each for the slot and for signing
+fn derive(unlock: &Secret<32>) -> Res<Unlocked> {
+    let (slot_sk, slot_pub) =
+        PrivateKey::from_scalar(&hkdf::<32>(unlock.expose(), b"tacitctl demo slot")?)?;
+    let sign = hkdf::<32>(unlock.expose(), b"tacitctl demo sign")?;
+    Ok(Unlocked {
+        slot_sk,
+        slot_pub,
+        sign,
+    })
 }
 
 // the last object counter this device used, kept before the object is written

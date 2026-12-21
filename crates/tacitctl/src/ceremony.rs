@@ -101,7 +101,13 @@ pub(crate) fn enroll_device(o: &Opts) -> Res<()> {
     let (password, printed) = ask_password_and_keys()?;
     let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
     let pin = term::new_secret("PIN for the new device", "TACIT_NEW_PIN")?;
-    let made = make_device(&root, &new_root, &parent, &keys, &password, &printed, &pin);
+    let tcti = device::tpm_conf();
+    let new = NewDevice {
+        root: &new_root,
+        pin: &pin,
+        tcti: tcti.as_deref(),
+    };
+    let made = make_device(&root, &new, &parent, &keys, &password, &printed);
     match made {
         Ok(id) => {
             println!(
@@ -118,19 +124,30 @@ pub(crate) fn enroll_device(o: &Opts) -> Res<()> {
     }
 }
 
+// the device being made: its directory, its PIN, and the TPM its key is sealed to, if any
+pub(crate) struct NewDevice<'a> {
+    pub root: &'a Path,
+    pub pin: &'a str,
+    pub tcti: Option<&'a str>,
+}
+
 pub(crate) fn make_device(
     root: &Path,
-    new_root: &Path,
+    new: &NewDevice,
     parent: &SlotTable,
     keys: &Keys,
     password: &str,
     printed: &[Secret<32>],
-    pin: &str,
 ) -> Res<DeviceId> {
     let mut rng = SysRng;
     let (vault, _) = device::ids(root)?;
-    let local = Local::create(new_root, Some(vault), &mut rng)?;
-    let un = local.unlock(pin.as_bytes())?;
+    let (local, un) = Local::create(
+        new.root,
+        Some(vault),
+        new.pin.as_bytes(),
+        new.tcti,
+        &mut rng,
+    )?;
     let made = enroll(
         &EnrollIn {
             vault,
@@ -163,8 +180,8 @@ pub(crate) fn make_device(
     for s in &sigs {
         store::write_sig(root, &vault, s)?;
     }
-    store::sync(root, new_root)?;
-    device::write_anchor(new_root, &made.hash)?;
+    store::sync(root, new.root)?;
+    device::write_anchor(new.root, &made.hash)?;
     Ok(local.device)
 }
 

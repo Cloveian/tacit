@@ -1,70 +1,15 @@
 // against a fresh swtpm each, so the lockout can be tripped. skipped where swtpm isn't installed
 #[cfg(test)]
+#[path = "common/swtpm.rs"]
+mod common;
+
+#[cfg(test)]
 mod swtpm {
     use std::net::TcpListener;
-    use std::path::PathBuf;
-    use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
+    use super::common::{Swtpm, swtpm};
     use tacit_tpm::{Error, Tpm};
-
-    struct Swtpm {
-        child: Child,
-        dir: PathBuf,
-        port: u16,
-    }
-
-    impl Drop for Swtpm {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn swtpm() -> Option<Swtpm> {
-        // the swtpm tcti finds the control channel on the next port up
-        let port = (0..20)
-            .find_map(|_| {
-                let l = TcpListener::bind("127.0.0.1:0").ok()?;
-                let p = l.local_addr().ok()?.port();
-                TcpListener::bind(("127.0.0.1", p.checked_add(1)?))
-                    .ok()
-                    .map(|_| p)
-            })
-            .expect("no two free ports in a row");
-        let dir = std::env::temp_dir().join(format!("tacit-tpm-{}-{port}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let child = Command::new("swtpm")
-            .args(["socket", "--tpm2", "--flags", "not-need-init,startup-clear"])
-            .arg("--tpmstate")
-            .arg(format!("dir={}", dir.display()))
-            .arg("--server")
-            .arg(format!("type=tcp,port={port},bindaddr=127.0.0.1"))
-            .arg("--ctrl")
-            .arg(format!("type=tcp,port={},bindaddr=127.0.0.1", port + 1))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let child = match child {
-            Ok(child) => child,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("swtpm isn't installed, skipped");
-                let _ = std::fs::remove_dir_all(&dir);
-                return None;
-            }
-            Err(e) => panic!("swtpm didn't start: {e}"),
-        };
-        let s = Swtpm { child, dir, port };
-        for _ in 0..50 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return Some(s);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // a skip here would pass every test
-        panic!("swtpm never listened on {port}");
-    }
 
     fn open(s: &Swtpm) -> Tpm {
         Tpm::open(&format!("swtpm:host=127.0.0.1,port={}", s.port)).unwrap()

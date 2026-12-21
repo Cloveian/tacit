@@ -574,6 +574,25 @@ mod demo {
             plain.out,
             plain.err
         );
+        // a password change over a checkpoint every device acked commits it in the same table
+        assert!(
+            run(
+                &["add", da, "--title", "fourth", "--password", "four"],
+                &pin
+            )
+            .ok
+        );
+        assert!(run(&["checkpoint", da], &ceremony).ok);
+        assert!(run(&["list", da], &pin).ok);
+        let mut changing = ceremony.to_vec();
+        changing.push(("TACIT_NEW_PASSWORD", "a new correct horse battery"));
+        let passwd = run(&["passwd", da], &changing);
+        assert!(
+            passwd.out.contains("committed in the same table"),
+            "{}{}",
+            passwd.out,
+            passwd.err
+        );
         std::fs::remove_dir_all(&a).unwrap();
     }
 

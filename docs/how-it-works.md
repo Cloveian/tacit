@@ -43,6 +43,6 @@ The device key is gone, so the PIN is no use. The password plus both paper keys 
 
 ## What isn't real yet
 
-The device key is a file, sync is copying files, there is no relay, no passkeys, no apps, and it hasn't been audited. The browser demo runs the same core, compiled to WebAssembly, but on a vault that only lives in the page.
+The device key is a file in the demo (`tacitctl` can seal it to a TPM on Linux instead, see [the README](../README.md)), sync is copying files, there is no relay, no passkeys, no apps, and it hasn't been audited. The browser demo runs the same core, compiled to WebAssembly, but on a vault that only lives in the page.
 
 The primitives are all established ones. The new part is how they fit together, so that part is written down first, in the spec, and tested with random runs where a few devices add, edit, revoke, checkpoint and sync in any order and still have to end up with the same logins.

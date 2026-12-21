@@ -191,12 +191,14 @@ pub(crate) fn revoke_device(o: &Opts) -> Res<()> {
     let which = o.name()?.to_lowercase();
     let mut on_this_device = open_device(&root)?;
     let (password, printed) = ask_password_and_keys()?;
-    let (victim, epoch) = revoke(&mut on_this_device, &which, &password, &printed)?;
+    let r = rotation(&mut on_this_device, Some(&which), None, &password, &printed)?;
+    let victim = r.victim.ok_or("no device was revoked")?;
     println!(
         "revoked device {}, the keys moved to epoch {}. a commit retires the old epoch once every other device has re-sealed",
         &hex(&victim)[..8],
-        epoch
+        r.epoch
     );
+    say_committed(&r);
     Ok(())
 }
 
@@ -207,8 +209,8 @@ pub(crate) fn revoke(
     password: &str,
     printed: &[Secret<32>],
 ) -> Res<(DeviceId, u64)> {
-    let (victim, epoch) = rotation(on_this_device, Some(which), None, password, printed)?;
-    Ok((victim.ok_or("no device was revoked")?, epoch))
+    let r = rotation(on_this_device, Some(which), None, password, printed)?;
+    Ok((r.victim.ok_or("no device was revoked")?, r.epoch))
 }
 
 // a new password: the recovery secret is split again and every key rotates
@@ -217,11 +219,29 @@ pub(crate) fn change_password(o: &Opts) -> Res<()> {
     let mut on_this_device = open_device(&root)?;
     let (password, printed) = ask_password_and_keys()?;
     let new = term::new_secret("new vault password", "TACIT_NEW_PASSWORD")?;
-    let (_, epoch) = rotation(&mut on_this_device, None, Some(&new), &password, &printed)?;
+    let r = rotation(&mut on_this_device, None, Some(&new), &password, &printed)?;
     println!(
-        "the password is changed, the keys moved to epoch {epoch}. the old password stops opening the recovery slot, and the paper keys' old shares go with it. a commit retires the old epoch once every other device has re-sealed"
+        "the password is changed, the keys moved to epoch {}. the old password stops opening the recovery slot, and the paper keys' old shares go with it. a commit retires the old epoch once every other device has re-sealed",
+        r.epoch
     );
+    say_committed(&r);
     Ok(())
+}
+
+fn say_committed(r: &Rotation) {
+    if let Some((ep, gone)) = r.committed {
+        println!(
+            "the checkpoint every device had acked is committed in the same table: epochs below {ep} and {gone} revoked device(s) retire when each device next opens"
+        );
+    }
+}
+
+pub(crate) struct Rotation {
+    pub victim: Option<DeviceId>,
+    // the epoch the keys moved to
+    pub epoch: u64,
+    // the floor's epoch and how many devices retire, when the rotation also committed a ready checkpoint
+    pub committed: Option<(u64, usize)>,
 }
 
 // one rotation, signed with the password and printed keys: revokes the device `which` starts (if any) and changes the
@@ -232,7 +252,7 @@ pub(crate) fn rotation(
     new_password: Option<&str>,
     password: &str,
     printed: &[Secret<32>],
-) -> Res<(Option<DeviceId>, u64)> {
+) -> Res<Rotation> {
     let root = on_this_device.root.clone();
     let root = root.as_path();
     let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
@@ -301,7 +321,18 @@ pub(crate) fn rotation(
     {
         save(on_this_device, &e)?;
     }
-    Ok((victim, rot.table.epoch))
+    // measured against the table the rotation was built on
+    let committed = (rot.table.floor != parent.floor).then(|| {
+        (
+            rot.table.floor.ep,
+            rot.table.retired.len().saturating_sub(parent.retired.len()),
+        )
+    });
+    Ok(Rotation {
+        victim,
+        epoch: rot.table.epoch,
+        committed,
+    })
 }
 
 // the table goes through the same check the other devices make, then it and its signatures are written

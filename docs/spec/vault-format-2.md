@@ -245,7 +245,7 @@ manifest = { "t": "manifest", "v": 1, "vault": ..., "items": [ item ] }
 item     = { "e": entry ID, "f": text, "vv": vv } | { "e": entry ID, "del": vv }
 ```
 
-Items are sorted by their encoding, then chunks are filled in that order and a new chunk starts when the next item wouldn't fit under 512 KiB (a guess, todo), so equal manifests always give equal chunks. The chunk hashes are the device's `live`, sorted by their bytes like `floor.live`, and a summary whose `live` isn't sorted is malformed, so a commit's `live` and an ack's compare byte for byte. Merge only reads plaintext fields, so a device builds this without any content key.
+Items are sorted by their encoding, then chunks are filled in that order and a new chunk starts when the next item wouldn't fit under 512 KiB (a guess, todo), so equal manifests always give equal chunks. A chunk with no items is malformed: an empty manifest is no chunks at all (`live` is `[]`), and an empty chunk would be a second way to say it. The chunk hashes are the device's `live`, sorted by their bytes like `floor.live`, and a summary whose `live` isn't sorted is malformed, so a commit's `live` and an ack's compare byte for byte. Merge only reads plaintext fields, so a device builds this without any content key.
 
 A device publishes `ack` in its summary once it has accepted a table whose `next` is this one and every live value it holds is at `ep >= next.ep`, re-sealing first if it has to. It publishes again whenever its manifest changes.
 

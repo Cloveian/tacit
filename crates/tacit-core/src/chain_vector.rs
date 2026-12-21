@@ -13,7 +13,7 @@ use crate::open::Keys;
 use crate::rotate::{RotateIn, rotate};
 use crate::secret::Secret;
 use crate::setup::{SetupIn, setup};
-use crate::table::{Floor, SlotTable};
+use crate::table::SlotTable;
 use crate::tablesig::{TableSig, public_key};
 use crate::testutil::{Fixed, hex};
 use crate::vv::{DeviceId, Vv};
@@ -106,19 +106,7 @@ fn build_chain() -> Built {
     let t3 = rot.table;
 
     // the rotation opened a checkpoint already, so the next table is its commit: floor at the new epoch, the revoked device retired
-    let next = t3.next.clone().unwrap();
-    let mut t4 = t3.clone();
-    t4.ver += 1;
-    t4.parent = Some(t3.hash(&VAULT).unwrap());
-    t4.floor = Floor {
-        ep: next.ep,
-        cut: next.cut,
-        live: vec![],
-    };
-    t4.next = None;
-    t4.epochs.retain(|e| e.n >= next.ep);
-    t4.devices.retain(|d| d.id != B);
-    t4.retired.push(B);
+    let t4 = checkpoint::commit(&VAULT, &t3, vec![], None).unwrap();
     let sigs4 = sign(&t3, &keys2, &t4);
 
     // and one more checkpoint opened on top of it

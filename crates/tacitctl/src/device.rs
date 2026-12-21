@@ -83,24 +83,23 @@ impl Local {
         });
         rng.fill_bytes(&mut device);
         let secret = Secret::<32>::random(rng);
-        let (key, file, bytes) = match tcti {
+        // sealed just now, the secret is still in hand and the TPM isn't asked again
+        let (key, file, bytes, sealed_un) = match tcti {
             Some(conf) => {
                 let sealed = tpm::seal(conf, secret.expose(), pin)?;
                 let bytes = Zeroizing::new(tpm::to_bytes(&sealed));
-                (Key::Tpm(sealed), "device.tpm", bytes)
+                (
+                    Key::Tpm(sealed),
+                    "device.tpm",
+                    bytes,
+                    Some(derive(&secret)?),
+                )
             }
             None => {
                 let mut salt = [0u8; 16];
                 rng.fill_bytes(&mut salt);
                 let bytes = Zeroizing::new([&salt[..], &secret.expose()[..]].concat());
-                (
-                    Key::File {
-                        salt,
-                        secret: Secret::new(*secret.expose()),
-                    },
-                    "device.key",
-                    bytes,
-                )
+                (Key::File { salt, secret }, "device.key", bytes, None)
             }
         };
         let local = Local { vault, device, key };
@@ -115,10 +114,9 @@ impl Local {
             .mode(0o600)
             .open(dir(root).join(file))?;
         io::Write::write_all(&mut out, &bytes)?;
-        // sealed just now, so the secret is still in hand and the TPM isn't asked again
-        let un = match &local.key {
-            Key::Tpm(_) => derive(&secret)?,
-            Key::File { .. } => local.unlock(pin)?,
+        let un = match sealed_un {
+            Some(un) => un,
+            None => local.unlock(pin)?,
         };
         Ok((local, un))
     }
@@ -129,16 +127,14 @@ impl Local {
             Ok(bytes) => Key::Tpm(tpm::from_bytes(&bytes)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let key = Zeroizing::new(fs::read(dir(root).join("device.key"))?);
-                let (salt, secret) = key
-                    .split_at_checked(16)
-                    .ok_or("local/device.key is damaged")?;
+                let damaged = "local/device.key is damaged";
+                let (salt, secret) = key.split_at_checked(16).ok_or(damaged)?;
+                if secret.len() != 32 {
+                    return Err(damaged.into());
+                }
                 Key::File {
-                    salt: salt.try_into().map_err(|_| "local/device.key is damaged")?,
-                    secret: Secret::new(
-                        secret
-                            .try_into()
-                            .map_err(|_| "local/device.key is damaged")?,
-                    ),
+                    salt: salt.try_into().map_err(|_| damaged)?,
+                    secret: Secret::build(|out| out.copy_from_slice(secret)),
                 }
             }
             Err(e) => return Err(e.into()),

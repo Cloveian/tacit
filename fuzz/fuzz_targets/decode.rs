@@ -36,10 +36,7 @@ fuzz_target!(|data: &[u8]| {
         4 => round_trip!(Summary, bytes, vault),
         5 => round_trip!(TableSig, bytes, vault),
         _ => {
-            // chunks() never makes an empty one, parse takes it
-            if let Ok(items) = manifest::parse(bytes, vault)
-                && !items.is_empty()
-            {
+            if let Ok(items) = manifest::parse(bytes, vault) {
                 assert_eq!(
                     manifest::chunks(vault, &items, usize::MAX).unwrap(),
                     [bytes]

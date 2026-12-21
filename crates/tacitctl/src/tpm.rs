@@ -124,11 +124,10 @@ pub fn unseal(conf: &str, s: &Sealed, pin: &[u8]) -> Res<Secret<32>> {
         }
         r => r.map_err(said)?,
     };
-    let bytes: [u8; 32] = out
-        .as_slice()
-        .try_into()
-        .map_err(|_| "local/device.tpm is damaged")?;
-    Ok(Secret::new(bytes))
+    if out.len() != 32 {
+        return Err("local/device.tpm is damaged".into());
+    }
+    Ok(Secret::build(|b| b.copy_from_slice(&out)))
 }
 
 #[cfg(feature = "tpm")]

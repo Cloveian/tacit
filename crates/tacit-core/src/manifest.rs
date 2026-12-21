@@ -150,6 +150,10 @@ pub fn parse(bytes: &[u8], vault: &VaultId) -> Result<Vec<Item>> {
         .map(Item::from_value)
         .collect::<Result<Vec<_>>>()?;
     o.fields.finish()?;
+    // an empty manifest is no chunks (`live: []`), an empty chunk would be a second way to say it
+    if items.is_empty() {
+        return Err(Error::Malformed("an empty manifest chunk"));
+    }
     let keys = items
         .iter()
         .map(|i| cbor::encode(&i.to_value()))
@@ -425,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_out_of_order_or_repeating_is_rejected() {
+    fn a_manifest_out_of_order_repeating_or_empty_is_rejected() {
         let a = Item::Del {
             e: [1; 16],
             del: vv(&[(A, 1)]),
@@ -449,5 +453,9 @@ mod tests {
         assert!(parse(&build(&[&b, &a]), &VAULT).is_err());
         assert!(parse(&build(&[&a, &a]), &VAULT).is_err());
         assert!(parse(&build(&[]), &[9; 16]).is_err());
+        assert_eq!(
+            parse(&build(&[]), &VAULT),
+            Err(Error::Malformed("an empty manifest chunk"))
+        );
     }
 }

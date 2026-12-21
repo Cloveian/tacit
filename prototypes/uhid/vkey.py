@@ -1,6 +1,7 @@
 # step 1 prototype: a virtual FIDO2 security key on /dev/uhid, to see whether browsers on Linux take it like a real one
 # throwaway. user presence is granted on the spot (printed), credentials live in memory, attestation is "none"
 # --uv reports built-in user verification and sets the UV flag when asked, without verifying anything
+# --uv-skip reports it too but leaves the flag off when asked. --uv-unset reports it as not set up (uv: false)
 import hashlib, os, struct, sys
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -21,8 +22,8 @@ AAGUID = bytes(16)
 CAP_WINK, CAP_CBOR, CAP_NMSG = 0x01, 0x04, 0x08
 creds = {}  # credential id -> (rp id, private key, user)
 counter = 0
-pending = []  # what GetNextAssertion hands out after a GetAssertion with no allow list: (credential id, rp id, cdh, flags)
-UV = "--uv" in sys.argv[1:]
+pending = []  # (credential id, rp id, cdh, flags) left for GetNextAssertion
+UV, SKIP, UNSET = ("--" + a in sys.argv[1:] for a in ("uv", "uv-skip", "uv-unset"))
 
 
 def log(*a):
@@ -54,7 +55,11 @@ def cose(pub):
 
 
 def get_info():
-    opts = {"rk": True, "up": True, "plat": False} | ({"uv": True} if UV else {})
+    opts = {"rk": True, "up": True, "plat": False}
+    if UV or SKIP:
+        opts["uv"] = True
+    elif UNSET:
+        opts["uv"] = False
     return {1: ["FIDO_2_0"], 3: AAGUID, 4: opts, 5: 1200, 9: ["usb"],
             10: [{"type": "public-key", "alg": -7}]}
 
@@ -63,6 +68,8 @@ def uv_flag(opts):
     if UV and opts.get("uv"):
         log("  UV flag set without verifying anything (prototype)")
         return 0x04
+    if opts.get("uv"):
+        log("  UV asked for, answered without it")
     return 0
 
 
@@ -87,6 +94,15 @@ def make_credential(p):
     return 0, {1: "none", 2: auth, 3: {}}
 
 
+def assertion(cid, rp_id, cdh, flags, with_user):
+    _, key, user = creds[cid]
+    auth = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + struct.pack(">I", counter)
+    out = {1: {"type": "public-key", "id": cid}, 2: auth, 3: key.sign(auth + cdh, ec.ECDSA(hashes.SHA256()))}
+    if user and with_user:
+        out[4] = user
+    return out
+
+
 def get_assertion(p):
     global counter
     rp_id, cdh, opts = p[1], p[2], p.get(5, {})
@@ -104,7 +120,7 @@ def get_assertion(p):
     else:
         log(f"  silent check (up=false) for {rp_id}")
     flags = (0x01 if up else 0) | uv_flag(opts)
-    # with an allow list the key answers for the first match only, the rest is for an account picker
+    # the rest are for the browser's account picker, empty allow list only
     pending[:] = [] if allow else [(c, rp_id, cdh, flags) for c in found[1:]]
     out = assertion(cid, rp_id, cdh, flags, not allow)
     if pending:
@@ -117,15 +133,6 @@ def get_next_assertion(_):
         return 0x30, None  # NOT_ALLOWED
     log("  next credential, under the same touch")
     return 0, assertion(*pending.pop(0), True)
-
-
-def assertion(cid, rp_id, cdh, flags, with_user):
-    _, key, user = creds[cid]
-    auth = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + struct.pack(">I", counter)
-    out = {1: {"type": "public-key", "id": cid}, 2: auth, 3: key.sign(auth + cdh, ec.ECDSA(hashes.SHA256()))}
-    if user and with_user:
-        out[4] = user
-    return out
 
 
 CTAP = {0x04: lambda p: (0, get_info()), 0x01: make_credential, 0x02: get_assertion, 0x08: get_next_assertion}

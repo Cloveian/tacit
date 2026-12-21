@@ -300,6 +300,14 @@ impl Floor {
 }
 
 impl Next {
+    // a checkpoint at `ep` over what the opening device merged, never below what the floor already froze
+    pub fn over(ep: u64, cut: &Vv, floor: &Floor) -> Next {
+        Next {
+            ep,
+            cut: cut.join(&floor.cut),
+        }
+    }
+
     // what an ack names
     pub fn hash(&self) -> Result<ObjectId> {
         Ok(name(&crate::cbor::encode(&self.to_value())?))

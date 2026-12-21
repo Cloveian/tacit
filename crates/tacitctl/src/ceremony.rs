@@ -324,8 +324,20 @@ pub(crate) fn open_checkpoint(o: &Opts) -> Res<()> {
     let root = o.dir()?;
     let this = open_device(&root)?;
     let (password, printed) = ask_password_and_keys()?;
-    if open_checkpoint_on(&this, &password, &printed)? {
-        println!("the open checkpoint is replaced by one over what this device has now");
+    match open_checkpoint_on(&this, &password, &printed)? {
+        Opened::Fresh => {}
+        Opened::Replaced => {
+            println!("the open checkpoint is replaced by one over what this device has now")
+        }
+        Opened::Committed { reopened, gone } => {
+            println!(
+                "the open checkpoint was ready, so it's committed in the same table: {gone} revoked device(s) retire when each device next opens"
+            );
+            if !reopened {
+                println!("nothing newer came in, so no new one opens");
+                return Ok(());
+            }
+        }
     }
     println!(
         "a checkpoint is open. each device acks it when it next opens, then `commit` retires what it covers"
@@ -333,20 +345,48 @@ pub(crate) fn open_checkpoint(o: &Opts) -> Res<()> {
     Ok(())
 }
 
-// true when it replaced an open one (the same `next` again keeps its acks)
-pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<32>]) -> Res<bool> {
+pub(crate) enum Opened {
+    Fresh,
+    // an open one that never committed, over a different cut (the same `next` again keeps its acks)
+    Replaced,
+    // the open one was ready, so the same table commits it, and opens a new one if anything newer came in
+    Committed { reopened: bool, gone: usize },
+}
+
+pub(crate) fn open_checkpoint_on(
+    this: &Open,
+    password: &str,
+    printed: &[Secret<32>],
+) -> Res<Opened> {
     let root = this.root.as_path();
     let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
     let vault = this.vault.id();
-    // replacing one that every device acked would throw the acks away
-    // (todo) could commit it in this table too, a device keeps the commits it took so rule 8 holds on a re-read
-    if let Some(next) = &parent.next
-        && progress(root, &parent, next)?.live.is_some()
-    {
-        return Err("the open checkpoint is ready, `commit` it first".into());
-    }
-    let table = checkpoint::open(&vault, &parent, &this.vault.cut())?;
-    let replaced = parent.next.is_some() && parent.next != table.next;
+    let cut = this.vault.cut();
+    let ready = match &parent.next {
+        Some(next) => progress(root, &parent, next)?.live,
+        None => None,
+    };
+    // replacing one every device acked would throw the acks away, so it commits in this table
+    let (table, opened) = match ready {
+        Some(live) => {
+            let t = checkpoint::commit(&vault, &parent, live, Some(&cut))?;
+            let reopened = t.next.is_some();
+            let gone = t.retired.len() - parent.retired.len();
+            (t, Opened::Committed { reopened, gone })
+        }
+        None => {
+            let t = checkpoint::open(&vault, &parent, &cut)?;
+            let replaced = parent.next.is_some() && parent.next != t.next;
+            (
+                t,
+                if replaced {
+                    Opened::Replaced
+                } else {
+                    Opened::Fresh
+                },
+            )
+        }
+    };
     let sigs = sign_with_secrets(
         &vault,
         &parent,
@@ -356,7 +396,7 @@ pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<
         &table.hash(&vault)?,
     )?;
     admit_table(root, &parent, &table, &sigs)?;
-    Ok(replaced)
+    Ok(opened)
 }
 
 // commit the open checkpoint, when every device that isn't revoked has acked the same manifest
@@ -394,7 +434,7 @@ pub(crate) fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res
         );
     }
     let live = progress.live.ok_or("the checkpoint can't commit yet")?;
-    let commit = checkpoint::commit(&vault, &table, live)?;
+    let commit = checkpoint::commit(&vault, &table, live, None)?;
     let gone = commit.retired.len() - table.retired.len();
     let hash = commit.hash(&vault)?;
     let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), printed, &hash)?;

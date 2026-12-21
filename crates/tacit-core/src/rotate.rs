@@ -113,10 +113,7 @@ pub fn rotate(inp: &RotateIn, rng: &mut impl CryptoRng) -> Result<Rotated> {
             .ok_or(Error::Malformed("revoking a device the table doesn't list"))?;
         d.state = DeviceState::Revoked;
     }
-    t.next = Some(Next {
-        ep: epoch,
-        cut: inp.cut.join(&t.floor.cut),
-    });
+    t.next = Some(Next::over(epoch, &inp.cut, &t.floor));
 
     if let Some(retyped) = inp.resplit {
         resplit(&mut t, inp, retyped, rng)?;

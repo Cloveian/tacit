@@ -1251,7 +1251,7 @@ mod tests {
 
     // an honest commit of the checkpoint `of` has open: the chunks named, and every device revoked in `of` moved to retired
     fn commit_of(of: &SlotTable, live: Vec<ObjectId>) -> SlotTable {
-        crate::checkpoint::commit(&VAULT, of, live).unwrap()
+        crate::checkpoint::commit(&VAULT, of, live, None).unwrap()
     }
 
     fn ack_of(t: &SlotTable, live: Vec<ObjectId>) -> Ack {

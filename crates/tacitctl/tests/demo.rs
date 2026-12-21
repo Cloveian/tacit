@@ -533,28 +533,7 @@ mod demo {
         // the device acks when it opens, and that open keeps the deleted login's files
         assert!(run(&["list", da], &pin).out.contains("keep"));
         assert_eq!(files("entries"), before);
-        // acked, so a second one would throw that away: commit first. replacing one that's still waiting on another device is lifecycle.rs's test
-        let ready = run(&["checkpoint", da], &ceremony);
-        assert!(
-            !ready.ok && ready.err.contains("commit"),
-            "{}{}",
-            ready.out,
-            ready.err
-        );
-        let before = files("entries");
-        let commit = run(&["commit", da], &ceremony);
-        assert!(commit.ok, "{}{}", commit.out, commit.err);
-        let list = run(&["list", da], &pin);
-        assert!(
-            list.out.contains("keep") && !list.out.contains("gone"),
-            "{}",
-            list.out
-        );
-        assert!(
-            files("entries") < before,
-            "the deleted login's files went with the commit"
-        );
-        // the next checkpoint and this device's ack of it mustn't make it refuse the commit it took (rule 8 holds when it's taken)
+        // acked, so a second checkpoint over a newer write commits it in the same table and opens the next one
         assert!(
             run(
                 &["add", da, "--title", "later", "--password", "three"],
@@ -562,14 +541,38 @@ mod demo {
             )
             .ok
         );
+        let before = files("entries");
+        let again = run(&["checkpoint", da], &ceremony);
+        assert!(
+            again.out.contains("committed in the same table"),
+            "{}{}",
+            again.out,
+            again.err
+        );
+        // the device takes the commit and acks the new one, and the next read still has it
+        assert!(run(&["list", da], &pin).ok);
+        let list = run(&["list", da], &pin);
+        assert!(
+            list.out.contains("keep") && list.out.contains("later") && !list.out.contains("gone"),
+            "{}{}",
+            list.out,
+            list.err
+        );
+        assert!(
+            files("entries") < before,
+            "the deleted login's files went with the commit"
+        );
+        let commit = run(&["commit", da], &ceremony);
+        assert!(commit.ok, "{}{}", commit.out, commit.err);
+        // over nothing newer, a ready one is just committed
         assert!(run(&["checkpoint", da], &ceremony).ok);
         assert!(run(&["list", da], &pin).ok);
-        let after = run(&["list", da], &pin);
+        let plain = run(&["checkpoint", da], &ceremony);
         assert!(
-            after.ok && after.out.contains("later"),
+            plain.out.contains("no new one opens"),
             "{}{}",
-            after.out,
-            after.err
+            plain.out,
+            plain.err
         );
         std::fs::remove_dir_all(&a).unwrap();
     }

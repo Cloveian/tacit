@@ -11,17 +11,20 @@ pub fn open(vault: &VaultId, parent: &SlotTable, cut: &Vv) -> Result<SlotTable> 
     t.ver += 1;
     t.parent = Some(parent.hash(vault)?);
     t.merged = None;
-    t.next = Some(Next {
-        ep: t.epoch,
-        cut: cut.join(&t.floor.cut),
-    });
+    t.next = Some(Next::over(t.epoch, cut, &t.floor));
     t.well_formed()?;
     Ok(t)
 }
 
 // commits the parent's open checkpoint with the `live` its acks name, retiring what the parent has revoked
 // thats only what was revoked when it opened while every revocation rotates. a device revoked later without one gets retired too, and a device holding the opener refuses that (todo)
-pub fn commit(vault: &VaultId, parent: &SlotTable, live: Vec<ObjectId>) -> Result<SlotTable> {
+// with `open` the same table opens the next one over that cut, none when nothing newer came in (same `next` again)
+pub fn commit(
+    vault: &VaultId,
+    parent: &SlotTable,
+    live: Vec<ObjectId>,
+    open: Option<&Vv>,
+) -> Result<SlotTable> {
     let next = parent
         .next
         .clone()
@@ -39,7 +42,9 @@ pub fn commit(vault: &VaultId, parent: &SlotTable, live: Vec<ObjectId>) -> Resul
     let gone: Vec<DeviceId> = revoked_ids(parent).collect();
     t.devices.retain(|d| !gone.contains(&d.id));
     t.retired.extend(gone);
-    t.next = None;
+    t.next = open
+        .map(|cut| Next::over(t.epoch, cut, &t.floor))
+        .filter(|n| Some(n) != parent.next.as_ref());
     t.well_formed()?;
     Ok(t)
 }

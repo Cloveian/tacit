@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use tacit_core::secret::Secret;
 use zeroize::Zeroizing;
 
-use crate::ceremony::{NewDevice, commit, make_device, open_checkpoint_on, recovered_keys, revoke};
+use crate::ceremony::{
+    NewDevice, Opened, commit, make_device, open_checkpoint_on, recovered_keys, revoke,
+};
 use crate::opening::{Open, open_pin, save};
 use crate::{Res, make_vault, put, store, write_vault};
 
@@ -414,5 +416,26 @@ fn a_device_that_acks_the_next_checkpoint_before_the_others_see_the_commit_still
     assert_eq!(w.open(0).unwrap().vault.table().ver, newest);
     w.settle().unwrap();
     w.same("after the second checkpoint").unwrap();
+    let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
+}
+
+#[test]
+fn a_checkpoint_that_commits_and_opens_in_one_table_keeps_every_device_in_step() {
+    let mut w = world("one-table").unwrap();
+    w.add(0, 1).unwrap();
+    w.settle().unwrap();
+    open_checkpoint_on(&w.open(0).unwrap(), &w.password, &w.printed).unwrap();
+    w.settle().unwrap();
+    w.add(0, 2).unwrap();
+    let opened = open_checkpoint_on(&w.open(0).unwrap(), &w.password, &w.printed).unwrap();
+    assert!(matches!(opened, Opened::Committed { reopened: true, .. }));
+    // device 0 takes it and acks the new one before the others see it, then reads the chain again
+    let newest = w.open(0).unwrap().vault.table().ver;
+    assert_eq!(w.open(0).unwrap().vault.table().ver, newest);
+    w.settle().unwrap();
+    w.same("after the commit that opened the next").unwrap();
+    commit(&w.dirs[0], &w.password, &w.printed).unwrap();
+    w.settle().unwrap();
+    w.same("after the second commit").unwrap();
     let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
 }

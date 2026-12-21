@@ -1,4 +1,4 @@
-// slot table chain of the test vectors: creation, enrolment, a rotation that revokes it, its commit, a new checkpoint
+// slot table chain of the test vectors: creation, enrolment, a rotation that revokes it, its commit, a new checkpoint and a second one forked beside it
 // fixed seeds, TACIT_WRITE_VECTORS=1 rewrites docs/spec/vectors/chain
 use std::fmt::Write as _;
 
@@ -29,6 +29,8 @@ type Files = Vec<(String, Vec<u8>)>;
 struct Built {
     // the five tables, in order, with the signatures each one carries
     tables: Vec<(SlotTable, Vec<TableSig>)>,
+    // a second checkpoint on table 4, besdie table 5
+    fork: (SlotTable, Vec<TableSig>),
 }
 
 fn keys_of(k: impl Fn(KeyKind) -> [u8; 32], ep: u64) -> Keys {
@@ -109,6 +111,8 @@ fn build_chain() -> Built {
     // and one more checkpoint opened on top of it
     let t5 = checkpoint::open(&VAULT, &t4, &Vv::new(vec![(A, 2)])).unwrap();
     let sigs5 = sign(&t4, &keys2, &t5);
+    let t5b = checkpoint::open(&VAULT, &t4, &Vv::new(vec![(A, 3)])).unwrap();
+    let sigs5b = sign(&t4, &keys2, &t5b);
 
     Built {
         tables: vec![
@@ -118,6 +122,7 @@ fn build_chain() -> Built {
             (t4, sigs4),
             (t5, sigs5),
         ],
+        fork: (t5b, sigs5b),
     }
 }
 
@@ -125,7 +130,7 @@ fn build() -> Files {
     let b = build_chain();
     let mut files: Files = Vec::new();
     let mut order = Vec::new();
-    for (t, sigs) in &b.tables {
+    for (t, sigs) in b.tables.iter().chain([&b.fork]) {
         let bytes = t.to_bytes(&VAULT).unwrap();
         let h = hex(&name(&bytes));
         for s in sigs {
@@ -137,7 +142,9 @@ fn build() -> Files {
     }
     let mut ex = String::new();
     writeln!(ex, "vault {}", hex(&VAULT)).unwrap();
+    let fork = order.pop().unwrap();
     writeln!(ex, "chain {}", order.join(" ")).unwrap();
+    writeln!(ex, "fork {fork}").unwrap();
     writeln!(ex, "revoked {}", hex(&B)).unwrap();
     files.push(("expect.txt".into(), ex.into_bytes()));
     files.sort();
@@ -215,6 +222,31 @@ mod tests {
         assert_eq!(
             chain.current().hash(&VAULT).unwrap(),
             b.tables[1].0.hash(&VAULT).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_second_checkpoint_on_table_4_is_kept_as_a_fork() {
+        let b = build_chain();
+        let first = b.tables[0].0.to_bytes(&VAULT).unwrap();
+        let next = b.tables[2].0.next.clone().unwrap();
+        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
+        chain.set_ack(Some(Ack {
+            next: next.hash().unwrap(),
+            live: vec![],
+        }));
+        for (t, sigs) in &b.tables[1..] {
+            chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap();
+        }
+        let (fork, sigs) = &b.fork;
+        assert_eq!(
+            chain.offer(&fork.to_bytes(&VAULT).unwrap(), sigs),
+            Ok(Offer::Accepted(Placement::Fork))
+        );
+        assert_eq!(chain.forks(), vec![fork.hash(&VAULT).unwrap()]);
+        assert_eq!(
+            chain.current().hash(&VAULT).unwrap(),
+            b.tables[4].0.hash(&VAULT).unwrap()
         );
     }
 }

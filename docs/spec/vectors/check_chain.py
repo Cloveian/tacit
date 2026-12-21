@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # reads docs/spec/vectors/chain without any Rust, against vault-format-2.md
-# checks: canonical CBOR named by hash, parent and ver links, signatures against the parent's signers and rule (rules 5 and 6), what each step changes
-# not covered: acks (rule 8), forks, FIDO signers. a failed check prints FAIL and the reason, exit 1
+# checks: canonical CBOR named by hash, parent and ver links, signatures against the parent's signers and rule (rules 5 and 6), what each step changes, the fork next to table 5
+# not covered: acks (rule 8), resolving a fork, FIDO signers. a failed check prints FAIL and the reason, exit 1
 # usage: python3 check_chain.py
 import os, sys
 
@@ -47,6 +47,8 @@ def main():
     assert len(order) == 5, "expect.txt chain has to list the five tables (creation, enrolment, rotation, commit, checkpoint)"
     assert len(set(order)) == 5, "a table is listed twice in expect.txt chain"
     revoked = bytes.fromhex(need(want, "revoked"))
+    fork = need(want, "fork")
+    assert fork not in order, "the fork is listed in the chain too"
     tables = {}
     for path, raw in read("tables"):
         t = canonical(raw, path)
@@ -58,8 +60,8 @@ def main():
         assert s["t"] == "table-sig" and s["vault"] == vault and s["kind"] == "ed25519", "not an ed25519 table-sig of this vault: " + path
         assert s["table"].hex() == path.split(os.sep)[0], "sig filed under another table: " + path
         sigs.setdefault(path.split(os.sep)[0], []).append(s)
-    assert sorted(tables) == sorted(order), "the tables on disk aren't the chain in expect.txt"
-    assert set(sigs) <= set(order), "signatures for a table that isn't in the chain"
+    assert sorted(tables) == sorted(order + [fork]), "the tables on disk aren't the chain and the fork in expect.txt"
+    assert set(sigs) <= set(order + [fork]), "signatures for a table that isn't in the chain or the fork"
     ok = [f"{len(tables)} tables and {sum(map(len, sigs.values()))} signatures are canonical and named by their hash"]
 
     # links
@@ -68,7 +70,9 @@ def main():
         assert chain[i]["parent"] == bytes.fromhex(order[i - 1]), f"parent of table {i + 1} isn't table {i}"
         assert chain[i]["ver"] == chain[i - 1]["ver"] + 1, f"ver of table {i + 1} isn't table {i}'s plus one"
     assert chain[0]["parent"] is None and chain[0]["ver"] == 1, "the first table has a parent or isn't ver 1"
-    ok.append("the tables link by parent hash, ver counts up from 1")
+    f = tables[fork]
+    assert f["parent"] == bytes.fromhex(order[3]) and f["ver"] == chain[3]["ver"] + 1, "the fork isn't a child of table 4"
+    ok.append("the tables link by parent hash, ver counts up from 1, the fork hangs off table 4")
 
     def verify(sig, signer, h):
         try:
@@ -77,12 +81,12 @@ def main():
             raise AssertionError(f"signature {sig['signer'].hex()} on table {h} doesn't verify") from None
 
     # rules 5 and 6. a device would ignroe junk next to a good set, the vector has none so a bad signature is an error here
-    for i in range(1, 5):
-        parent, cur, h = chain[i - 1], chain[i], order[i]
+    steps = [(chain[i - 1], chain[i], order[i], f"table {i + 1}") for i in range(1, 5)] + [(chain[3], f, fork, "the fork")]
+    for parent, cur, h, which in steps:
         by_id = {s["id"]: s for s in parent["signers"]}
         signed = {}
         for sig in sigs.get(h, []):
-            assert sig["signer"] in by_id or any(s["id"] == sig["signer"] for s in cur["signers"]), f"signature on table {i + 1} from a signer nobody lists"
+            assert sig["signer"] in by_id or any(s["id"] == sig["signer"] for s in cur["signers"]), f"signature on {which} from a signer nobody lists"
             signed[sig["signer"]] = sig
         pw, recovery = False, set()
         for sid, sig in signed.items():
@@ -94,16 +98,16 @@ def main():
                 else:
                     assert signer["kind"] == "recovery-key", "a signer kind this check doesn't read: " + signer["kind"]
                     recovery.add(signer["factor"])
-        assert satisfied(parent["rule"], pw, recovery), f"table {i + 1} isn't signed by an element of its parent's rule (rule 5)"
+        assert satisfied(parent["rule"], pw, recovery), f"{which} isn't signed by an element of its parent's rule (rule 5)"
         for signer in cur["signers"]:
             if signer["id"] not in by_id:
-                assert signer["id"] in signed, f"table {i + 1} adds signer {signer['id'].hex()} that didn't sign it (rule 6)"
+                assert signer["id"] in signed, f"{which} adds signer {signer['id'].hex()} that didn't sign it (rule 6)"
                 verify(signed[signer["id"]], signer, h)
         new_pw = [s for s in cur["signers"] if s["kind"] == "password"]
         if cur["epoch"] > parent["epoch"]:
-            assert len(new_pw) == 1 and new_pw[0]["id"] not in by_id, f"table {i + 1} raises epoch without replacing the password signer"
+            assert len(new_pw) == 1 and new_pw[0]["id"] not in by_id, f"{which} raises epoch without replacing the password signer"
         else:
-            assert new_pw == [s for s in parent["signers"] if s["kind"] == "password"], f"table {i + 1} changes the password signer without a rotation"
+            assert new_pw == [s for s in parent["signers"] if s["kind"] == "password"], f"{which} changes the password signer without a rotation"
     ok.append("every table is signed by an element of its parent's rule, signers new in it signed it too")
 
     t1, t2, t3, t4, t5 = chain
@@ -122,7 +126,10 @@ def main():
     assert [e["n"] for e in t4["epochs"]] == list(range(t4["floor"]["ep"], t4["epoch"] + 1)), "table 4's epochs aren't exactly floor.ep up"
     # a checkpoint opened on top
     assert t5["floor"] == t4["floor"] and t5["next"]["ep"] == t5["epoch"] and t5["retired"] == t4["retired"], "table 5 isn't a checkpoint opened on table 4"
-    ok.append("enrolment, rotation with a revocation, commit and a new checkpoint change exactly what the spec says")
+    # the fork: another checkpoint on table 4, over a different cut than table 5's
+    assert f["floor"] == t4["floor"] and f["next"]["ep"] == f["epoch"] and f["retired"] == t4["retired"], "the fork isn't a checkpoint opened on table 4"
+    assert f["next"] != t5["next"], "the fork opens the same checkpoint as table 5"
+    ok.append("enrolment, rotation with a revocation, commit and a new checkpoint change exactly what the spec says, and the fork is a second checkpoint on table 4")
     print("\n".join("ok: " + x for x in ok))
 
 

@@ -69,11 +69,11 @@ PIN entry uses salted, parameter-encrypted TPM sessions, because sniffing the bu
 
 #### TPM lockout policy
 
-The lockout policy belongs to the OS. It is TPM-wide and controlled by whoever holds lockout authorisation. Setup reads the maximum tries and recovery time, and sets the minimum PIN length so that exhausting the PIN space takes years. On the firmware TPM tried (32 tries, then one every 2 hours) that's 4,412 guesses in the first year, so 4 *dih*gits last about 2.3 years and 6 digits about 228.
+The lockout policy belongs to the OS. It is TPM-wide and controlled by whoever holds lockout authorisation. Setup reads the maximum tries and recovery time, and sets the minimum PIN length so that exhausting the PIN space takes years, probably 10, but not sure (todo). On the firmware TPM tried (32 tries, then one every 2 hours) that's 4,412 guesses in the first year, so 4 *dih*gits last about 2.3 years and 6 *dih*gits about 228.
 
 A wrong PIN is only forgiven with time, not by a right one, and while the TPM is locked out the right PIN fails too, so the device + PIN slot is out until a try comes back and the other slots have to do. The count is TPM-wide, so any program that can reach the TPM can also use the tries up on purpose and lock out every PIN on the machine, Tacit's and any disk-unlock PIN alike.
 
-If lockout authorisation is empty, which is common on Linux (though it was set on the one Linux machine tried), anyone with TPM access can reset the lockout. Setup then treats guessing as unlimited and requires a password-strength PIN or a security key instead.
+If lockout authorisation is empty, which is common on Linux (though it was set on the one Linux machine tried), anyone with TPM access can reset the lockout. The same goes for a lockout interval of 0, which turns the protection off. Setup then treats guessing as unlimited and requires a password-strength PIN or a security key instead. Password strength there is probably 12 characters, but not sure (todo).
 
 #### Device + PIN on Android
 

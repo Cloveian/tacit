@@ -73,6 +73,19 @@ pub struct Lockout {
     pub auth_set: bool,
 }
 
+impl Lockout {
+    // years for someone with the TPM to themselves to try every PIN of `len` symbols from `alphabet`, max_tries then one per interval
+    // None when guessing is unlimited, no lockout password or no interval
+    pub fn years_to_try_all(&self, alphabet: u32, len: u32) -> Option<f64> {
+        if !self.auth_set || self.interval == 0 {
+            return None;
+        }
+        let per_year = 365.0 * 86_400.0 / f64::from(self.interval);
+        let all = f64::from(alphabet).powf(f64::from(len));
+        Some((all - f64::from(self.max_tries)).max(0.0) / per_year)
+    }
+}
+
 pub struct Tpm {
     ctx: Context,
 }
@@ -235,5 +248,36 @@ impl Tpm {
             Err(e) => Err(e.into()),
         };
         flushed(&mut self.ctx, SessionHandle::from(session).into(), out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lockout(max_tries: u32, interval: u32, auth_set: bool) -> Lockout {
+        Lockout {
+            max_tries,
+            interval,
+            recovery: 86_400,
+            counter: 0,
+            in_lockout: false,
+            auth_set,
+        }
+    }
+
+    #[test]
+    fn the_firmware_tpm_tried_holds_4_digits_2_years_and_6_digits_228() {
+        let l = lockout(32, 7200, true);
+        let four = l.years_to_try_all(10, 4).unwrap();
+        let six = l.years_to_try_all(10, 6).unwrap();
+        assert!((2.2..2.3).contains(&four), "{four}");
+        assert!((228.0..229.0).contains(&six), "{six}");
+    }
+
+    #[test]
+    fn without_a_lockout_password_or_an_interval_nothing_limits_guessing() {
+        assert_eq!(lockout(32, 7200, false).years_to_try_all(10, 8), None);
+        assert_eq!(lockout(32, 0, true).years_to_try_all(10, 8), None);
     }
 }

@@ -899,14 +899,25 @@ mod demo {
         let d = dir("tpm");
         let dir = d.to_str().unwrap();
         let tpm = ("TACIT_TPM", tcti.as_str());
-        let init = run(
+        // swtpm starts with no lockout password
+        let short = run(
             &["init", dir, "--no-confirm"],
             &[tpm, ("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(
+            !short.ok && short.err.contains("like a password"),
+            "{}",
+            short.err
+        );
+        let long = "a long tpm pin";
+        let init = run(
+            &["init", dir, "--no-confirm"],
+            &[tpm, ("TACIT_PIN", long), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(init.ok, "{}", init.err);
         assert!(d.join("local/device.tpm").exists() && !d.join("local/device.key").exists());
 
-        let pin = [tpm, ("TACIT_PIN", PIN)];
+        let pin = [tpm, ("TACIT_PIN", long)];
         let add = run(
             &["add", dir, "--title", "bank", "--password", "hunter2"],
             &pin,
@@ -922,7 +933,7 @@ mod demo {
             &["list", dir],
             &[
                 ("TACIT_TPM", "swtpm:host=127.0.0.1,port=1"),
-                ("TACIT_PIN", PIN),
+                ("TACIT_PIN", long),
             ],
         );
         assert!(!elsewhere.ok);

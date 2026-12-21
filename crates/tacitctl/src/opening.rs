@@ -138,6 +138,25 @@ pub(crate) fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
     Start::Device(acked.and_then(|s| s.ack.clone()))
 }
 
+// own_start for a ceremony with no device key at hand: only summaries signed with the key its anchor table lists count, so a planted one can't move its ack
+pub(crate) fn device_start(root: &Path, vault: &VaultId, device: &DeviceId) -> Res<Start> {
+    let anchor = device::read_anchor(root)?;
+    let first = store::read_tables(root, vault)?
+        .into_iter()
+        .find(|t| t.hash(vault).is_ok_and(|h| h == anchor))
+        .ok_or("the table this device started from isn't here")?;
+    // a prune point anchor still lists it, the anchor only moves up while the device holds the current epoch
+    let pk = first
+        .devices
+        .iter()
+        .find(|d| d.id == *device)
+        .map(|d| d.sign)
+        .ok_or("this device isn't in the table it started from")?;
+    let mut summaries = store::read_summaries(root, vault)?;
+    summaries.retain(|s| s.dev != *device || s.verify(vault, &pk).is_ok());
+    Ok(own_start(&summaries, device))
+}
+
 pub(crate) fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
     let mut tables = Vec::new();
     for t in store::read_tables(root, vault)? {
@@ -382,4 +401,50 @@ fn tidy(o: &Open) -> Res<()> {
 pub(crate) fn save(o: &Open, e: &Entry) -> Res<()> {
     device::write_counter(&o.root, o.vault.counter())?;
     store::write_entry(&o.root, &o.vault.id(), e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tacit_core::secret::Secret;
+    use tacit_core::summary::Ack;
+
+    #[test]
+    fn a_summary_planted_under_this_devices_id_doesnt_move_its_ack() {
+        let root = std::env::temp_dir().join(format!("tacitctl-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (vault, made) = crate::make_vault(&root, b"1234", b"password", None).unwrap();
+        crate::write_vault(&root, &vault, &made).unwrap();
+        let (_, device) = device::ids(&root).unwrap();
+        let own = Ack {
+            next: [5; 32],
+            live: vec![],
+        };
+        let sign = Local::load(&root).unwrap().unlock(b"1234").unwrap().sign;
+        let s = Summary::sign(&sign, &vault, device, 1, [0; 32], Some(own.clone()), 0).unwrap();
+        store::write_summary(&root, &vault, &s).unwrap();
+        let planted = Ack {
+            next: [7; 32],
+            live: vec![],
+        };
+        let s = Summary::sign(
+            &Secret::new([9; 32]),
+            &vault,
+            device,
+            99,
+            [0; 32],
+            Some(planted.clone()),
+            0,
+        )
+        .unwrap();
+        store::write_summary(&root, &vault, &s).unwrap();
+        // read unchecked it would be this device's latest ack
+        let all = store::read_summaries(&root, &vault).unwrap();
+        assert!(matches!(own_start(&all, &device), Start::Device(Some(a)) if a == planted));
+        assert!(matches!(
+            device_start(&root, &vault, &device).unwrap(),
+            Start::Device(Some(a)) if a == own
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

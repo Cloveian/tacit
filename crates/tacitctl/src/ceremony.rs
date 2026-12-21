@@ -21,7 +21,7 @@ use tacit_core::words;
 use zeroize::Zeroizing;
 
 use crate::opening::{
-    Open, Start, current_table, freeze_to_floor, load_entries, open_device, own_start, save,
+    Open, Start, current_table, device_start, freeze_to_floor, load_entries, open_device, save,
 };
 use crate::{Opts, Res, device, hex, is_free, store, term};
 
@@ -56,7 +56,7 @@ pub(crate) fn recovered_keys(
     let start = if newest {
         Start::Newest
     } else {
-        own_start(&store::read_summaries(root, &vault_id)?, &device)
+        device_start(root, &vault_id, &device)?
     };
     let table = current_table(root, &vault_id, &start)?;
     let sk = recovery_slot_key(&table, &vault_id, printed, password)
@@ -340,7 +340,7 @@ fn admit_table(root: &Path, parent: &SlotTable, table: &SlotTable, sigs: &[Table
     let (vault, device) = device::ids(root)?;
     let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
     // with this device's own ack, so a commit gets the same check the other devices will make
-    if let Start::Device(ack) = own_start(&store::read_summaries(root, &vault)?, &device) {
+    if let Start::Device(ack) = device_start(root, &vault, &device)? {
         chain.set_ack(ack);
     }
     if !matches!(

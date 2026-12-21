@@ -37,7 +37,7 @@ use crate::ceremony::{
 };
 use crate::device::Local;
 use crate::login::FIELDS;
-use crate::opening::{Open, load_chain, open_device, own_start, save};
+use crate::opening::{Open, device_start, load_chain, open_device, save};
 use crate::rng::SysRng;
 
 pub type Res<T> = Result<T, Box<dyn Error>>;
@@ -448,7 +448,7 @@ fn checkpoint_due(root: &Path, vault: &Vault) -> Res<bool> {
         return Ok(false);
     }
     let (vault_id, device) = device::ids(root)?;
-    let start = own_start(&store::read_summaries(root, &vault_id)?, &device);
+    let start = device_start(root, &vault_id, &device)?;
     let chain = load_chain(root, &vault_id, &start)?;
     Ok(Retirable::of(vault, &chain)?.due(trigger::DEFAULT_LIMIT))
 }

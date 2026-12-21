@@ -168,11 +168,24 @@ mod tests {
         crate::testutil::sync_vector_dir(&dir(), &build());
     }
 
+    // anchored at table 1, as the device that made the vault
+    fn anchored(b: &Built) -> Chain {
+        Chain::anchor(&VAULT, &b.tables[0].0.to_bytes(&VAULT).unwrap()).unwrap()
+    }
+
+    // this device's ack of the checkpoint the rotation opened, the one table 4 commits
+    fn ack_of_3(b: &Built) -> Ack {
+        let next = b.tables[2].0.next.as_ref().unwrap();
+        Ack {
+            next: next.hash().unwrap(),
+            live: vec![],
+        }
+    }
+
     #[test]
     fn a_chain_takes_every_table_in_order_and_the_commit_needs_the_ack() {
         let b = build_chain();
-        let first = b.tables[0].0.to_bytes(&VAULT).unwrap();
-        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
+        let mut chain = anchored(&b);
         let offer = |chain: &mut Chain, i: usize| {
             let (t, sigs) = &b.tables[i];
             chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap()
@@ -181,11 +194,7 @@ mod tests {
         assert_eq!(offer(&mut chain, 2), Offer::Accepted(Placement::Current));
         // the commit waits for this device's ack of the checkpoint the rotation opened, then goes in
         assert!(matches!(offer(&mut chain, 3), Offer::Waiting(_)));
-        let next = b.tables[2].0.next.clone().unwrap();
-        chain.set_ack(Some(Ack {
-            next: next.hash().unwrap(),
-            live: vec![],
-        }));
+        chain.set_ack(Some(ack_of_3(&b)));
         assert_eq!(offer(&mut chain, 3), Offer::Accepted(Placement::Current));
         assert_eq!(offer(&mut chain, 4), Offer::Accepted(Placement::Current));
         assert!(chain.is_revoked(&B));
@@ -195,16 +204,10 @@ mod tests {
     #[test]
     fn the_tables_in_any_order_end_at_the_same_current_and_a_missing_signature_holds_one_back() {
         let b = build_chain();
-        let first = b.tables[0].0.to_bytes(&VAULT).unwrap();
         let last = b.tables[4].0.hash(&VAULT).unwrap();
-        let next = b.tables[2].0.next.clone().unwrap();
-        let ack = Ack {
-            next: next.hash().unwrap(),
-            live: vec![],
-        };
         // newest first, 5 passes
-        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
-        chain.set_ack(Some(ack.clone()));
+        let mut chain = anchored(&b);
+        chain.set_ack(Some(ack_of_3(&b)));
         for _ in 0..5 {
             for (t, sigs) in b.tables[1..].iter().rev() {
                 chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap();
@@ -213,8 +216,8 @@ mod tests {
         assert_eq!(chain.current().hash(&VAULT).unwrap(), last);
 
         // table 3 missing a signature stays out, and so does everything after it
-        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
-        chain.set_ack(Some(ack));
+        let mut chain = anchored(&b);
+        chain.set_ack(Some(ack_of_3(&b)));
         for (n, (t, sigs)) in b.tables.iter().enumerate().skip(1) {
             let sigs = if n == 2 { &sigs[1..] } else { sigs };
             chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap();
@@ -228,13 +231,8 @@ mod tests {
     #[test]
     fn the_second_checkpoint_on_table_4_is_kept_as_a_fork() {
         let b = build_chain();
-        let first = b.tables[0].0.to_bytes(&VAULT).unwrap();
-        let next = b.tables[2].0.next.clone().unwrap();
-        let mut chain = Chain::anchor(&VAULT, &first).unwrap();
-        chain.set_ack(Some(Ack {
-            next: next.hash().unwrap(),
-            live: vec![],
-        }));
+        let mut chain = anchored(&b);
+        chain.set_ack(Some(ack_of_3(&b)));
         for (t, sigs) in &b.tables[1..] {
             chain.offer(&t.to_bytes(&VAULT).unwrap(), sigs).unwrap();
         }

@@ -16,7 +16,7 @@ use crate::rotate::{RotateIn, rotate};
 use crate::secret::Secret;
 use crate::setup::{Setup, SetupIn, setup};
 use crate::summary::{Ack, Summary};
-use crate::table::{Floor, Next, SlotTable};
+use crate::table::{Next, SlotTable};
 use crate::tablesig::{TableSig, public_key};
 use crate::testutil::Fixed;
 use crate::trigger::Retirable;
@@ -214,13 +214,7 @@ fn two_devices_open_ack_commit_and_prune_a_checkpoint_and_stay_in_step() {
     assert_eq!(progress.live.as_ref(), Some(&ack.live));
 
     // the commit moves the floor, each device checks it against its own ack
-    let mut commit = child(&open);
-    commit.floor = Floor {
-        ep: next.ep,
-        cut: next.cut.clone(),
-        live: progress.live.unwrap(),
-    };
-    commit.next = None;
+    let commit = crate::checkpoint::commit(&VAULT, &open, progress.live.unwrap()).unwrap();
     let (bytes, sigs) = admin(&p, &open, &commit);
     let mut other = commit.clone();
     other.floor.live.clear();
@@ -354,13 +348,7 @@ fn a_device_that_missed_the_delete_holds_the_commit_up_until_it_has_it() {
     let ready = p.peers_a.progress(&open, &next).unwrap();
     assert!(ready.blocking.is_empty());
 
-    let mut commit = child(&open);
-    commit.floor = Floor {
-        ep: next.ep,
-        cut: next.cut.clone(),
-        live: ready.live.unwrap(),
-    };
-    commit.next = None;
+    let commit = crate::checkpoint::commit(&VAULT, &open, ready.live.unwrap()).unwrap();
     let (bytes, sigs) = admin(&p, &open, &commit);
     let chunks = p.a.manifest(&next).unwrap();
     for (c, v) in [(&mut p.chain_a, &mut p.a), (&mut p.chain_b, &mut p.b)] {
@@ -429,13 +417,7 @@ fn a_checkpoint_that_never_committed_is_replaced_and_only_the_new_one_commits() 
     let ready = p.peers_a.progress(&second, &next).unwrap();
     assert!(ready.blocking.is_empty());
 
-    let mut commit = child(&second);
-    commit.floor = Floor {
-        ep: next.ep,
-        cut: next.cut.clone(),
-        live: ready.live.unwrap(),
-    };
-    commit.next = None;
+    let commit = crate::checkpoint::commit(&VAULT, &second, ready.live.unwrap()).unwrap();
     p.chain_a.set_ack(Some(ack));
     let mut stale = commit.clone();
     stale.floor.cut = old.cut.clone();
@@ -523,16 +505,7 @@ fn revoking_a_device_rotates_the_keys_and_the_commit_after_it_retires_the_device
     );
 
     // the commit retires b, signed by the table that rotated (its password signer is the new one)
-    let mut commit = child(&rot.table);
-    commit.floor = Floor {
-        ep: next.ep,
-        cut: next.cut.clone(),
-        live: progress.live.unwrap(),
-    };
-    commit.next = None;
-    commit.epochs.retain(|e| e.n >= next.ep);
-    commit.devices.retain(|d| d.id != B);
-    commit.retired.push(B);
+    let commit = crate::checkpoint::commit(&VAULT, &rot.table, progress.live.unwrap()).unwrap();
     let hash = commit.hash(&VAULT).unwrap();
     let sigs = sign_with_secrets(
         &VAULT,

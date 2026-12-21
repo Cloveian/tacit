@@ -493,7 +493,7 @@ impl Chain {
     }
 }
 
-fn revoked_ids(t: &SlotTable) -> impl Iterator<Item = DeviceId> + '_ {
+pub(crate) fn revoked_ids(t: &SlotTable) -> impl Iterator<Item = DeviceId> + '_ {
     t.devices
         .iter()
         .filter(|d| d.state == DeviceState::Revoked)
@@ -1227,19 +1227,7 @@ mod tests {
 
     // an honest commit of the checkpoint `of` has open: the chunks named, and every device revoked in `of` moved to retired
     fn commit_of(of: &SlotTable, live: Vec<ObjectId>) -> SlotTable {
-        let n = of.next.clone().unwrap();
-        let mut t = child(of);
-        t.floor = crate::table::Floor {
-            ep: n.ep,
-            cut: n.cut,
-            live,
-        };
-        t.epochs.retain(|e| e.n >= n.ep);
-        t.next = None;
-        let gone: Vec<DeviceId> = revoked_ids(of).collect();
-        t.devices.retain(|d| !gone.contains(&d.id));
-        t.retired.extend(gone);
-        t
+        crate::checkpoint::commit(&VAULT, of, live).unwrap()
     }
 
     fn ack_of(t: &SlotTable, live: Vec<ObjectId>) -> Ack {

@@ -1,8 +1,9 @@
-// the table that opens a checkpoint with no rotation: the same keys, a `next` at the current epoch
-use crate::error::Result;
-use crate::object::VaultId;
-use crate::table::{Next, SlotTable};
-use crate::vv::Vv;
+// the tables that open a checkpoint with no rotation (same keys, a `next` at the current epoch) and commit one
+use crate::chain::revoked_ids;
+use crate::error::{Error, Result};
+use crate::object::{ObjectId, VaultId};
+use crate::table::{Floor, Next, SlotTable};
+use crate::vv::{DeviceId, Vv};
 
 // `cut` is what the opening device has merged. replaces an open one that never committed, and a `next` that comes out the same keeps its acks
 pub fn open(vault: &VaultId, parent: &SlotTable, cut: &Vv) -> Result<SlotTable> {
@@ -14,6 +15,31 @@ pub fn open(vault: &VaultId, parent: &SlotTable, cut: &Vv) -> Result<SlotTable> 
         ep: t.epoch,
         cut: cut.join(&t.floor.cut),
     });
+    t.well_formed()?;
+    Ok(t)
+}
+
+// commits the parent's open checkpoint with the `live` its acks name, retiring what the parent has revoked
+// thats only what was revoked when it opened while every revocation rotates. a device revoked later without one gets retired too, and a device holding the opener refuses that (todo)
+pub fn commit(vault: &VaultId, parent: &SlotTable, live: Vec<ObjectId>) -> Result<SlotTable> {
+    let next = parent
+        .next
+        .clone()
+        .ok_or(Error::Malformed("no checkpoint is open"))?;
+    let mut t = parent.clone();
+    t.ver += 1;
+    t.parent = Some(parent.hash(vault)?);
+    t.merged = None;
+    t.floor = Floor {
+        ep: next.ep,
+        cut: next.cut,
+        live,
+    };
+    t.epochs.retain(|e| e.n >= next.ep);
+    let gone: Vec<DeviceId> = revoked_ids(parent).collect();
+    t.devices.retain(|d| !gone.contains(&d.id));
+    t.retired.extend(gone);
+    t.next = None;
     t.well_formed()?;
     Ok(t)
 }

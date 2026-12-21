@@ -12,7 +12,7 @@ use tacit_core::peers::{Peers, Progress};
 use tacit_core::rotate::{RotateIn, rotate};
 use tacit_core::secret::Secret;
 use tacit_core::slot::SlotKind;
-use tacit_core::table::{DeviceState, Floor, Next, SlotTable};
+use tacit_core::table::{DeviceState, Next, SlotTable};
 use tacit_core::tablesig::TableSig;
 use tacit_core::tablesig::public_key;
 use tacit_core::vault::Vault;
@@ -300,13 +300,17 @@ pub(crate) fn rotation(
 
 // the table goes through the same check the other devices make, then it and its signatures are written
 fn admit_table(root: &Path, parent: &SlotTable, table: &SlotTable, sigs: &[TableSig]) -> Res<()> {
-    let (vault, _) = device::ids(root)?;
+    let (vault, device) = device::ids(root)?;
     let mut chain = Chain::anchor(&vault, &parent.to_bytes(&vault)?)?;
+    // with this device's own ack, so a commit gets the same check the other devices will make
+    if let Start::Device(ack) = own_start(&store::read_summaries(root, &vault)?, &device) {
+        chain.set_ack(ack);
+    }
     if !matches!(
         chain.offer(&table.to_bytes(&vault)?, sigs)?,
         Offer::Accepted(_)
     ) {
-        return Err("the password and keys don't satisfy the admin rule".into());
+        return Err("the table doesn't pass: the password and keys don't satisfy the admin rule, or a commit's acks aren't all in".into());
     }
     store::write_table(root, &vault, table)?;
     for s in sigs {
@@ -335,6 +339,7 @@ pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<
     let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
     let vault = this.vault.id();
     // replacing one that every device acked would throw the acks away
+    // and it isnt committed in this table, since once a device acks the new `next`, re-readign the chain from an anchor below the commit refuses it (rule 8, todo)
     if let Some(next) = &parent.next
         && progress(root, &parent, next)?.live.is_some()
     {
@@ -389,44 +394,10 @@ pub(crate) fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res
         );
     }
     let live = progress.live.ok_or("the checkpoint can't commit yet")?;
-    let mut commit = table.clone();
-    commit.ver += 1;
-    commit.parent = Some(table.hash(&vault)?);
-    commit.floor = Floor {
-        ep: next.ep,
-        cut: next.cut.clone(),
-        live,
-    };
-    commit.next = None;
-    commit.epochs.retain(|e| e.n >= next.ep);
-    // the devices revoked when this checkpoint opened leave the table for `retired`
-    let gone: Vec<DeviceId> = table
-        .devices
-        .iter()
-        .filter(|d| d.state == DeviceState::Revoked)
-        .map(|d| d.id)
-        .collect();
-    commit.devices.retain(|d| !gone.contains(&d.id));
-    commit.retired.extend(gone.iter().copied());
-    commit.well_formed()?;
+    let commit = checkpoint::commit(&vault, &table, live)?;
+    let gone = commit.retired.len() - table.retired.len();
     let hash = commit.hash(&vault)?;
     let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), printed, &hash)?;
-    // the same check the other devices will make, with this device's own ack
-    let mut chain = Chain::anchor(&vault, &table.to_bytes(&vault)?)?;
-    if let Start::Device(ack) =
-        own_start(&store::read_summaries(root, &vault)?, &device::ids(root)?.1)
-    {
-        chain.set_ack(ack);
-    }
-    if !matches!(
-        chain.offer(&commit.to_bytes(&vault)?, &sigs)?,
-        Offer::Accepted(_)
-    ) {
-        return Err("the commit doesn't pass the rules yet".into());
-    }
-    store::write_table(root, &vault, &commit)?;
-    for s in &sigs {
-        store::write_sig(root, &vault, s)?;
-    }
-    Ok((next.ep, gone.len()))
+    admit_table(root, &table, &commit, &sigs)?;
+    Ok((next.ep, gone))
 }

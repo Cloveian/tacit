@@ -21,6 +21,7 @@ AAGUID = bytes(16)
 CAP_WINK, CAP_CBOR, CAP_NMSG = 0x01, 0x04, 0x08
 creds = {}  # credential id -> (rp id, private key, user)
 counter = 0
+pending = []  # what GetNextAssertion hands out after a GetAssertion with no allow list: (credential id, rp id, cdh, flags)
 UV = "--uv" in sys.argv[1:]
 
 
@@ -97,25 +98,38 @@ def get_assertion(p):
         return 0x2E, None  # NO_CREDENTIALS
     up = opts.get("up", True)
     cid = found[0]
-    _, key, user = creds[cid]
     if up:
         log(f"  user presence granted: sign in to {rp_id}")
         counter += 1
     else:
         log(f"  silent check (up=false) for {rp_id}")
     flags = (0x01 if up else 0) | uv_flag(opts)
-    auth = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + struct.pack(">I", counter)
-    sig = key.sign(auth + cdh, ec.ECDSA(hashes.SHA256()))
-    out = {1: {"type": "public-key", "id": cid}, 2: auth, 3: sig}
-    if user and not allow:
-        out[4] = user
-    if len(found) > 1:
+    # with an allow list the key answers for the first match only, the rest is for an account picker
+    pending[:] = [] if allow else [(c, rp_id, cdh, flags) for c in found[1:]]
+    out = assertion(cid, rp_id, cdh, flags, not allow)
+    if pending:
         out[5] = len(found)
     return 0, out
 
 
-CTAP = {0x04: lambda p: (0, get_info()), 0x01: make_credential, 0x02: get_assertion}
-NAMES = {0x01: "MakeCredential", 0x02: "GetAssertion", 0x04: "GetInfo", 0x06: "ClientPIN", 0x07: "Reset", 0x0B: "Selection"}
+def get_next_assertion(_):
+    if not pending:
+        return 0x30, None  # NOT_ALLOWED
+    log("  next credential, under the same touch")
+    return 0, assertion(*pending.pop(0), True)
+
+
+def assertion(cid, rp_id, cdh, flags, with_user):
+    _, key, user = creds[cid]
+    auth = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + struct.pack(">I", counter)
+    out = {1: {"type": "public-key", "id": cid}, 2: auth, 3: key.sign(auth + cdh, ec.ECDSA(hashes.SHA256()))}
+    if user and with_user:
+        out[4] = user
+    return out
+
+
+CTAP = {0x04: lambda p: (0, get_info()), 0x01: make_credential, 0x02: get_assertion, 0x08: get_next_assertion}
+NAMES = {0x01: "MakeCredential", 0x02: "GetAssertion", 0x04: "GetInfo", 0x06: "ClientPIN", 0x07: "Reset", 0x08: "GetNextAssertion", 0x0B: "Selection"}
 
 
 def cbor_cmd(data):

@@ -1,4 +1,4 @@
-# cargo-fuzz targets for tacit-core. on a stable toolchain: sh fuzz/seeds.sh, then RUSTC_BOOTSTRAP=1 cargo fuzz run decode
+# cargo-fuzz targets for tacit-core. on a stable toolchain: sh fuzz/seeds.sh, then RUSTC_BOOTSTRAP=1 cargo fuzz run decode (or chain)
 # Cargo.lock starts as a copy of the root one, so the fuzzed dependencies are the shipped versions
 [package]
 name = "tacit-core-fuzz"
@@ -20,6 +20,13 @@ tacit-core = { path = "../crates/tacit-core" }
 [[bin]]
 name = "decode"
 path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain"
+path = "fuzz_targets/chain.rs"
 test = false
 doc = false
 bench = false

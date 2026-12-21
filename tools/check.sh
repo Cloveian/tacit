@@ -9,6 +9,7 @@ cargo-clippy clippy --workspace --all-targets --all-features -- -D warnings
 cargo-clippy clippy -p tacitctl --all-targets -- -D warnings
 cargo test --workspace --all-features
 # the fuzz crate is its own workspace, this only makes sure it still builds against the core
+cargo-fmt --manifest-path fuzz/Cargo.toml --check
 cargo check --quiet --manifest-path fuzz/Cargo.toml
 python3 tools/check_deps.py
 python3 -I docs/spec/vectors/check_composite.py

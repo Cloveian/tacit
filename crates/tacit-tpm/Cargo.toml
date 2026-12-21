@@ -1,0 +1,15 @@
+[package]
+name = "tacit-tpm"
+description = "a secret sealed to a TPM behind a PIN, through salted sessions, for the device + PIN slot on Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# links the system tpm2-tss (libtss2-dev on Debian and Ubuntu, tpm2-tss on Arch). the tests run on swtpm and skip without it
+[dependencies]
+tss-esapi = "7.7.0"
+zeroize = "1.9.2"

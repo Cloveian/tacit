@@ -41,6 +41,7 @@ It needs the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` at the 
 |---|---|---|
 | `tacit-core` | The shared Rust core: vault format, unlocking, sync and recovery | Works, unaudited. Sync is copying files for now, there's no relay yet |
 | `tacit-wasm` | `tacit-core` built for the browser, used by the demo site in `web/` | Works |
+| `tacit-tpm` | Seals a device's key to its TPM behind a PIN, for `tacitd` on Linux | Works on swtpm and one firmware TPM, nothing uses it yet |
 | `tacitd` | Desktop daemon for Linux and Windows: the vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), and an NFC bridge for security keys on Linux | Planned |
 | `tacit-uhid` | A small root-owned Linux helper that only creates the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Planned |
 | `tacitctl` | Command-line client. Today it works on a vault directory directly. Later it talks to `tacitd` over the same socket API any other frontend can use | Works, no daemon yet |

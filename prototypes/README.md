@@ -12,7 +12,7 @@ Tried on swtpm 0.10.2 (so the lockout could be tripped freely) and, for the harm
 - With those numbers a guesser gets 32 + 4,380 PINs in the first year, so 4 digits are all tried in about 2.3 years and 6 digits in about 228.
 - `/dev/tpmrm0` is `root:tss`, mode 0660, and nothing gives it to the logged-in user (no `uaccess` rule), so a `tacitd` running as you needs the `tss` group or a rule of its own.
 
-Not tried: the same on Windows (TBS, whether a normal process can make DA-protected objects, whether Hello and BitLocker share the counter), and the calls from Rust (`tss-esapi`) instead of the command line tools.
+Not tried: the same on Windows (TBS, whether a normal process can make DA-protected objects, whether Hello and BitLocker share the counter). The calls from Rust are in `crates/tacit-tpm`, with the same checks as tests on swtpm (the bus one through a TCP relay, since `tss-esapi` can't load the pcap tcti).
 
 ## A virtual security key on Linux (`uhid/`), 2026-12-20
 

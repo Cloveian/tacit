@@ -17,11 +17,13 @@ async function reg() {
   return "registered";
 }
 async function sign(discoverable) {
+  // no id after a reload, same ask as a discoverable sign-in
+  const empty = discoverable || !id;
   const a = await navigator.credentials.get({ publicKey: {
     challenge: rnd(32), userVerification: "discouraged", timeout: 20000,
-    allowCredentials: discoverable || !id ? [] : [{ type: "public-key", id }] } });
+    allowCredentials: empty ? [] : [{ type: "public-key", id }] } });
   const user = a.response.userHandle ? "with user handle" : "no user handle";
-  say(`signed in with ${a.id.slice(0, 16)}... (${discoverable ? "discoverable" : "allow list"}, ${user})`);
+  say(`signed in with ${a.id.slice(0, 16)}... (${empty ? "empty allow list" : "allow list"}, ${user})`);
   return "signed";
 }
 document.getElementById("reg").onclick = () => reg().catch(e => say("register failed: " + e));

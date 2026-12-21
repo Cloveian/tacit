@@ -1,6 +1,6 @@
 [package]
 name = "tacit-wasm"
-description = "tacit-core for the flow chart page, each flow hands back the values at every step as JSON"
+description = "tacit-core for the browser demo, each flow hands back the values at every step as JSON"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

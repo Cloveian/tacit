@@ -1,0 +1,7 @@
+# the actions in .github/workflows, once a month. cargo isn't here: the tacit-core dependencies go through deps.allow and get read before they move
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -2,21 +2,28 @@
 import { arrange, done, focus, overview, plan, redraw, start } from "./chart.js";
 
 // the core, in worker.js. core("create", password) and so on hand back what the method does, as a promise
-const worker = new Worker("worker.js", { type: "module" });
 const waiting = new Map();
 let asked = 0;
-worker.onmessage = ({ data: [id, out, err] }) => {
-    const { yes, no } = waiting.get(id);
-    waiting.delete(id);
-    if (err) no(new Error(err));
-    else yes(out);
-};
-// the worker itself didn't load (no module workers, a file missing), so nothing it was asked will answer
-worker.onerror = e => {
-    for (const { no } of waiting.values()) no(new Error(e.message || "the worker didn't load"));
-    waiting.clear();
-};
-const core = (method, ...args) => new Promise((yes, no) => {
+let worker, broken;
+// some browsers throw right here, no onerror
+try {
+    worker = new Worker("worker.js", { type: "module" });
+    worker.onmessage = ({ data: [id, out, err] }) => {
+        const { yes, no } = waiting.get(id);
+        waiting.delete(id);
+        if (err) no(new Error(err));
+        else yes(out);
+    };
+    // the worker itself didn't load (no module workers, a file missing), so nothing it was asked will answer
+    worker.onerror = e => {
+        broken = new Error(e.message || "the worker didn't load");
+        for (const { no } of waiting.values()) no(broken);
+        waiting.clear();
+    };
+} catch (e) {
+    broken = e;
+}
+const core = (method, ...args) => broken ? Promise.reject(broken) : new Promise((yes, no) => {
     waiting.set(++asked, { yes, no });
     worker.postMessage([asked, method, args]);
 });
@@ -243,9 +250,13 @@ const LINES = {
 };
 size(Object.entries(LINES).map(([id, n]) => [id, Array(n).fill("\u00a0").join("\n")]));
 overview(false);
+// a stalled download never fails
+const slow = setTimeout(() => status.textContent = "The Tacit core is taking a while to load...", 15000);
 try {
     await core("new");
+    status.textContent = "";
     button.disabled = false;
 } catch (e) {
-    status.textContent = `This browser couldn't start the Tacit core (${e.message ?? e}). A recent Firefox, Chrome or Safari should work.`;
+    status.textContent = `The Tacit core didn't start (${e.message ?? e}). Reloading might help, and it needs a recent Firefox, Chrome or Safari.`;
 }
+clearTimeout(slow);

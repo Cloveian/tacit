@@ -1,4 +1,4 @@
-// tacit-core for the flow chart page, each call hands back one flow's values as JSON text
+// tacit-core for the browser demo, each call hands back one flow's values as JSON text
 use wasm_bindgen::prelude::*;
 
 mod flows;

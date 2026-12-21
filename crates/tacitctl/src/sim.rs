@@ -301,6 +301,22 @@ impl World {
         self.same("after the commit")
     }
 
+    // two logins, a checkpoint that every device acked, and its `next`
+    fn acked_checkpoint(&mut self) -> Res<tacit_core::table::Next> {
+        self.add(0, 1)?;
+        self.add(2, 2)?;
+        self.settle()?;
+        open_checkpoint_on(&self.open(0)?, &self.password, &self.printed)?;
+        self.settle()?;
+        Ok(self
+            .open(0)?
+            .vault
+            .table()
+            .next
+            .clone()
+            .ok_or("no checkpoint open")?)
+    }
+
     fn revoke_last(&mut self) -> Res<()> {
         self.settle()?;
         let mut o = self.open(0)?;
@@ -439,17 +455,31 @@ fn a_checkpoint_that_commits_and_opens_in_one_table_keeps_every_device_in_step()
 #[test]
 fn a_revocation_over_a_checkpoint_everyone_acked_commits_it_too() {
     let mut w = world("rotate-commit").unwrap();
-    w.add(0, 1).unwrap();
-    w.add(2, 2).unwrap();
-    w.settle().unwrap();
-    open_checkpoint_on(&w.open(0).unwrap(), &w.password, &w.printed).unwrap();
-    w.settle().unwrap();
-    let next = w.open(0).unwrap().vault.table().next.clone().unwrap();
+    let next = w.acked_checkpoint().unwrap();
     w.revoke_last().unwrap();
     let t = w.open(0).unwrap().vault.table().clone();
     assert_eq!((t.floor.ep, &t.floor.cut), (next.ep, &next.cut));
     assert_eq!(t.epoch, next.ep + 1);
     w.settle().unwrap();
     w.same("after the revocation that committed").unwrap();
+    let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
+}
+
+#[test]
+fn a_password_change_over_a_checkpoint_everyone_acked_commits_it_too() {
+    let mut w = world("passwd-commit").unwrap();
+    let next = w.acked_checkpoint().unwrap();
+    w.passwd().unwrap();
+    w.settle().unwrap();
+    // each device took the commit through its own chain
+    for d in 0..3 {
+        let t = w.open(d).unwrap().vault.table().clone();
+        assert_eq!(
+            (t.floor.ep, &t.floor.cut, t.epoch),
+            (next.ep, &next.cut, next.ep + 1),
+            "device {d}"
+        );
+    }
+    w.same("after the password change that committed").unwrap();
     let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
 }

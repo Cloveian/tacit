@@ -257,6 +257,11 @@ pub(crate) fn rotation(
         return Err("this is the device being revoked, run it from another one".into());
     }
     let vault = on_this_device.vault.id();
+    // a ready checkpoint commits with the rotation, the new `next` would drop its acks
+    let ready = match &parent.next {
+        Some(next) => progress(root, &parent, next)?.live,
+        None => None,
+    };
     let rot = rotate(
         &RotateIn {
             vault,
@@ -265,6 +270,7 @@ pub(crate) fn rotation(
             password: new_password.unwrap_or(password).as_bytes(),
             cut: on_this_device.vault.cut(),
             resplit: new_password.map(str::as_bytes),
+            commit: ready,
         },
         &mut SysRng,
     )?;

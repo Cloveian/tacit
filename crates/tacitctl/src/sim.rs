@@ -439,3 +439,21 @@ fn a_checkpoint_that_commits_and_opens_in_one_table_keeps_every_device_in_step()
     w.same("after the second commit").unwrap();
     let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
 }
+
+#[test]
+fn a_revocation_over_a_checkpoint_everyone_acked_commits_it_too() {
+    let mut w = world("rotate-commit").unwrap();
+    w.add(0, 1).unwrap();
+    w.add(2, 2).unwrap();
+    w.settle().unwrap();
+    open_checkpoint_on(&w.open(0).unwrap(), &w.password, &w.printed).unwrap();
+    w.settle().unwrap();
+    let next = w.open(0).unwrap().vault.table().next.clone().unwrap();
+    w.revoke_last().unwrap();
+    let t = w.open(0).unwrap().vault.table().clone();
+    assert_eq!((t.floor.ep, &t.floor.cut), (next.ep, &next.cut));
+    assert_eq!(t.epoch, next.ep + 1);
+    w.settle().unwrap();
+    w.same("after the revocation that committed").unwrap();
+    let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
+}

@@ -92,6 +92,7 @@ fn build_chain() -> Built {
             password: PASSWORD,
             cut: Vv::new(vec![(A, 1)]),
             resplit: None,
+            commit: None,
         },
         &mut rng,
     )

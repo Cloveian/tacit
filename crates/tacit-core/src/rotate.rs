@@ -23,6 +23,8 @@ pub struct RotateIn<'a> {
     pub cut: Vv,
     // a password change: `password` is the new one, this is its second typing. the recovery section is split again
     pub resplit: Option<&'a [u8]>,
+    // the `live` every device acked the parent's open checkpoint with. that checkpoint commits in the same table
+    pub commit: Option<Vec<ObjectId>>,
 }
 
 pub struct Rotated {
@@ -99,10 +101,16 @@ pub fn rotate(inp: &RotateIn, rng: &mut impl CryptoRng) -> Result<Rotated> {
         *out = keys::ck(vault, epoch, kind, fresh.get(kind))?;
     }
 
-    let mut t = inp.parent.clone();
-    t.ver += 1;
-    t.parent = Some(inp.parent.hash(vault)?);
-    t.merged = None;
+    let mut t = match &inp.commit {
+        Some(live) => crate::checkpoint::commit(vault, inp.parent, live.clone(), None)?,
+        None => {
+            let mut t = inp.parent.clone();
+            t.ver += 1;
+            t.parent = Some(inp.parent.hash(vault)?);
+            t.merged = None;
+            t
+        }
+    };
     t.epoch = epoch;
     t.epochs.push(EpochEntry { n: epoch, ck });
     for id in inp.revoke {
@@ -239,6 +247,7 @@ mod tests {
             password: PASSWORD,
             cut,
             resplit: None,
+            commit: None,
         };
         rotate(&inp, &mut Fixed(0x77))
     }
@@ -263,6 +272,7 @@ mod tests {
                 password: new,
                 cut: Vv::default(),
                 resplit: Some(new),
+                commit: None,
             },
             &mut Fixed(0x78),
         )
@@ -298,6 +308,7 @@ mod tests {
                 password: new,
                 cut: Vv::default(),
                 resplit: Some(b"battery staple hors"),
+                commit: None,
             },
             &mut Fixed(0x79),
         );
@@ -356,6 +367,54 @@ mod tests {
         let next = r.table.next.clone().unwrap();
         assert_eq!(next.ep, r.table.epoch);
         assert_eq!(next.cut, Vv::new(vec![(A, 5), (B, 2)]));
+    }
+
+    #[test]
+    fn a_password_change_can_commit_a_ready_checkpoint_too() {
+        use crate::open::recovery_slot_key;
+        let (two, printed) = two_with_keys();
+        let parent = crate::checkpoint::open(&VAULT, &two, &Vv::new(vec![(A, 3)])).unwrap();
+        let new = b"battery staple horse";
+        let r = rotate(
+            &RotateIn {
+                vault: VAULT,
+                parent: &parent,
+                revoke: &[],
+                password: new,
+                cut: Vv::new(vec![(B, 2)]),
+                resplit: Some(new),
+                commit: Some(vec![[5; 32]]),
+            },
+            &mut Fixed(0x7a),
+        )
+        .unwrap();
+        let t = &r.table;
+        let opened = parent.next.clone().unwrap();
+        assert_eq!((t.floor.ep, &t.floor.cut), (opened.ep, &opened.cut));
+        assert_eq!(t.floor.live, vec![[5; 32]]);
+        assert_eq!(
+            t.epochs.iter().map(|e| e.n).collect::<Vec<_>>(),
+            vec![opened.ep, t.epoch]
+        );
+        assert_eq!(t.next.clone().unwrap().cut, Vv::new(vec![(A, 3), (B, 2)]));
+        assert_eq!(t.recovery.generation, parent.recovery.generation + 1);
+        assert!(recovery_slot_key(t, &VAULT, &printed, new).is_ok());
+        // nothing open, nothing to commit
+        assert!(
+            rotate(
+                &RotateIn {
+                    vault: VAULT,
+                    parent: &two,
+                    revoke: &[],
+                    password: PASSWORD,
+                    cut: Vv::default(),
+                    resplit: None,
+                    commit: Some(vec![]),
+                },
+                &mut Fixed(0x7b),
+            )
+            .is_err()
+        );
     }
 
     #[test]

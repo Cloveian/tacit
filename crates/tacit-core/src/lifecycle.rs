@@ -455,6 +455,7 @@ fn revoking_a_device_rotates_the_keys_and_the_commit_after_it_retires_the_device
             password: PASSWORD,
             cut: p.a.cut(),
             resplit: None,
+            commit: None,
         },
         &mut rng,
     )
@@ -554,6 +555,7 @@ fn a_password_change_is_followed_by_a_device_that_was_offline_and_not_by_the_old
             password: new,
             cut: p.a.cut(),
             resplit: Some(new),
+            commit: None,
         },
         &mut rng,
     )

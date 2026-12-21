@@ -15,6 +15,11 @@ use crate::table::SlotTable;
 // every key by (epoch, kind)
 pub type Keys = BTreeMap<(u64, KeyKind), Secret<32>>;
 
+// a second set of the same keys, for a device that hands them on and keeps its own
+pub fn copy_keys(keys: &Keys) -> Keys {
+    keys.iter().map(|(k, v)| (*k, v.copied())).collect()
+}
+
 // the seals for `slot` that open against the table's ck. one that doesn't (junk from a carrier, a seal made for another table) is skipped, and none opening means the key is wrong
 pub fn open_seals(
     table: &SlotTable,
@@ -120,10 +125,6 @@ mod tests {
             .unwrap()
     }
 
-    fn copy(k: &Secret<32>) -> Secret<32> {
-        Secret::new(*k.expose())
-    }
-
     #[test]
     fn the_device_slot_key_opens_its_kinds() {
         let (s, sk) = made();
@@ -196,7 +197,7 @@ mod tests {
         let rsk = recovery_slot_key(
             &s.table,
             &VAULT,
-            &[copy(&s.printed[0]), copy(&s.printed[1])],
+            &[s.printed[0].copied(), s.printed[1].copied()],
             b"correct horse",
         )
         .unwrap();
@@ -213,7 +214,7 @@ mod tests {
         recovery_slot_key(
             &s.table,
             &VAULT,
-            &[copy(&s.printed[1]), copy(&s.printed[0])],
+            &[s.printed[1].copied(), s.printed[0].copied()],
             b"correct horse",
         )
         .unwrap();
@@ -222,13 +223,13 @@ mod tests {
     #[test]
     fn too_little_or_wrong_is_refused() {
         let (s, _) = made();
-        let one = [copy(&s.printed[0])];
+        let one = [s.printed[0].copied()];
         assert!(recovery_slot_key(&s.table, &VAULT, &one, b"correct horse").is_err());
-        let twice = [copy(&s.printed[0]), copy(&s.printed[0])];
+        let twice = [s.printed[0].copied(), s.printed[0].copied()];
         assert!(recovery_slot_key(&s.table, &VAULT, &twice, b"correct horse").is_err());
-        let both = [copy(&s.printed[0]), copy(&s.printed[1])];
+        let both = [s.printed[0].copied(), s.printed[1].copied()];
         assert!(recovery_slot_key(&s.table, &VAULT, &both, b"wrong horse").is_err());
-        let stranger = [copy(&s.printed[0]), Secret::new([1; 32])];
+        let stranger = [s.printed[0].copied(), Secret::new([1; 32])];
         assert!(recovery_slot_key(&s.table, &VAULT, &stranger, b"correct horse").is_err());
     }
 }

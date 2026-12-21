@@ -7,7 +7,7 @@ use tacit_core::admin::sign_with_secrets;
 use tacit_core::chain::{Chain, Offer};
 use tacit_core::checkpoint;
 use tacit_core::enroll::{EnrollIn, enroll};
-use tacit_core::open::{Keys, open_seals, recovery_slot_key};
+use tacit_core::open::{Keys, copy_keys, open_seals, recovery_slot_key};
 use tacit_core::peers::{Peers, Progress};
 use tacit_core::rotate::{RotateIn, rotate};
 use tacit_core::secret::Secret;
@@ -309,11 +309,7 @@ pub(crate) fn rotation(
     }
     // what this device merged from the revoked one goes into the new epoch now, since the revoked device's own entries
     // are skipped from here on and a reload wouldn't have them
-    let new_keys = rot
-        .keys
-        .iter()
-        .map(|(k, v)| (*k, Secret::new(*v.expose())))
-        .collect();
+    let new_keys = copy_keys(&rot.keys);
     on_this_device.vault.adopt(rot.table.clone(), new_keys);
     for e in on_this_device
         .vault

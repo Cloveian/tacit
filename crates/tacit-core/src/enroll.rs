@@ -102,7 +102,7 @@ mod tests {
         .unwrap();
         let keys: Keys = KeyKind::ALL
             .into_iter()
-            .map(|k| ((1, k), Secret::new(*s.keys.get(k).expose())))
+            .map(|k| ((1, k), s.keys.get(k).copied()))
             .collect();
         (s, keys)
     }

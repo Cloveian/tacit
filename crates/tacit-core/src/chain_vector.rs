@@ -9,7 +9,7 @@ use crate::enroll::{EnrollIn, enroll};
 use crate::hpke::PrivateKey;
 use crate::keys::KeyKind;
 use crate::object::{VaultId, name};
-use crate::open::Keys;
+use crate::open::{Keys, copy_keys};
 use crate::rotate::{RotateIn, rotate};
 use crate::secret::Secret;
 use crate::setup::{SetupIn, setup};
@@ -99,11 +99,7 @@ fn build_chain() -> Built {
     .unwrap();
     let mut sigs3 = sign(&t2, &keys1, &rot.table);
     sigs3.push(rot.signer_sig.clone());
-    let keys2: Keys = rot
-        .keys
-        .iter()
-        .map(|(k, v)| (*k, Secret::new(*v.expose())))
-        .collect();
+    let keys2 = copy_keys(&rot.keys);
     let t3 = rot.table;
 
     // the rotation opened a checkpoint already, so the next table is its commit: floor at the new epoch, the revoked device retired

@@ -16,7 +16,7 @@ use tacit_core::keys::KeyKind;
 use tacit_core::keyseal::KeySeal;
 use tacit_core::login::FIELDS;
 use tacit_core::object::{ObjectId, VaultId, name};
-use tacit_core::open::{Keys, open_seals};
+use tacit_core::open::{Keys, copy_keys, open_seals};
 use tacit_core::secret::Secret;
 use tacit_core::setup::{SetupIn, setup};
 use tacit_core::table::{SignerKind, SlotTable};
@@ -75,12 +75,6 @@ fn random16(rng: &mut Rng) -> [u8; 16] {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn copy_keys(keys: &Keys) -> Keys {
-    keys.iter()
-        .map(|(k, v)| (*k, Secret::new(*v.expose())))
-        .collect()
 }
 
 fn kind_name(k: KeyKind) -> &'static str {
@@ -191,7 +185,7 @@ impl Demo {
         )?;
         let keys: Keys = KeyKind::ALL
             .into_iter()
-            .map(|k| ((1, k), Secret::new(*made.keys.get(k).expose())))
+            .map(|k| ((1, k), made.keys.get(k).copied()))
             .collect();
         let t = &made.table;
         let mut relay = Relay::new();
@@ -211,11 +205,7 @@ impl Demo {
         let demo = Demo {
             vault,
             password: Zeroizing::new(password.to_string()),
-            printed: made
-                .printed
-                .iter()
-                .map(|p| Secret::new(*p.expose()))
-                .collect(),
+            printed: made.printed.iter().map(|p| p.copied()).collect(),
             laptop: Vault::new(
                 vault,
                 made.table,
@@ -372,7 +362,7 @@ impl Demo {
             .iter()
             .all(|(k, v)| self.keys.get(k).is_some_and(|w| w.expose() == v.expose()));
         let opened = json!({"slot": hex(&slot), "seals": seals.iter().filter(|s| s.slot == slot).count(), "keys": key_list(&keys), "same_as_laptop": same});
-        let sign = Secret::new(*phone.sign.expose());
+        let sign = phone.sign.copied();
         let mut v = Vault::new(self.vault, table, keys, phone.id, sign, 0);
         let mut checked = Vec::new();
         for (path, b) in self

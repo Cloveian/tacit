@@ -81,11 +81,7 @@ fn world(tag: &str) -> Res<World> {
     }
     let w = World {
         dirs,
-        printed: made
-            .printed
-            .iter()
-            .map(|k| Secret::new(*k.expose()))
-            .collect(),
+        printed: made.printed.iter().map(|k| k.copied()).collect(),
         own: vec![BTreeMap::new(); 3],
         alive: BTreeSet::from([SHARED_TITLE.to_string()]),
         revoked: None,

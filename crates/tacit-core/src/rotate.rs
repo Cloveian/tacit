@@ -168,12 +168,7 @@ pub fn rotate(inp: &RotateIn, rng: &mut impl CryptoRng) -> Result<Rotated> {
     }
     let keys = KeyKind::ALL
         .into_iter()
-        .map(|k| {
-            (
-                (epoch, k),
-                crate::secret::Secret::new(*fresh.get(k).expose()),
-            )
-        })
+        .map(|k| ((epoch, k), fresh.get(k).copied()))
         .collect();
     Ok(Rotated {
         table: t,
@@ -221,7 +216,7 @@ mod tests {
         .unwrap();
         let keys = KeyKind::ALL
             .into_iter()
-            .map(|k| ((1, k), Secret::new(*s.keys.get(k).expose())))
+            .map(|k| ((1, k), s.keys.get(k).copied()))
             .collect();
         let (_, slot_b) = PrivateKey::generate(&mut rng);
         let made = enroll(

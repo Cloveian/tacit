@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::hpke::PrivateKey;
 use crate::keys::KeyKind;
 use crate::object::{ObjectId, VaultId};
-use crate::open::{Keys, open_seals};
+use crate::open::{Keys, copy_keys, open_seals};
 use crate::peers::{Peer, Peers};
 use crate::rotate::{RotateIn, rotate};
 use crate::secret::Secret;
@@ -46,7 +46,7 @@ struct Pair {
 fn keys_of(s: &Setup) -> Keys {
     KeyKind::ALL
         .into_iter()
-        .map(|k| ((1, k), Secret::new(*s.keys.get(k).expose())))
+        .map(|k| ((1, k), s.keys.get(k).copied()))
         .collect()
 }
 
@@ -478,7 +478,7 @@ fn revoking_a_device_rotates_the_keys_and_the_commit_after_it_retires_the_device
     let b_slot = rot.table.devices.iter().find(|d| d.id == B).unwrap().slots[0];
     assert!(open_seals(&rot.table, &VAULT, &b_slot, &p.sk_b, &rot.seals).is_err());
     let mut keys2 = keys_of(&p.setup);
-    keys2.extend(rot.keys.iter().map(|(k, v)| (*k, Secret::new(*v.expose()))));
+    keys2.extend(copy_keys(&rot.keys));
     p.a.adopt(rot.table.clone(), rot.keys);
     let late =
         p.b.put([9; 16], &[("title", KeyKind::Index, b"late")], &mut rng)
@@ -575,7 +575,7 @@ fn a_password_change_is_followed_by_a_device_that_was_offline_and_not_by_the_old
 
     // the old password and both printed keys, even with a device's keys of the new epoch, sign nothing alone
     let mut keys2 = keys_of(&p.setup);
-    keys2.extend(rot.keys.iter().map(|(k, v)| (*k, Secret::new(*v.expose()))));
+    keys2.extend(copy_keys(&rot.keys));
     let mut next = child(&rot.table);
     next.next = None;
     let hash = next.hash(&VAULT).unwrap();

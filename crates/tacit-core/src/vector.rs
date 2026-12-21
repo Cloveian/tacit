@@ -46,7 +46,7 @@ const MAIL: [u8; 16] = [0xb1; 16];
 fn written(s: &Setup) -> (Vault, Vec<Entry>) {
     let keys = KeyKind::ALL
         .into_iter()
-        .map(|k| ((1, k), Secret::new(*s.keys.get(k).expose())))
+        .map(|k| ((1, k), s.keys.get(k).copied()))
         .collect();
     let mut v = Vault::new(
         VAULT,

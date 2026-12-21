@@ -1,32 +1,38 @@
-// secret bytes, wiped on drop. no Clone, Debug or Display
+// secret bytes in a box so a move leaves no copy behind, wiped on drop. no Clone, Debug or Display
 use rand_core::CryptoRng;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
-pub struct Secret<const N: usize>([u8; N]);
+pub struct Secret<const N: usize>(Box<[u8; N]>);
 
 impl<const N: usize> Secret<N> {
-    pub fn new(bytes: [u8; N]) -> Self {
-        Secret(bytes)
-    }
-
-    pub fn random(rng: &mut impl CryptoRng) -> Self {
-        let mut s = Secret([0u8; N]);
-        rng.fill_bytes(&mut s.0);
+    // only the copy handed in gets wiped, the caller's own array is still theirs to wipe. build where it fits
+    pub fn new(mut bytes: [u8; N]) -> Self {
+        let s = Self::build(|out| out.copy_from_slice(&bytes));
+        bytes.zeroize();
         s
     }
 
-    // filled in place so no loose copy of the bytes is left on the stack
+    pub fn random(rng: &mut impl CryptoRng) -> Self {
+        Self::build(|out| rng.fill_bytes(out))
+    }
+
+    // filled in place
     pub fn build(f: impl FnOnce(&mut [u8; N])) -> Self {
-        let mut s = Secret([0u8; N]);
+        let mut s = Secret(Box::new([0u8; N]));
         f(&mut s.0);
         s
     }
 
     // same, for a fill that can fail
     pub(crate) fn fill(f: impl FnOnce(&mut [u8; N]) -> bool) -> Option<Self> {
-        let mut s = Secret([0u8; N]);
+        let mut s = Secret(Box::new([0u8; N]));
         f(&mut s.0).then_some(s)
+    }
+
+    // a second one on purpose (there's no Clone), heap to heap
+    pub fn copied(&self) -> Self {
+        Self::build(|out| out.copy_from_slice(&*self.0))
     }
 
     pub fn expose(&self) -> &[u8; N] {
@@ -34,7 +40,7 @@ impl<const N: usize> Secret<N> {
     }
 
     pub fn ct_eq(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
+        self.0.ct_eq(&*other.0).into()
     }
 }
 
@@ -56,6 +62,6 @@ mod tests {
         let b = Secret::<32>::random(&mut rng);
         assert!(a.expose().iter().any(|&x| x != 0));
         assert!(!a.ct_eq(&b));
-        assert!(a.ct_eq(&Secret::new(*a.expose())));
+        assert!(a.ct_eq(&a.copied()));
     }
 }

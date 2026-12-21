@@ -554,6 +554,23 @@ mod demo {
             files("entries") < before,
             "the deleted login's files went with the commit"
         );
+        // the next checkpoint and this device's ack of it mustn't make it refuse the commit it took (rule 8 holds when it's taken)
+        assert!(
+            run(
+                &["add", da, "--title", "later", "--password", "three"],
+                &pin
+            )
+            .ok
+        );
+        assert!(run(&["checkpoint", da], &ceremony).ok);
+        assert!(run(&["list", da], &pin).ok);
+        let after = run(&["list", da], &pin);
+        assert!(
+            after.ok && after.out.contains("later"),
+            "{}{}",
+            after.out,
+            after.err
+        );
         std::fs::remove_dir_all(&a).unwrap();
     }
 

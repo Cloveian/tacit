@@ -397,3 +397,22 @@ fn a_login_from_the_second_device_survives_two_checkpoints_a_revocation_and_the_
     w.same("after the final commit").unwrap();
     let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
 }
+
+#[test]
+fn a_device_that_acks_the_next_checkpoint_before_the_others_see_the_commit_still_opens() {
+    let mut w = world("taken").unwrap();
+    w.add(0, 1).unwrap();
+    w.settle().unwrap();
+    open_checkpoint_on(&w.open(0).unwrap(), &w.password, &w.printed).unwrap();
+    w.settle().unwrap();
+    commit(&w.dirs[0], &w.password, &w.printed).unwrap();
+    // device 0 takes the commit, the others haven't opened since, so the prune point stays below it
+    w.add(0, 2).unwrap();
+    open_checkpoint_on(&w.open(0).unwrap(), &w.password, &w.printed).unwrap();
+    let newest = w.open(0).unwrap().vault.table().ver;
+    // that open acked the new one, and a fresh read of the chain still takes the commit under it
+    assert_eq!(w.open(0).unwrap().vault.table().ver, newest);
+    w.settle().unwrap();
+    w.same("after the second checkpoint").unwrap();
+    let _ = std::fs::remove_dir_all(w.dirs[0].parent().unwrap());
+}

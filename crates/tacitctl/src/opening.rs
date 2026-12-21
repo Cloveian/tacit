@@ -159,6 +159,7 @@ pub(crate) fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Cha
     }
     if let Start::Device(ack) = start {
         chain.set_ack(ack.clone());
+        chain.set_taken(device::read_taken(root)?);
     }
     let mut left: Vec<_> = tables.into_iter().filter(|t| t.0 != anchor).collect();
     loop {
@@ -175,6 +176,9 @@ pub(crate) fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Cha
         if left.is_empty() || left.len() == before {
             break;
         }
+    }
+    if matches!(start, Start::Device(_)) {
+        device::write_taken(root, &chain.taken())?;
     }
     if !chain.forks().is_empty() {
         eprintln!("!! the slot tables have forked, this device keeps using the one it has");
@@ -366,6 +370,8 @@ fn tidy(o: &Open) -> Res<()> {
             // pruned first, a crash between the two leaves a stale one that is ignored and the next tidy redoes both
             device::write_pruned(root, &point)?;
             device::write_anchor(root, &point)?;
+            // after the anchor, a crash in between leaves the list too long, never too short
+            device::write_taken(root, &chain.taken_above(&point))?;
             store::drop_tables_below(root, &vault, ver)?;
         }
     }

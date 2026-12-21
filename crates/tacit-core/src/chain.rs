@@ -59,6 +59,8 @@ pub struct Chain {
     early: BTreeSet<DeviceId>,
     // this device's latest ack, which a commit has to match
     ack: Option<Ack>,
+    // commits this device took (rule 8 held then), from its own local state. a later ack doesn't undo them
+    taken: BTreeSet<ObjectId>,
     // the prune point. nothing older is held, and it never moves back
     pruned: Option<ObjectId>,
     // branches recognised as forking off below it, kept with the signatures that verify now until *dih*smissed
@@ -85,6 +87,7 @@ impl Chain {
             },
             early: BTreeSet::new(),
             ack: None,
+            taken: BTreeSet::new(),
             pruned: None,
             dropped: BTreeMap::new(),
             dropped_more: 0,
@@ -94,6 +97,26 @@ impl Chain {
     // after it changes a commit that was waiting can be offered again
     pub fn set_ack(&mut self, ack: Option<Ack>) {
         self.ack = ack;
+    }
+
+    // rule 8 isn't asked again for these
+    pub fn set_taken(&mut self, taken: BTreeSet<ObjectId>) {
+        self.taken = taken;
+    }
+
+    // all of them, held now or not: one a carrier held back for a while is still taken when it shows up again
+    pub fn taken(&self) -> BTreeSet<ObjectId> {
+        self.taken.clone()
+    }
+
+    // the held ones not below `point`, to keep once the anchor moves up to it. one on a branch that went away drops off too
+    pub fn taken_above(&self, point: &ObjectId) -> BTreeSet<ObjectId> {
+        let below = self.ancestors(&[*point]);
+        self.taken
+            .iter()
+            .filter(|h| self.held(h).is_some() && !below.contains(*h))
+            .copied()
+            .collect()
     }
 
     pub fn current(&self) -> &SlotTable {
@@ -200,12 +223,13 @@ impl Chain {
             return Ok(Offer::Waiting(Wait::NeedSigs));
         }
 
-        // rule 8
+        // rule 8, when the commit is first taken
         if let Some(next) = acked {
             let matches = |a: &Ack| a.next == next && a.live == t.floor.live;
-            if !self.ack.as_ref().is_some_and(matches) {
+            if !self.taken.contains(&hash) && !self.ack.as_ref().is_some_and(matches) {
                 return Ok(Offer::Waiting(Wait::Ack));
             }
+            self.taken.insert(hash);
         }
 
         let from: Vec<ObjectId> = [Some(parent_hash), t.merged]
@@ -1278,6 +1302,47 @@ mod tests {
         assert_eq!(c.current().floor.ep, 2);
         assert_eq!(c.current().epochs.len(), 1);
         assert!(c.current().next.is_none());
+    }
+
+    #[test]
+    fn a_commit_taken_once_stays_taken_after_a_later_ack() {
+        let mut c = chain();
+        let open = opened(c.current(), cut());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        let commit = commit_of(&open, vec![]);
+        assert_eq!(
+            offer(&mut c, &commit, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        let taken = c.taken();
+        assert!(taken.contains(&commit.hash(&VAULT).unwrap()));
+
+        // the device then acks a later checkpoint, and reads the chain again from its anchor
+        let later = ack_of(&opened(&commit, Vv::new(vec![([1; 16], 9)])), vec![]);
+        let again = |taken: BTreeSet<ObjectId>| {
+            let mut c = chain();
+            c.set_ack(Some(later.clone()));
+            c.set_taken(taken);
+            offer(&mut c, &open, &[33, 31]).unwrap();
+            offer(&mut c, &commit, &[33, 31])
+        };
+        assert_eq!(again(BTreeSet::new()), Ok(Offer::Waiting(Wait::Ack)));
+        assert_eq!(
+            again(taken.clone()),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+
+        // held back from one read, it stays on the list; once the anchor moves past it, it goes
+        let mut c = chain();
+        c.set_taken(taken.clone());
+        assert_eq!(c.taken(), taken);
+        assert!(c.taken_above(&c.current().hash(&VAULT).unwrap()).is_empty());
+        offer(&mut c, &open, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&open, vec![])));
+        offer(&mut c, &commit, &[33, 31]).unwrap();
+        assert_eq!(c.taken_above(&open.hash(&VAULT).unwrap()), taken);
+        assert!(c.taken_above(&commit.hash(&VAULT).unwrap()).is_empty());
     }
 
     #[test]

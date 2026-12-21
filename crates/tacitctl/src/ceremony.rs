@@ -339,7 +339,7 @@ pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<
     let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
     let vault = this.vault.id();
     // replacing one that every device acked would throw the acks away
-    // and it isnt committed in this table, since once a device acks the new `next`, re-readign the chain from an anchor below the commit refuses it (rule 8, todo)
+    // (todo) could commit it in this table too, a device keeps the commits it took so rule 8 holds on a re-read
     if let Some(next) = &parent.next
         && progress(root, &parent, next)?.live.is_some()
     {

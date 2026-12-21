@@ -193,7 +193,24 @@ pub fn write_counter(root: &Path, n: u64) -> Res<()> {
 
 // hashes of the entries this device had merged at its last open, so a later revocation can't take back what it already had
 pub fn read_merged(root: &Path) -> Res<BTreeSet<ObjectId>> {
-    match fs::read(dir(root).join("merged")) {
+    read_hashes(root, "merged")
+}
+
+pub fn write_merged<'a>(root: &Path, hashes: impl Iterator<Item = &'a ObjectId>) -> Res<()> {
+    write_hashes(root, "merged", hashes)
+}
+
+// the commits this device took, for Chain::set_taken
+pub fn read_taken(root: &Path) -> Res<BTreeSet<ObjectId>> {
+    read_hashes(root, "commits")
+}
+
+pub fn write_taken(root: &Path, hashes: &BTreeSet<ObjectId>) -> Res<()> {
+    write_hashes(root, "commits", hashes.iter())
+}
+
+fn read_hashes(root: &Path, file: &str) -> Res<BTreeSet<ObjectId>> {
+    match fs::read(dir(root).join(file)) {
         Ok(b) => Ok(b
             .chunks_exact(32)
             .filter_map(|c| c.try_into().ok())
@@ -203,9 +220,13 @@ pub fn read_merged(root: &Path) -> Res<BTreeSet<ObjectId>> {
     }
 }
 
-pub fn write_merged<'a>(root: &Path, hashes: impl Iterator<Item = &'a ObjectId>) -> Res<()> {
+fn write_hashes<'a>(
+    root: &Path,
+    file: &str,
+    hashes: impl Iterator<Item = &'a ObjectId>,
+) -> Res<()> {
     let bytes: Vec<u8> = hashes.flatten().copied().collect();
-    crate::store::write_atomic(&dir(root).join("merged"), &bytes)
+    crate::store::write_atomic(&dir(root).join(file), &bytes)
 }
 
 // the table this device started from, handed to it by a trusted path (made here, or given at enrolment)

@@ -6,6 +6,7 @@ use crate::argon2;
 use crate::chain::{Chain, Offer, Placement};
 use crate::enroll::{EnrollIn, enroll};
 use crate::entry::Entry;
+use crate::error::Error;
 use crate::hpke::PrivateKey;
 use crate::keys::KeyKind;
 use crate::object::{ObjectId, VaultId};
@@ -376,6 +377,78 @@ fn a_device_that_missed_the_delete_holds_the_commit_up_until_it_has_it() {
         }
         assert!(v.ids().is_empty());
     }
+}
+
+#[test]
+fn a_checkpoint_that_never_committed_is_replaced_and_only_the_new_one_commits() {
+    let mut p = pair();
+    let mut rng = Fixed(0x5a);
+    say(&mut p.a, 1, "title", b"bank", &mut rng);
+    sync(&mut p.a, &mut p.b);
+
+    let parent = p.table.clone();
+    let first = crate::checkpoint::open(&VAULT, &parent, &p.a.cut()).unwrap();
+    let (bytes, sigs) = admin(&p, &parent, &first);
+    assert_eq!(
+        p.chain_a.offer(&bytes, &sigs),
+        Ok(Offer::Accepted(Placement::Current))
+    );
+
+    // it never gets its acks, a writes more and opens a later one over it
+    say(&mut p.a, 2, "title", b"mail", &mut rng);
+    sync(&mut p.a, &mut p.b);
+    let second = crate::checkpoint::open(&VAULT, &first, &p.a.cut()).unwrap();
+    let (bytes, sigs) = admin(&p, &first, &second);
+    assert_eq!(
+        p.chain_a.offer(&bytes, &sigs),
+        Ok(Offer::Accepted(Placement::Current))
+    );
+    let (old, next) = (first.next.clone().unwrap(), second.next.clone().unwrap());
+    assert_ne!(old.hash().unwrap(), next.hash().unwrap());
+    for v in [&mut p.a, &mut p.b] {
+        v.adopt(second.clone(), BTreeMap::new());
+    }
+    let tab = second.hash(&VAULT).unwrap();
+
+    // acks of the replaced one don't count
+    for (n, (who, seed, v)) in [(A, 0xa1, &p.a), (B, 0xb2, &p.b)].into_iter().enumerate() {
+        let stale = summary(who, seed, 60 + n as u64, tab, Some(v.ack(&old).unwrap()));
+        p.peers_a.offer(stale, &VAULT, &second).unwrap();
+    }
+    assert_eq!(
+        p.peers_a.progress(&second, &next).unwrap().blocking.len(),
+        2
+    );
+
+    let ack = p.a.ack(&next).unwrap();
+    assert_eq!(ack, p.b.ack(&next).unwrap());
+    for (n, (who, seed)) in [(A, 0xa1), (B, 0xb2)].into_iter().enumerate() {
+        let s = summary(who, seed, 70 + n as u64, tab, Some(ack.clone()));
+        p.peers_a.offer(s, &VAULT, &second).unwrap();
+    }
+    let ready = p.peers_a.progress(&second, &next).unwrap();
+    assert!(ready.blocking.is_empty());
+
+    let mut commit = child(&second);
+    commit.floor = Floor {
+        ep: next.ep,
+        cut: next.cut.clone(),
+        live: ready.live.unwrap(),
+    };
+    commit.next = None;
+    p.chain_a.set_ack(Some(ack));
+    let mut stale = commit.clone();
+    stale.floor.cut = old.cut.clone();
+    let (bytes, sigs) = admin(&p, &second, &stale);
+    assert_eq!(
+        p.chain_a.offer(&bytes, &sigs),
+        Err(Error::Malformed("the floor isn't the open checkpoint"))
+    );
+    let (bytes, sigs) = admin(&p, &second, &commit);
+    assert_eq!(
+        p.chain_a.offer(&bytes, &sigs),
+        Ok(Offer::Accepted(Placement::Current))
+    );
 }
 
 #[test]

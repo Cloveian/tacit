@@ -8,11 +8,11 @@ use tacit_core::chain::{Chain, Offer};
 use tacit_core::checkpoint;
 use tacit_core::enroll::{EnrollIn, enroll};
 use tacit_core::open::{Keys, open_seals, recovery_slot_key};
-use tacit_core::peers::Peers;
+use tacit_core::peers::{Peers, Progress};
 use tacit_core::rotate::{RotateIn, rotate};
 use tacit_core::secret::Secret;
 use tacit_core::slot::SlotKind;
-use tacit_core::table::{DeviceState, Floor, SlotTable};
+use tacit_core::table::{DeviceState, Floor, Next, SlotTable};
 use tacit_core::tablesig::TableSig;
 use tacit_core::tablesig::public_key;
 use tacit_core::vault::Vault;
@@ -303,18 +303,28 @@ pub(crate) fn open_checkpoint(o: &Opts) -> Res<()> {
     let root = o.dir()?;
     let this = open_device(&root)?;
     let (password, printed) = ask_password_and_keys()?;
-    open_checkpoint_on(&this, &password, &printed)?;
+    if open_checkpoint_on(&this, &password, &printed)? {
+        println!("the open checkpoint is replaced by one over what this device has now");
+    }
     println!(
         "a checkpoint is open. each device acks it when it next opens, then `commit` retires what it covers"
     );
     Ok(())
 }
 
-pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<32>]) -> Res<()> {
+// true when it replaced an open one (the same `next` again keeps its acks)
+pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<32>]) -> Res<bool> {
     let root = this.root.as_path();
     let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
     let vault = this.vault.id();
+    // replacing one that every device acked would throw the acks away
+    if let Some(next) = &parent.next
+        && progress(root, &parent, next)?.live.is_some()
+    {
+        return Err("the open checkpoint is ready, `commit` it first".into());
+    }
     let table = checkpoint::open(&vault, &parent, &this.vault.cut())?;
+    let replaced = parent.next.is_some() && parent.next != table.next;
     let sigs = sign_with_secrets(
         &vault,
         &parent,
@@ -323,7 +333,8 @@ pub(crate) fn open_checkpoint_on(this: &Open, password: &str, printed: &[Secret<
         printed,
         &table.hash(&vault)?,
     )?;
-    admit_table(root, &parent, &table, &sigs)
+    admit_table(root, &parent, &table, &sigs)?;
+    Ok(replaced)
 }
 
 // commit the open checkpoint, when every device that isn't revoked has acked the same manifest
@@ -337,17 +348,23 @@ pub(crate) fn commit_checkpoint(o: &Opts) -> Res<()> {
     Ok(())
 }
 
+// who has acked `next` from the summaries on disk
+fn progress(root: &Path, table: &SlotTable, next: &Next) -> Res<Progress> {
+    let (vault, _) = device::ids(root)?;
+    let mut peers = Peers::default();
+    for s in store::read_summaries(root, &vault)? {
+        // a summary that doesn't verify isn't counted, so a planted one can't hold a commit up
+        let _ = peers.offer(s, &vault, table);
+    }
+    Ok(peers.progress(table, next)?)
+}
+
 // returns the floor's epoch and how many devices retire
 pub(crate) fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res<(u64, usize)> {
     let (table, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
     let (vault, _) = device::ids(root)?;
     let next = table.next.clone().ok_or("no checkpoint is open")?;
-    let mut peers = Peers::default();
-    for s in store::read_summaries(root, &vault)? {
-        // a summary that doesn't verify isn't counted, so a planted one can't hold a commit up
-        let _ = peers.offer(s, &vault, &table);
-    }
-    let progress = peers.progress(&table, &next)?;
+    let progress = progress(root, &table, &next)?;
     for dev in &progress.blocking {
         println!(
             "device {} hasn't acked this checkpoint yet (open it once, or revoke it)",

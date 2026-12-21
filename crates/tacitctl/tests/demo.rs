@@ -527,10 +527,15 @@ mod demo {
         // the device acks when it opens, and that open keeps the deleted login's files
         assert!(run(&["list", da], &pin).out.contains("keep"));
         assert_eq!(files("entries"), before);
+        // acked, so a second one would throw that away: commit first. replacing one that's still waiting on another device is lifecycle.rs's test
+        let ready = run(&["checkpoint", da], &ceremony);
         assert!(
-            !run(&["checkpoint", da], &ceremony).ok,
-            "a second one while it is open"
+            !ready.ok && ready.err.contains("commit"),
+            "{}{}",
+            ready.out,
+            ready.err
         );
+        let before = files("entries");
         let commit = run(&["commit", da], &ceremony);
         assert!(commit.ok, "{}{}", commit.out, commit.err);
         let list = run(&["list", da], &pin);

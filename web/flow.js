@@ -11,6 +11,11 @@ worker.onmessage = ({ data: [id, out, err] }) => {
     if (err) no(new Error(err));
     else yes(out);
 };
+// the worker itself didn't load (no module workers, a file missing), so nothing it was asked will answer
+worker.onerror = e => {
+    for (const { no } of waiting.values()) no(new Error(e.message || "the worker didn't load"));
+    waiting.clear();
+};
 const core = (method, ...args) => new Promise((yes, no) => {
     waiting.set(++asked, { yes, no });
     worker.postMessage([asked, method, args]);
@@ -238,5 +243,9 @@ const LINES = {
 };
 size(Object.entries(LINES).map(([id, n]) => [id, Array(n).fill("\u00a0").join("\n")]));
 overview(false);
-await core("new");
-button.disabled = false;
+try {
+    await core("new");
+    button.disabled = false;
+} catch (e) {
+    status.textContent = `This browser couldn't start the Tacit core (${e.message ?? e}). A recent Firefox, Chrome or Safari should work.`;
+}

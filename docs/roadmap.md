@@ -13,3 +13,5 @@ Each step leaves something usable, and the assumptions the design rests on are t
 | 6 | Windows, `tacit-relay`, the Tacit Key rework, and the trusted-display protocol | The remaining platforms and pieces, once the core works on Linux and Android |
 | 7 | Outside review, then 1.0 | Before the "unaudited" warning comes off |
 | Later | Hardened mode; a credentialsd provider once its provider interface exists; a reference GUI | Optional, or waiting on outside work |
+
+Alongside step 2 there's a [browser demo](https://cloveian.github.io/tacit/) (`tacit-wasm` and `web/`) that runs the real core on made-up data, to show how a login travels between devices. It isn't a web vault, and won't become one (principle 8): its vault only lives in the page and is gone when the tab closes.

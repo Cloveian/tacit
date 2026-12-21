@@ -5,8 +5,9 @@ const ready = init();
 let t = null;
 
 onmessage = async ({ data: [id, method, args] }) => {
-    await ready;
     try {
+        // a core that couldn't start fails every call with why
+        await ready;
         if (method === "new") {
             t?.free();
             t = new Tacit();

@@ -438,6 +438,15 @@ impl SlotTable {
         Ok(table)
     }
 
+    // the next version on top of this one, before anything else in it changes
+    pub fn child(&self, vault: &VaultId) -> Result<SlotTable> {
+        let mut t = self.clone();
+        t.ver += 1;
+        t.parent = Some(self.hash(vault)?);
+        t.merged = None;
+        Ok(t)
+    }
+
     pub fn hash(&self, vault: &VaultId) -> Result<ObjectId> {
         Ok(name(&self.to_bytes(vault)?))
     }

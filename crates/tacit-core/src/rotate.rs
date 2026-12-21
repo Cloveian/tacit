@@ -103,13 +103,7 @@ pub fn rotate(inp: &RotateIn, rng: &mut impl CryptoRng) -> Result<Rotated> {
 
     let mut t = match &inp.commit {
         Some(live) => crate::checkpoint::commit(vault, inp.parent, live.clone(), None)?,
-        None => {
-            let mut t = inp.parent.clone();
-            t.ver += 1;
-            t.parent = Some(inp.parent.hash(vault)?);
-            t.merged = None;
-            t
-        }
+        None => inp.parent.child(vault)?,
     };
     t.epoch = epoch;
     t.epochs.push(EpochEntry { n: epoch, ck });

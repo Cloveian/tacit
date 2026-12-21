@@ -52,10 +52,7 @@ pub fn enroll(inp: &EnrollIn, rng: &mut impl CryptoRng) -> Result<Enrolled> {
         )?);
     }
 
-    let mut table = inp.parent.clone();
-    table.ver += 1;
-    table.parent = Some(inp.parent.hash(&inp.vault)?);
-    table.merged = None;
+    let mut table = inp.parent.child(&inp.vault)?;
     table.devices.push(Device {
         id: inp.device,
         sign: inp.device_sign,

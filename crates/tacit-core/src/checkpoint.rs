@@ -7,10 +7,7 @@ use crate::vv::{DeviceId, Vv};
 
 // `cut` is what the opening device has merged. replaces an open one that never committed, and a `next` that comes out the same keeps its acks
 pub fn open(vault: &VaultId, parent: &SlotTable, cut: &Vv) -> Result<SlotTable> {
-    let mut t = parent.clone();
-    t.ver += 1;
-    t.parent = Some(parent.hash(vault)?);
-    t.merged = None;
+    let mut t = parent.child(vault)?;
     t.next = Some(Next::over(t.epoch, cut, &t.floor));
     t.well_formed()?;
     Ok(t)
@@ -29,10 +26,7 @@ pub fn commit(
         .next
         .clone()
         .ok_or(Error::Malformed("no checkpoint is open"))?;
-    let mut t = parent.clone();
-    t.ver += 1;
-    t.parent = Some(parent.hash(vault)?);
-    t.merged = None;
+    let mut t = parent.child(vault)?;
     t.floor = Floor {
         ep: next.ep,
         cut: next.cut,

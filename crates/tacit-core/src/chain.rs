@@ -794,11 +794,7 @@ mod tests {
     }
 
     fn child(of: &SlotTable) -> SlotTable {
-        let mut t = of.clone();
-        t.ver += 1;
-        t.parent = Some(of.hash(&VAULT).unwrap());
-        t.merged = None;
-        t
+        of.child(&VAULT).unwrap()
     }
 
     fn offer(chain: &mut Chain, t: &SlotTable, who: &[u8]) -> Result<Offer> {

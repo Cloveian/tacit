@@ -154,10 +154,7 @@ fn summary(who: DeviceId, seed: u8, n: u64, tab: ObjectId, ack: Option<Ack>) -> 
 }
 
 fn child(of: &SlotTable) -> SlotTable {
-    let mut t = of.clone();
-    t.ver += 1;
-    t.parent = Some(of.hash(&VAULT).unwrap());
-    t
+    of.child(&VAULT).unwrap()
 }
 
 #[test]

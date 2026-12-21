@@ -12,7 +12,7 @@ def call(method, path, body=None):
 try:
     s = call("POST", "/session", {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
         "binary": "/usr/bin/chromium", "args": ["--headless=new", "--no-first-run", f"--user-data-dir={sys.argv[1]}"]}}}})["sessionId"]
-    call("POST", f"/session/{s}/url", {"url": "http://localhost:8418/"})
+    call("POST", f"/session/{s}/url", {"url": "http://localhost:8418/page.html"})
     call("POST", f"/session/{s}/timeouts", {"script": 45000})
     for js in ("reg()", "sign(false)", "sign(true)"):
         try:

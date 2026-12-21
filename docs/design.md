@@ -413,6 +413,8 @@ A small root-owned helper, `tacit-uhid`, holds `/dev/uhid` instead. It only ever
 
 systemd's `fido_id` recognises the device by its FIDO descriptor and gives it to the logged-in user like a real key, so browsers need no setup. Chromium first sends a MakeCredential for the relying party `.dummy` to ask which key to use, which `tacitd` answers like any other touch.
 
+Chromium won't make a passkey on a security key that can't verify the user, so the virtual key advertises built-in user verification, as a fingerprint key does. When a request asks for it, `tacitd` sets the UV flag only after a fresh verification (see Invariants), the same as for a site that requires UV. CTAP's `uv` option doesn't say whether the site requires UV or only prefers it. If Chromium sets it whenever the site prefers UV (the WebAuthn default), most Chromium sign-ins need a fresh factor, and a device with no non-weak factor can't answer them at all. Whether it does is (todo).
+
 Browsers treat the virtual key as an external security key, so Tacit's passkeys don't appear in passkey autofill and sign-ins go through "use a security key".
 
 [credentialsd](https://github.com/linux-credentials/credentialsd) would fix that. It is a proposed xdg portal for credentials that aims to let passkey providers plug in, as on Android and Windows. Its provider interface doesn't exist yet, and it currently needs a browser extension and a patched portal. Tacit adds a credentialsd provider once that interface exists, and the virtual key stays as the fallback.

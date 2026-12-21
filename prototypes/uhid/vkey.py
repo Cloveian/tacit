@@ -1,6 +1,7 @@
 # step 1 prototype: a virtual FIDO2 security key on /dev/uhid, to see whether browsers on Linux take it like a real one
 # throwaway. user presence is granted on the spot (printed), credentials live in memory, attestation is "none"
-import hashlib, os, struct
+# --uv reports built-in user verification and sets the UV flag when asked, without verifying anything
+import hashlib, os, struct, sys
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from fido2 import cbor
@@ -20,6 +21,7 @@ AAGUID = bytes(16)
 CAP_WINK, CAP_CBOR, CAP_NMSG = 0x01, 0x04, 0x08
 creds = {}  # credential id -> (rp id, private key, user)
 counter = 0
+UV = "--uv" in sys.argv[1:]
 
 
 def log(*a):
@@ -51,8 +53,16 @@ def cose(pub):
 
 
 def get_info():
-    return {1: ["FIDO_2_0"], 3: AAGUID, 4: {"rk": True, "up": True, "plat": False}, 5: 1200, 9: ["usb"],
+    opts = {"rk": True, "up": True, "plat": False} | ({"uv": True} if UV else {})
+    return {1: ["FIDO_2_0"], 3: AAGUID, 4: opts, 5: 1200, 9: ["usb"],
             10: [{"type": "public-key", "alg": -7}]}
+
+
+def uv_flag(opts):
+    if UV and opts.get("uv"):
+        log("  UV flag set without verifying anything (prototype)")
+        return 0x04
+    return 0
 
 
 def make_credential(p):
@@ -72,7 +82,7 @@ def make_credential(p):
     creds[cid] = (rp["id"], key, user if opts.get("rk") else None)
     counter += 1
     att = AAGUID + struct.pack(">H", len(cid)) + cid + cose(key.public_key())
-    auth = hashlib.sha256(rp["id"].encode()).digest() + bytes([0x41]) + struct.pack(">I", counter) + att
+    auth = hashlib.sha256(rp["id"].encode()).digest() + bytes([0x41 | uv_flag(opts)]) + struct.pack(">I", counter) + att
     return 0, {1: "none", 2: auth, 3: {}}
 
 
@@ -93,7 +103,8 @@ def get_assertion(p):
         counter += 1
     else:
         log(f"  silent check (up=false) for {rp_id}")
-    auth = hashlib.sha256(rp_id.encode()).digest() + bytes([0x01 if up else 0]) + struct.pack(">I", counter)
+    flags = (0x01 if up else 0) | uv_flag(opts)
+    auth = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + struct.pack(">I", counter)
     sig = key.sign(auth + cdh, ec.ECDSA(hashes.SHA256()))
     out = {1: {"type": "public-key", "id": cid}, 2: auth, 3: sig}
     if user and not allow:

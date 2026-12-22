@@ -58,7 +58,9 @@ flowchart TD
     SESOPEN -- "Yes" --> CONSENT["Click or tap to consent; site shown comes from the request"]
     CONSENT --> SERVE["Serve; rate-limited and logged"]
 
-    KIND -- "UV passkey, or site requires UV" --> TD1{"Trusted display enrolled?"}
+    KIND -- "Silent check (up: false)" --> SILENT["Answer from the index, presence flag off; signed if the key is open, random bytes otherwise"]
+
+    KIND -- "UV passkey, or the browser asks for UV" --> TD1{"Trusted display enrolled?"}
     TD1 -- "Yes" --> TDCONF1["Confirm the site on the trusted display"] --> FRESH
     TD1 -- "No" --> FRESH["Fresh non-weak factor: device PIN, key with its PIN, or watch PIN mode"]
     FRESH --> SIGNUV["Sign with UV set"] --> WIPE["Wipe the UV key"]

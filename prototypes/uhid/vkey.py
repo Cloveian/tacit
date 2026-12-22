@@ -2,6 +2,7 @@
 # throwaway. user presence is granted on the spot (printed), credentials live in memory, attestation is "none"
 # --uv reports built-in user verification and sets the UV flag when asked, without verifying anything
 # --uv-skip reports it too but leaves the flag off when asked. --uv-unset reports it as not set up (uv: false)
+# --junk-silent answers a silent check (up: false) with random bytes for a signature, like tacitd for a passkey that isn't open
 import hashlib, os, struct, sys
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -23,7 +24,7 @@ CAP_WINK, CAP_CBOR, CAP_NMSG = 0x01, 0x04, 0x08
 creds = {}  # credential id -> (rp id, private key, user)
 counter = 0
 pending = []  # (credential id, rp id, cdh, flags) left for GetNextAssertion
-UV, SKIP, UNSET = ("--" + a in sys.argv[1:] for a in ("uv", "uv-skip", "uv-unset"))
+UV, SKIP, UNSET, JUNK = ("--" + a in sys.argv[1:] for a in ("uv", "uv-skip", "uv-unset", "junk-silent"))
 
 
 def log(*a):
@@ -97,7 +98,12 @@ def make_credential(p):
 def assertion(cid, rp_id, cdh, flags, with_user):
     _, key, user = creds[cid]
     auth = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + struct.pack(">I", counter)
-    out = {1: {"type": "public-key", "id": cid}, 2: auth, 3: key.sign(auth + cdh, ec.ECDSA(hashes.SHA256()))}
+    if JUNK and not flags & 0x01:
+        log("  silent check answered with a junk signature")
+        sig = os.urandom(72)  # longest DER P-256 signature
+    else:
+        sig = key.sign(auth + cdh, ec.ECDSA(hashes.SHA256()))
+    out = {1: {"type": "public-key", "id": cid}, 2: auth, 3: sig}
     if user and with_user:
         out[4] = user
     return out

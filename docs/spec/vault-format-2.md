@@ -173,6 +173,38 @@ vv    = [ [device ID, u64], ... ]       ; sorted by device ID, zero counters lef
 
 A counter in a `vv` is the `n` of the object that bumped it, so a device's own entry in a `vv` is at most its latest `n`. An entry is accepted if its device is in the accepted table and not revoked (a revoked device's objects are covered under Revocation), its signature checks, each value's `ep` is an epoch in the table (so at or above `floor.ep`), and every counter in the entry's `vv`s is at most the highest `n` this device has seen from that device (what the floor's `cut` covers counts as seen, since a commit threw those entries away on every device), except counters of devices that are revoked or retired, which have no later edits to poison. Otherwise it waits. Without the last check, an enrolled device could write counters far ahead for another device, and that device's real edits would look older than the poisoned value and be dropped. An entry from a device the table doesn't list yet waits for the table, and so does one whose `vv` has an ID that is not listed, revoked or retired: a writer can only know an ID once it holds a table that has it.
 
+### What an entry holds
+
+Field names and kinds are fixed per kind of entry, so every device puts the same field under the same key. A field with a name a device doesn't know is merged like any other and not shown. Text is UTF-8.
+
+A login:
+
+| `f` | `k` | Holds |
+|---|---|---|
+| `title` | 0 | What the list shows |
+| `username` | 0 | |
+| `url` | 0 | |
+| `password` | 1 | |
+| `totp` | 1 | The base32 secret, RFC 6238 with SHA-1, 6 *dih*gits and 30 seconds |
+| `notes` | 1 | |
+
+A passkey, which is any entry with a `cred` field:
+
+| `f` | `k` | Holds |
+|---|---|---|
+| `rp` | 0 | The relying party ID |
+| `cred` | 0 | The credential ID, 16 random bytes made with the passkey |
+| `user` | 0 | The user handle the site gave, up to 64 bytes |
+| `username` | 0 | The site's `user.name` |
+| `display` | 0 | The site's `user.displayName`, left out when it is empty |
+| `key` | 2, or 1 for a passkey not marked UV | The P-256 private scalar, 32 bytes big-endian, used with ES256 (COSE -7) |
+
+- Marking a passkey UV or not is a write of `key` under the other kind. Merge goes by `f`, so the newer value replaces the older one whichever kind it is under.
+- The credential ID isn't the entry ID. Entry IDs are visible to carriers and credential IDs to sites, and keeping them apart means the two can't be joined.
+- Every vault passkey is *dih*scoverable, whatever the site asked for, as with the platform providers. A site that made a non-discoverable one sends its ID in the allow list anyway.
+- The signature counter is always 0, which tells a site that the passkey can be on more than one device.
+- ES256 only. Another algorithm would come as another field name.
+
 ### Merge
 
 An entry ID's state is built from every object a device holds for it, and doesn't depend on the order they arrive. `a >= b` means every counter in `a` is at least the same counter in `b`.
@@ -348,6 +380,8 @@ Added to `docs/spec/vectors/`, on top of part 1's composite vault.
 - Checkpoints: the straggler (a device offline that holds a live value, a relay that withholds the delete, the straggler re-sealing at the new epoch, the delete retired by a commit, and the re-seal arriving afterwards: the commit must not happen without the straggler's ack, and a replay of the re-seal after a commit that did include it must be rejected by rule 0); a device restored from backup across a commit; a checkpoint with no rotation (`next.ep` is the current epoch, `floor.ep` stays put); a fork where both branches rotated, resolved before and after a commit; a pre-delete value replayed to a device that has the tombstone and to a new one that got it in its first sync.
 
 ## Left for part 3
+
+Part 3 has started with [tacitd.md](tacitd.md), the session, socket API and virtual key of `tacitd` on Linux.
 
 - How a device unwraps a slot's private key: the device + key combination (TPM wrap secret and hmac-secret output through a KDF), the TPM sealed object layout, and how Keystore wraps the X25519 key. The platform bindings. Part 1 and this part assume them and the prototypes check them.
 - What a relay speaks: authentication, how it names things, how big a request can be. Carriers here are only layouts.

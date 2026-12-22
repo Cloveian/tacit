@@ -938,9 +938,19 @@ dependencies = [
 name = "tacitctl"
 version = "0.1.0"
 dependencies = [
- "getrandom",
  "rand_core",
  "serde_json",
+ "tacit-core",
+ "tacitd",
+ "zeroize",
+]
+
+[[package]]
+name = "tacitd"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "rand_core",
  "tacit-core",
  "tacit-tpm",
  "zeroize",

@@ -10,13 +10,12 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-getrandom = "0.4"
 rand_core = "0.10.1"
 serde_json = "1.0.157"
 tacit-core = { path = "../tacit-core" }
-tacit-tpm = { path = "../tacit-tpm", optional = true }
+tacitd = { path = "../tacitd" }
 zeroize = "1.9.2"
 
 # device keys sealed to a TPM (TACIT_TPM), needs the system tpm2-tss
 [features]
-tpm = ["dep:tacit-tpm"]
+tpm = ["tacitd/tpm"]

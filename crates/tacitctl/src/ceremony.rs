@@ -20,10 +20,8 @@ use tacit_core::vv::DeviceId;
 use tacit_core::words;
 use zeroize::Zeroizing;
 
-use crate::opening::{
-    Open, Start, device_start, freeze_to_floor, load_chain, load_entries, open_device, save,
-};
-use crate::{Opts, Res, device, hex, is_free, store, term};
+use crate::opening::{Open, Start, device_start, freeze_to_floor, load_chain, load_entries, save};
+use crate::{Opts, Res, device, hex, is_free, open_device, store, term};
 
 use crate::device::Local;
 use crate::rng::SysRng;

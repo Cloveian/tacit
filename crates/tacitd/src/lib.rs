@@ -1,0 +1,76 @@
+// the vault folder on one device: objects on disk, this device's own files and keys, and opening it all into a Vault.
+// tacitd holds it open, tacitctl uses the same code on the folder directly
+pub mod device;
+pub mod opening;
+pub mod rng;
+pub mod store;
+pub mod tpm;
+
+use std::error::Error;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tacit_core::argon2::FLOOR;
+use tacit_core::object::VaultId;
+use tacit_core::setup::{Setup, SetupIn, setup};
+use tacit_core::tablesig::public_key;
+
+use crate::device::Local;
+use crate::rng::SysRng;
+
+pub type Res<T> = Result<T, Box<dyn Error>>;
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.is_ascii() || s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len() / 2)
+        .map(|i| {
+            s.get(2 * i..2 * i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        })
+        .collect()
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+// the device files are written, the vault objects wait for write_vault (a key not confirmed keeps nothing)
+pub fn make_vault(
+    root: &Path,
+    pin: &[u8],
+    password: &[u8],
+    tcti: Option<&str>,
+) -> Res<(VaultId, Setup)> {
+    let mut rng = SysRng;
+    let (local, un) = Local::create(root, None, pin, tcti, &mut rng)?;
+    let made = setup(
+        &SetupIn {
+            vault: local.vault,
+            device: local.device,
+            device_sign: public_key(&un.sign),
+            device_slot: un.slot_pub,
+            password,
+            retyped: password,
+            argon: FLOOR,
+        },
+        &mut rng,
+    )?;
+    Ok((local.vault, made))
+}
+
+pub fn write_vault(root: &Path, vault: &VaultId, made: &Setup) -> Res<()> {
+    store::write_table(root, vault, &made.table)?;
+    device::write_anchor(root, &made.table.hash(vault)?)?;
+    for seal in &made.seals {
+        store::write_seal(root, vault, seal)?;
+    }
+    Ok(())
+}

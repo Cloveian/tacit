@@ -1,30 +1,21 @@
 // tacitctl: a vault in a directory, from the terminal (the step 2 demo, one device, no deamon)
 mod ceremony;
 mod demo;
-mod device;
 mod login;
-mod opening;
-mod rng;
 #[cfg(test)]
 mod sim;
-mod store;
 mod term;
-mod tpm;
+
+pub use tacitd::{Res, device, hex, make_vault, now, opening, rng, store, unhex, write_vault};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand_core::Rng;
-use tacit_core::argon2::FLOOR;
 use tacit_core::entry::EntryId;
 use tacit_core::keys::KeyKind;
-use tacit_core::object::VaultId;
 use tacit_core::secret::Secret;
-use tacit_core::setup::{Setup, SetupIn, setup};
-use tacit_core::tablesig::public_key;
 use tacit_core::totp;
 use tacit_core::trigger::{self, Retirable};
 use tacit_core::vault::{Record, Vault};
@@ -35,28 +26,9 @@ use crate::ceremony::{
     ask_password_and_keys, change_password, commit_checkpoint, enroll_device, open_checkpoint,
     open_recovered, revoke_device,
 };
-use crate::device::Local;
 use crate::login::FIELDS;
-use crate::opening::{Open, device_start, load_chain, open_device, save};
+use crate::opening::{Open, device_start, load_chain, open_pin, save};
 use crate::rng::SysRng;
-
-pub type Res<T> = Result<T, Box<dyn Error>>;
-
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.is_ascii() || s.len() % 2 != 0 {
-        return None;
-    }
-    (0..s.len() / 2)
-        .map(|i| {
-            s.get(2 * i..2 * i + 2)
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        })
-        .collect()
-}
 
 const SWITCHES: [&str; 7] = [
     "show",
@@ -177,10 +149,9 @@ fn put(o: &mut Open, id: EntryId, fields: &[Given]) -> Res<()> {
     save(o, &e)
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+fn open_device(root: &Path) -> Res<Open> {
+    let pin = term::secret("PIN: ", Some("TACIT_PIN"))?;
+    open_pin(root, pin.as_bytes())
 }
 
 fn code_line(seed: &str) -> Res<String> {
@@ -250,39 +221,6 @@ fn init(o: &Opts) -> Res<()> {
         let _ = fs::remove_dir_all(&root);
     }
     made
-}
-
-// the device files are written, the vault objects wait for write_vault (a key not confirmed keeps nothing)
-fn make_vault(
-    root: &Path,
-    pin: &[u8],
-    password: &[u8],
-    tcti: Option<&str>,
-) -> Res<(VaultId, Setup)> {
-    let mut rng = SysRng;
-    let (local, un) = Local::create(root, None, pin, tcti, &mut rng)?;
-    let made = setup(
-        &SetupIn {
-            vault: local.vault,
-            device: local.device,
-            device_sign: public_key(&un.sign),
-            device_slot: un.slot_pub,
-            password,
-            retyped: password,
-            argon: FLOOR,
-        },
-        &mut rng,
-    )?;
-    Ok((local.vault, made))
-}
-
-fn write_vault(root: &Path, vault: &VaultId, made: &Setup) -> Res<()> {
-    store::write_table(root, vault, &made.table)?;
-    device::write_anchor(root, &made.table.hash(vault)?)?;
-    for seal in &made.seals {
-        store::write_seal(root, vault, seal)?;
-    }
-    Ok(())
 }
 
 // only a missing or readable-and-empty directory is ours to clean up after

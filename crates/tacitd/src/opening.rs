@@ -14,20 +14,20 @@ use tacit_core::vault::{Accept, Flag, Vault};
 use tacit_core::vv::DeviceId;
 use tacit_core::vv::Vv;
 
-use crate::{Res, device, hex, now, store, term};
+use crate::{Res, device, hex, now, store};
 
 use crate::device::Local;
 use crate::rng::SysRng;
 
 // a vault opened with this device's PIN
-pub(crate) struct Open {
-    pub(crate) root: PathBuf,
-    pub(crate) vault: Vault,
+pub struct Open {
+    pub root: PathBuf,
+    pub vault: Vault,
 }
 
 // offered again until a pass adds nothing: an entry waits for others it names, whatever order the files came in
 // returns the entries the table's floor threw out, which the caller can delete from its disk
-pub(crate) fn load_entries(
+pub fn load_entries(
     vault: &mut Vault,
     mut entries: Vec<Entry>,
     merged: &BTreeSet<ObjectId>,
@@ -79,7 +79,7 @@ pub(crate) fn load_entries(
 }
 
 // rule 0 of the table's floor first, so what it threw out is told apart on arrival
-pub(crate) fn freeze_to_floor(root: &Path, vault: &mut Vault) -> Res<()> {
+pub fn freeze_to_floor(root: &Path, vault: &mut Vault) -> Res<()> {
     let floor = vault.table().floor.clone();
     if !floor_is_start(&floor) {
         vault.freeze(&store::read_manifests(root, &floor.live)?)?;
@@ -110,13 +110,13 @@ fn warn(flags: &[Flag]) {
 }
 
 // the current table: every table on disk offered to a chain that starts at this device's anchor, until a pass adds nothing
-pub(crate) fn current_table(root: &Path, vault: &VaultId, start: &Start) -> Res<SlotTable> {
+pub fn current_table(root: &Path, vault: &VaultId, start: &Start) -> Res<SlotTable> {
     Ok(load_chain(root, vault, start)?.current().clone())
 }
 
 // where a chain starts. a device starts from the table it was handed and needs its own latest ack to take a commit (rule 8).
 // a recovery has neither, so it takes the newet table by version with no chain check. opening the recovery slot doesn't vouch for it, a planted table can copy that slot, so recovery is a read-only view that a planted table could rewind or hide entries from
-pub(crate) enum Start {
+pub enum Start {
     Device(Option<Ack>),
     Newest,
 }
@@ -129,7 +129,7 @@ fn latest_of<'a>(summaries: &'a [Summary], device: &DeviceId) -> Option<&'a Summ
 }
 
 // this device's latest ack, from the summaries it has written
-pub(crate) fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
+pub fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
     // the latest ack it published, a later summary without one (nothing was open) doesn't take it back
     let acked = summaries
         .iter()
@@ -139,7 +139,7 @@ pub(crate) fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
 }
 
 // own_start for a ceremony with no device key at hand: only summaries signed with the key its anchor table lists count, so a planted one can't move its ack
-pub(crate) fn device_start(root: &Path, vault: &VaultId, device: &DeviceId) -> Res<Start> {
+pub fn device_start(root: &Path, vault: &VaultId, device: &DeviceId) -> Res<Start> {
     let anchor = device::read_anchor(root)?;
     let first = store::read_tables(root, vault)?
         .into_iter()
@@ -157,7 +157,7 @@ pub(crate) fn device_start(root: &Path, vault: &VaultId, device: &DeviceId) -> R
     Ok(own_start(&summaries, device))
 }
 
-pub(crate) fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
+pub fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
     let mut tables = Vec::new();
     for t in store::read_tables(root, vault)? {
         tables.push((t.hash(vault)?, t.to_bytes(vault)?, t.ver));
@@ -231,12 +231,7 @@ pub(crate) fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Cha
     Ok(chain)
 }
 
-pub(crate) fn open_device(root: &Path) -> Res<Open> {
-    let pin = term::secret("PIN: ", Some("TACIT_PIN"))?;
-    open_pin(root, pin.as_bytes())
-}
-
-pub(crate) fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
+pub fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
     let local = Local::load(root)?;
     let un = local.unlock(pin)?;
     // a summary someone planted under this device's id would move its counter and ack, so only ones it signed count
@@ -398,7 +393,7 @@ fn tidy(o: &Open) -> Res<()> {
 }
 
 // the counter goes to disk before the entry does
-pub(crate) fn save(o: &Open, e: &Entry) -> Res<()> {
+pub fn save(o: &Open, e: &Entry) -> Res<()> {
     device::write_counter(&o.root, o.vault.counter())?;
     store::write_entry(&o.root, &o.vault.id(), e)
 }

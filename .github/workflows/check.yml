@@ -20,7 +20,7 @@ jobs:
       # tacit-tpm links tpm2-tss, and its tests run on swtpm
       - run: sudo apt-get update && sudo apt-get install -y libtss2-dev swtpm
       # cryptography, the vector checkers verify signatures and decrypt with it
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - run: python3 -m pip install cryptography==51.0.1

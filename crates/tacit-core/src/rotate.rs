@@ -23,8 +23,8 @@ pub struct RotateIn<'a> {
     pub cut: Vv,
     // a password change: `password` is the new one, this is its second typing. the recovery section is split again
     pub resplit: Option<&'a [u8]>,
-    // the `live` every device acked the parent's open checkpoint with. that checkpoint commits in the same table
-    pub commit: Option<Vec<ObjectId>>,
+    // the parent's open checkpoint, when every device acked it. it commits in the same table
+    pub commit: Option<crate::checkpoint::Ready>,
 }
 
 pub struct Rotated {
@@ -102,7 +102,7 @@ pub fn rotate(inp: &RotateIn, rng: &mut impl CryptoRng) -> Result<Rotated> {
     }
 
     let mut t = match &inp.commit {
-        Some(live) => crate::checkpoint::commit(vault, inp.parent, live.clone(), None)?,
+        Some(ready) => crate::checkpoint::commit(vault, inp.parent, ready, None)?,
         None => inp.parent.child(vault)?,
     };
     t.epoch = epoch;
@@ -360,6 +360,7 @@ mod tests {
 
     #[test]
     fn a_password_change_can_commit_a_ready_checkpoint_too() {
+        use crate::checkpoint::Ready;
         use crate::open::recovery_slot_key;
         let (two, printed) = two_with_keys();
         let parent = crate::checkpoint::open(&VAULT, &two, &Vv::new(vec![(A, 3)])).unwrap();
@@ -372,7 +373,7 @@ mod tests {
                 password: new,
                 cut: Vv::new(vec![(B, 2)]),
                 resplit: Some(new),
-                commit: Some(vec![[5; 32]]),
+                commit: Some(Ready::as_opened_by(&parent, vec![[5; 32]])),
             },
             &mut Fixed(0x7a),
         )
@@ -398,7 +399,7 @@ mod tests {
                     password: PASSWORD,
                     cut: Vv::default(),
                     resplit: None,
-                    commit: Some(vec![]),
+                    commit: Some(Ready::as_opened_by(&two, vec![])),
                 },
                 &mut Fixed(0x7b),
             )

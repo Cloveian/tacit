@@ -105,7 +105,13 @@ fn build_chain() -> Built {
     let t3 = rot.table;
 
     // the rotation opened a checkpoint already, so the next table is its commit: floor at the new epoch, the revoked device retired
-    let t4 = checkpoint::commit(&VAULT, &t3, vec![], None).unwrap();
+    let t4 = checkpoint::commit(
+        &VAULT,
+        &t3,
+        &checkpoint::Ready::as_opened_by(&t3, vec![]),
+        None,
+    )
+    .unwrap();
     let sigs4 = sign(&t3, &keys2, &t4);
 
     // and one more checkpoint opened on top of it

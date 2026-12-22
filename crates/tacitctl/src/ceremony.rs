@@ -21,7 +21,7 @@ use tacit_core::words;
 use zeroize::Zeroizing;
 
 use crate::opening::{
-    Open, Start, current_table, device_start, freeze_to_floor, load_entries, open_device, save,
+    Open, Start, device_start, freeze_to_floor, load_chain, load_entries, open_device, save,
 };
 use crate::{Opts, Res, device, hex, is_free, store, term};
 
@@ -45,21 +45,22 @@ pub(crate) fn ask_password_and_keys() -> Res<(Zeroizing<String>, Vec<Secret<32>>
     Ok((password, printed))
 }
 
-// the current table and every key the recovery slot holds, from the password and the printed keys
-pub(crate) fn recovered_keys(
+// the chain and every key the recovery slot holds, from the password and the printed keys
+pub(crate) fn recovered_chain(
     root: &Path,
     password: &[u8],
     printed: &[Secret<32>],
     newest: bool,
-) -> Res<(SlotTable, Keys)> {
+) -> Res<(Chain, Keys)> {
     let (vault_id, device) = device::ids(root)?;
     let start = if newest {
         Start::Newest
     } else {
         device_start(root, &vault_id, &device)?
     };
-    let table = current_table(root, &vault_id, &start)?;
-    let sk = recovery_slot_key(&table, &vault_id, printed, password)
+    let chain = load_chain(root, &vault_id, &start)?;
+    let table = chain.current();
+    let sk = recovery_slot_key(table, &vault_id, printed, password)
         .map_err(|_| "the password and keys don't open this vault")?;
     let slot = table
         .slots
@@ -68,13 +69,23 @@ pub(crate) fn recovered_keys(
         .map(|s| s.id)
         .ok_or("no recovery slot")?;
     let keys = open_seals(
-        &table,
+        table,
         &vault_id,
         &slot,
         &sk,
         &store::read_seals(root, &vault_id)?,
     )?;
-    Ok((table, keys))
+    Ok((chain, keys))
+}
+
+pub(crate) fn recovered_keys(
+    root: &Path,
+    password: &[u8],
+    printed: &[Secret<32>],
+    newest: bool,
+) -> Res<(SlotTable, Keys)> {
+    let (chain, keys) = recovered_chain(root, password, printed, newest)?;
+    Ok((chain.current().clone(), keys))
 }
 
 pub(crate) fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<Vault> {
@@ -255,7 +266,8 @@ pub(crate) fn rotation(
 ) -> Res<Rotation> {
     let root = on_this_device.root.clone();
     let root = root.as_path();
-    let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    let (chain, keys) = recovered_chain(root, password.as_bytes(), printed, false)?;
+    let parent = chain.current();
     // revoking cant be undone, so the ID start has to be long enough and name exactly one device
     let victim = which
         .map(|w| {
@@ -278,14 +290,11 @@ pub(crate) fn rotation(
     }
     let vault = on_this_device.vault.id();
     // a ready checkpoint commits with the rotation, the new `next` would drop its acks
-    let ready = match &parent.next {
-        Some(next) => progress(root, &parent, next)?.live,
-        None => None,
-    };
+    let ready = ready(root, &chain)?;
     let rot = rotate(
         &RotateIn {
             vault,
-            parent: &parent,
+            parent,
             revoke: victim.as_slice(),
             password: new_password.unwrap_or(password).as_bytes(),
             cut: on_this_device.vault.cut(),
@@ -296,14 +305,14 @@ pub(crate) fn rotation(
     )?;
     let mut sigs = sign_with_secrets(
         &vault,
-        &parent,
+        parent,
         &keys,
         password.as_bytes(),
         printed,
         &rot.hash,
     )?;
     sigs.push(rot.signer_sig.clone());
-    admit_table(root, &parent, &rot.table, &sigs)?;
+    admit_table(root, parent, &rot.table, &sigs)?;
     for seal in &rot.seals {
         store::write_seal(root, &vault, seal)?;
     }
@@ -392,23 +401,20 @@ pub(crate) fn open_checkpoint_on(
     printed: &[Secret<32>],
 ) -> Res<Opened> {
     let root = this.root.as_path();
-    let (parent, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    let (chain, keys) = recovered_chain(root, password.as_bytes(), printed, false)?;
+    let parent = chain.current();
     let vault = this.vault.id();
     let cut = this.vault.cut();
-    let ready = match &parent.next {
-        Some(next) => progress(root, &parent, next)?.live,
-        None => None,
-    };
     // replacing one every device acked would throw the acks away, so it commits in this table
-    let (table, opened) = match ready {
-        Some(live) => {
-            let t = checkpoint::commit(&vault, &parent, live, Some(&cut))?;
+    let (table, opened) = match ready(root, &chain)? {
+        Some(ready) => {
+            let t = checkpoint::commit(&vault, parent, &ready, Some(&cut))?;
             let reopened = t.next.is_some();
             let gone = t.retired.len() - parent.retired.len();
             (t, Opened::Committed { reopened, gone })
         }
         None => {
-            let t = checkpoint::open(&vault, &parent, &cut)?;
+            let t = checkpoint::open(&vault, parent, &cut)?;
             let replaced = parent.next.is_some() && parent.next != t.next;
             (
                 t,
@@ -422,13 +428,13 @@ pub(crate) fn open_checkpoint_on(
     };
     let sigs = sign_with_secrets(
         &vault,
-        &parent,
+        parent,
         &keys,
         password.as_bytes(),
         printed,
         &table.hash(&vault)?,
     )?;
-    admit_table(root, &parent, &table, &sigs)?;
+    admit_table(root, parent, &table, &sigs)?;
     Ok(opened)
 }
 
@@ -454,12 +460,27 @@ fn progress(root: &Path, table: &SlotTable, next: &Next) -> Res<Progress> {
     Ok(peers.progress(table, next)?)
 }
 
+// the current table's checkpoint when every device acked it, with what its commit retires
+fn ready(root: &Path, chain: &Chain) -> Res<Option<checkpoint::Ready>> {
+    let table = chain.current();
+    let Some(next) = &table.next else {
+        return Ok(None);
+    };
+    Ok(progress(root, table, next)?
+        .live
+        .map(|live| checkpoint::Ready {
+            live,
+            retire: chain.retiring(),
+        }))
+}
+
 // returns the floor's epoch and how many devices retire
 pub(crate) fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res<(u64, usize)> {
-    let (table, keys) = recovered_keys(root, password.as_bytes(), printed, false)?;
+    let (chain, keys) = recovered_chain(root, password.as_bytes(), printed, false)?;
+    let table = chain.current();
     let (vault, _) = device::ids(root)?;
     let next = table.next.clone().ok_or("no checkpoint is open")?;
-    let progress = progress(root, &table, &next)?;
+    let progress = progress(root, table, &next)?;
     for dev in &progress.blocking {
         println!(
             "device {} hasn't acked this checkpoint yet (open it once, or revoke it)",
@@ -467,10 +488,14 @@ pub(crate) fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res
         );
     }
     let live = progress.live.ok_or("the checkpoint can't commit yet")?;
-    let commit = checkpoint::commit(&vault, &table, live, None)?;
+    let ready = checkpoint::Ready {
+        live,
+        retire: chain.retiring(),
+    };
+    let commit = checkpoint::commit(&vault, table, &ready, None)?;
     let gone = commit.retired.len() - table.retired.len();
     let hash = commit.hash(&vault)?;
-    let sigs = sign_with_secrets(&vault, &table, &keys, password.as_bytes(), printed, &hash)?;
-    admit_table(root, &table, &commit, &sigs)?;
+    let sigs = sign_with_secrets(&vault, table, &keys, password.as_bytes(), printed, &hash)?;
+    admit_table(root, table, &commit, &sigs)?;
     Ok((next.ep, gone))
 }

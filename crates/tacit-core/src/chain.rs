@@ -320,6 +320,19 @@ impl Chain {
         }
     }
 
+    // what a commit of the current table's checkpoint retires, the devices revoked in its opener. with the opener never held
+    // it's the oldest held table's, which a device holding the real opener refuses if one got revoked in between (todo)
+    pub fn retiring(&self) -> Vec<DeviceId> {
+        let cur = self.current();
+        let Some(next) = &cur.next else {
+            return vec![];
+        };
+        let (op, _) = self.opener(cur, next);
+        revoked_ids(op)
+            .filter(|d| !cur.retired.contains(d))
+            .collect()
+    }
+
     fn is_pruned_at(&self, t: &SlotTable) -> bool {
         self.pruned
             .and_then(|p| self.held(&p))
@@ -726,6 +739,7 @@ fn check_transition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkpoint::Ready;
     use crate::secret::Secret;
     use crate::slot::{Factor, FactorKind};
     use crate::table::tests::sample;
@@ -1247,7 +1261,7 @@ mod tests {
 
     // an honest commit of the checkpoint `of` has open: the chunks named, and every device revoked in `of` moved to retired
     fn commit_of(of: &SlotTable, live: Vec<ObjectId>) -> SlotTable {
-        crate::checkpoint::commit(&VAULT, of, live, None).unwrap()
+        crate::checkpoint::commit(&VAULT, of, &Ready::as_opened_by(of, live), None).unwrap()
     }
 
     fn ack_of(t: &SlotTable, live: Vec<ObjectId>) -> Ack {
@@ -1575,6 +1589,31 @@ mod tests {
             offer(&mut c, &commit_of(&late, vec![]), &[33, 31]),
             Err(Error::Malformed("retired isn't what the commit retires"))
         );
+    }
+
+    #[test]
+    fn the_builder_retires_what_the_chain_names_not_what_the_parent_has_revoked() {
+        let one = chain().current().devices[0].id;
+        let mut c = chain();
+        let plain = opened(c.current(), cut());
+        offer(&mut c, &plain, &[33, 31]).unwrap();
+        let mut late = child(&plain);
+        late.devices[0].state = DeviceState::Revoked;
+        offer(&mut c, &late, &[33, 31]).unwrap();
+        c.set_ack(Some(ack_of(&plain, vec![])));
+
+        assert!(!c.retiring().contains(&one));
+        let ready = Ready {
+            live: vec![],
+            retire: c.retiring(),
+        };
+        let t = crate::checkpoint::commit(&VAULT, &late, &ready, None).unwrap();
+        assert_eq!(
+            offer(&mut c, &t, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert!(c.current().devices.iter().any(|d| d.id == one));
+        assert!(c.retiring().is_empty());
     }
 
     #[test]

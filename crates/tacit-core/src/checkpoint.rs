@@ -1,5 +1,4 @@
 // the tables that open a checkpoint with no rotation (same keys, a `next` at the current epoch) and commit one
-use crate::chain::revoked_ids;
 use crate::error::{Error, Result};
 use crate::object::{ObjectId, VaultId};
 use crate::table::{Floor, Next, SlotTable};
@@ -13,13 +12,19 @@ pub fn open(vault: &VaultId, parent: &SlotTable, cut: &Vv) -> Result<SlotTable> 
     Ok(t)
 }
 
-// commits the parent's open checkpoint with the `live` its acks name, retiring what the parent has revoked
-// thats only what was revoked when it opened while every revocation rotates. a device revoked later without one gets retired too, and a device holding the opener refuses that (todo)
-// with `open` the same table opens the next one over that cut, none when nothing newer came in (same `next` again)
+// what a commit needs besides its parent: the `live` every ack names, and the devices revoked in the table that opened the
+// checkpoint, which `Chain::retiring` knows and the parent alone doesn't (a fork resolution can revoke without rotating)
+pub struct Ready {
+    pub live: Vec<ObjectId>,
+    pub retire: Vec<DeviceId>,
+}
+
+// commits the parent's open checkpoint. with `open` the same table opens the next one over that cut, none when nothing
+// newer came in (same `next` again)
 pub fn commit(
     vault: &VaultId,
     parent: &SlotTable,
-    live: Vec<ObjectId>,
+    ready: &Ready,
     open: Option<&Vv>,
 ) -> Result<SlotTable> {
     let next = parent
@@ -30,17 +35,25 @@ pub fn commit(
     t.floor = Floor {
         ep: next.ep,
         cut: next.cut,
-        live,
+        live: ready.live.clone(),
     };
     t.epochs.retain(|e| e.n >= next.ep);
-    let gone: Vec<DeviceId> = revoked_ids(parent).collect();
-    t.devices.retain(|d| !gone.contains(&d.id));
-    t.retired.extend(gone);
+    t.devices.retain(|d| !ready.retire.contains(&d.id));
+    t.retired.extend(ready.retire.iter().copied());
     t.next = open
         .map(|cut| Next::over(t.epoch, cut, &t.floor))
         .filter(|n| Some(n) != parent.next.as_ref());
     t.well_formed()?;
     Ok(t)
+}
+
+#[cfg(test)]
+impl Ready {
+    // for tests that build tables by hand: right whenever nothing was revoked between the opener and `parent`
+    pub(crate) fn as_opened_by(parent: &SlotTable, live: Vec<ObjectId>) -> Ready {
+        let retire = crate::chain::revoked_ids(parent).collect();
+        Ready { live, retire }
+    }
 }
 
 #[cfg(test)]

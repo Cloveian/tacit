@@ -28,3 +28,17 @@ Not tried: the same on Windows (TBS, whether a normal process can make DA-protec
 - `/dev/uhid` was open to the user on this machine only because a game streaming app's udev rule (Sunshine) opens it to the `input` group and tags it `uaccess`, so whoever is logged in gets it too. That's the access design.md keeps from your user by putting it behind `tacit-uhid`.
 
 To try it in a browser (needs read and write on `/dev/uhid`): run `python3 prototypes/uhid/vkey.py` in one terminal and `python3 -m http.server 8418 -b localhost -d prototypes/uhid` in another, open `http://localhost:8418/page.html` in Firefox or Chromium (the page leaves the relying party to its host, and an IP address like `127.0.0.1` can't be one), press Register, then Sign in (Chromium needs `vkey.py --uv`). The page asks with UV `discouraged` unless it's opened as `page.html?uv=preferred` or `?uv=required`. `vkey.py` prints each request it answers, and Ctrl-C removes the device.
+
+## A real security key over raw CTAP2 on Linux (`seckey/`), 2026-12-21
+
+`try.py` does what `tacitd` would do with a security key, straight over CTAP2 with python-fido2 and no browser: design.md's two credentials per key, their hmac-secret outputs, and an admin table signature checked the way spec part 2 checks a `fido` signer. Both credentials are non-discoverable, so nothing is stored on the key. Tried on an RS-Key (CTAP 2.1, PIN set, `hmac-secret`, `credProtect`, ES256 and EdDSA):
+
+- Both credentials are made with `hmac-secret`, the daily one with `credProtect` 1 (ES256), the PIN-only one with `credProtect` 3 (EdDSA), and the key confirms both levels.
+- The daily credential gives the same output twice without the PIN, and a different one with it, so the tap path and the PIN path are separate secrets.
+- The PIN-only credential without the PIN gets `NO_CREDENTIALS`: even given its credential ID, the key answers as if it didn't hold it.
+- With the PIN, the PIN-only credential signs a slot-table hash. The four checks spec part 2 makes all pass: the `rpIdHash`, UP and UV both set, `cd` as `webauthn.get` with the table hash as its challenge, and the signature over `ad || SHA-256(cd)`.
+- A CTAP 2.1 PIN token loses its permissions once used, so each step gets a new one from the PIN typed once. The run takes about 16 s, 7 touches or so.
+
+Not tried: NFC, the same on Android and Windows, Tacit Key, and a real key's assertion kept as a test vector (spec part 2 asks for one).
+
+To run it (your PIN once, about 7 touches, it stops at a wrong PIN): `python3 prototypes/seckey/try.py`.

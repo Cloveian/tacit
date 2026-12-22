@@ -290,7 +290,11 @@ pub(crate) fn rotation(
     }
     let vault = on_this_device.vault.id();
     // a ready checkpoint commits with the rotation, the new `next` would drop its acks
-    let ready = ready(root, &chain)?;
+    // a device that never held the opener can't build that commit, and a revocation can't wait for one that can
+    let ready = match chain.retiring() {
+        Some(_) => ready(root, &chain)?,
+        None => None,
+    };
     let rot = rotate(
         &RotateIn {
             vault,
@@ -466,12 +470,21 @@ fn ready(root: &Path, chain: &Chain) -> Res<Option<checkpoint::Ready>> {
     let Some(next) = &table.next else {
         return Ok(None);
     };
-    Ok(progress(root, table, next)?
-        .live
-        .map(|live| checkpoint::Ready {
-            live,
-            retire: chain.retiring(),
-        }))
+    let Some(live) = progress(root, table, next)?.live else {
+        return Ok(None);
+    };
+    Ok(Some(checkpoint::Ready {
+        live,
+        retire: retiring(chain)?,
+    }))
+}
+
+fn retiring(chain: &Chain) -> Res<Vec<DeviceId>> {
+    chain.retiring().ok_or_else(|| {
+        "this device doesn't hold the table that opened the checkpoint (it joined or was restored since), so it can't \
+         tell which revoked devices the commit retires. commit it from a device that was there when it opened"
+            .into()
+    })
 }
 
 // returns the floor's epoch and how many devices retire
@@ -490,7 +503,7 @@ pub(crate) fn commit(root: &Path, password: &str, printed: &[Secret<32>]) -> Res
     let live = progress.live.ok_or("the checkpoint can't commit yet")?;
     let ready = checkpoint::Ready {
         live,
-        retire: chain.retiring(),
+        retire: retiring(&chain)?,
     };
     let commit = checkpoint::commit(&vault, table, &ready, None)?;
     let gone = commit.retired.len() - table.retired.len();

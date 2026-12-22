@@ -320,17 +320,16 @@ impl Chain {
         }
     }
 
-    // what a commit of the current table's checkpoint retires, the devices revoked in its opener. with the opener never held
-    // it's the oldest held table's, which a device holding the real opener refuses if one got revoked in between (todo)
-    pub fn retiring(&self) -> Vec<DeviceId> {
+    // what a commit of the current table's checkpoint retires, the devices revoked in its opener. None with nothing open, or
+    // when the opener was never held, since a guess from the oldest held table could retire more than a device holding it accepts
+    pub fn retiring(&self) -> Option<Vec<DeviceId>> {
         let cur = self.current();
-        let Some(next) = &cur.next else {
-            return vec![];
-        };
-        let (op, _) = self.opener(cur, next);
-        revoked_ids(op)
-            .filter(|d| !cur.retired.contains(d))
-            .collect()
+        let (op, known) = self.opener(cur, cur.next.as_ref()?);
+        known.then(|| {
+            revoked_ids(op)
+                .filter(|d| !cur.retired.contains(d))
+                .collect()
+        })
     }
 
     fn is_pruned_at(&self, t: &SlotTable) -> bool {
@@ -1602,10 +1601,10 @@ mod tests {
         offer(&mut c, &late, &[33, 31]).unwrap();
         c.set_ack(Some(ack_of(&plain, vec![])));
 
-        assert!(!c.retiring().contains(&one));
+        assert!(!c.retiring().unwrap().contains(&one));
         let ready = Ready {
             live: vec![],
-            retire: c.retiring(),
+            retire: c.retiring().unwrap(),
         };
         let t = crate::checkpoint::commit(&VAULT, &late, &ready, None).unwrap();
         assert_eq!(
@@ -1613,7 +1612,7 @@ mod tests {
             Ok(Offer::Accepted(Placement::Current))
         );
         assert!(c.current().devices.iter().any(|d| d.id == one));
-        assert!(c.retiring().is_empty());
+        assert_eq!(c.retiring(), None);
     }
 
     #[test]
@@ -1637,6 +1636,8 @@ mod tests {
         open.devices[0].state = DeviceState::Revoked;
         let one = open.devices[0].id;
         let anchored = || Chain::anchor(&VAULT, &open.to_bytes(&VAULT).unwrap()).unwrap();
+        // it can't tell which revoked devices the commit retires
+        assert_eq!(anchored().retiring(), None);
 
         // retiring both revoked devices, or only the one that was revoked before the anchor
         let all = commit_of(&open, vec![]);

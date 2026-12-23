@@ -196,6 +196,7 @@ pub(crate) fn make_device(
             device: local.device,
             device_sign: public_key(&un.sign),
             device_slot: un.slot_pub,
+            device_index: None,
             keys,
         },
         &mut rng,

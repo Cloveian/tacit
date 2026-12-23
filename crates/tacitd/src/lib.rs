@@ -58,6 +58,7 @@ pub fn make_vault(
             device: local.device,
             device_sign: public_key(&un.sign),
             device_slot: un.slot_pub,
+            device_index: None,
             password,
             retyped: password,
             argon: FLOOR,

@@ -23,6 +23,8 @@ pub struct SetupIn<'a> {
     pub device_sign: [u8; 32],
     // public key of the device's own slot, from whatever unlocks this device
     pub device_slot: PublicKey,
+    // a `device` slot for the index alone, which the device opens with no PIN (design.md, Keys and slots)
+    pub device_index: Option<PublicKey>,
     pub password: &'a [u8],
     // the second typing
     pub retyped: &'a [u8],
@@ -113,8 +115,14 @@ pub fn setup(inp: &SetupIn, rng: &mut impl CryptoRng) -> Result<Setup> {
     });
 
     let device_slot = Slot::new(random_id(rng), SlotKind::DevicePin, inp.device_slot, vec![]);
+    let index_slot = inp
+        .device_index
+        .map(|pk| Slot::new(random_id(rng), SlotKind::Device, pk, vec![]));
     let mut seals = Vec::new();
-    for slot in [&device_slot, &recovery_slot] {
+    for slot in [&device_slot, &recovery_slot]
+        .into_iter()
+        .chain(index_slot.as_ref())
+    {
         for &kind in &slot.keys {
             seals.push(KeySeal::seal(
                 vault,
@@ -143,11 +151,21 @@ pub fn setup(inp: &SetupIn, rng: &mut impl CryptoRng) -> Result<Setup> {
         devices: vec![Device {
             id: inp.device,
             sign: inp.device_sign,
-            slots: vec![device_slot.id],
+            slots: {
+                let mut ids: Vec<_> = [Some(device_slot.id), index_slot.as_ref().map(|s| s.id)]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                ids.sort();
+                ids
+            },
             state: DeviceState::Active,
         }],
         retired: vec![],
-        slots: vec![device_slot, recovery_slot],
+        slots: [Some(device_slot), Some(recovery_slot), index_slot]
+            .into_iter()
+            .flatten()
+            .collect(),
         factors,
         signers,
         // password and both printed keys
@@ -184,6 +202,7 @@ mod tests {
             device: [5; 16],
             device_sign: public_key(&Secret::new([6; 32])),
             device_slot,
+            device_index: None,
             password: b"correct horse",
             retyped,
             argon: argon2::FLOOR,
@@ -231,6 +250,34 @@ mod tests {
             assert!(open(&s, &sk, slot, kind).unwrap().ct_eq(s.keys.get(kind)));
         }
         assert!(open(&s, &sk, slot, KeyKind::VaultSecret).is_err());
+    }
+
+    #[test]
+    fn an_index_slot_opens_the_index_and_nothing_else() {
+        let mut rng = Fixed(9);
+        let (_, pin_pk) = PrivateKey::generate(&mut rng);
+        let (index_sk, index_pk) = PrivateKey::generate(&mut rng);
+        let mut inp = input(pin_pk, b"correct horse");
+        inp.device_index = Some(index_pk);
+        let s = setup(&inp, &mut rng).unwrap();
+        s.table.well_formed().unwrap();
+        assert_eq!(s.table.devices[0].slots.len(), 2);
+        let slot = s
+            .table
+            .slots
+            .iter()
+            .find(|x| x.kind == SlotKind::Device)
+            .unwrap();
+        assert!(s.table.devices[0].slots.contains(&slot.id));
+        assert!(
+            open(&s, &index_sk, slot, KeyKind::Index)
+                .unwrap()
+                .ct_eq(s.keys.get(KeyKind::Index))
+        );
+        for kind in [KeyKind::Session, KeyKind::Uv, KeyKind::VaultSecret] {
+            assert!(open(&s, &index_sk, slot, kind).is_err());
+        }
+        Chain::anchor(&VAULT, &s.table.to_bytes(&VAULT).unwrap()).unwrap();
     }
 
     #[test]

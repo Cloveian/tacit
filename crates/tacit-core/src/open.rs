@@ -108,6 +108,7 @@ mod tests {
                 device: [5; 16],
                 device_sign: public_key(&Secret::new([6; 32])),
                 device_slot: pk,
+                device_index: None,
                 password: b"correct horse",
                 retyped: b"correct horse",
                 argon: argon2::FLOOR,

@@ -32,6 +32,7 @@ fn made() -> (Setup, PrivateKey) {
         device: DEVICE,
         device_sign: public_key(&Secret::new(DEVICE_SIGN)),
         device_slot: slot_pub,
+        device_index: None,
         password: PASSWORD,
         retyped: PASSWORD,
         argon: argon2::FLOOR,

@@ -8,6 +8,7 @@ use tacit_core::object::{ObjectId, VaultId};
 use tacit_core::open::{Keys, open_seals};
 use tacit_core::peers::Peers;
 use tacit_core::secret::Secret;
+use tacit_core::slot::SlotKind;
 use tacit_core::summary::{Ack, Summary};
 use tacit_core::table::{DeviceState, Floor, SlotTable};
 use tacit_core::tablesig::public_key;
@@ -254,21 +255,31 @@ fn current(
     Ok((table, summaries))
 }
 
+// this device's slot of a kind: device-pin for the PIN, device for the index alone
+fn device_slot(table: &SlotTable, me: &DeviceId, kind: SlotKind) -> Res<tacit_core::slot::SlotId> {
+    let mine = table
+        .devices
+        .iter()
+        .find(|d| d.id == *me)
+        .ok_or("this device isn't in the table")?;
+    table
+        .slots
+        .iter()
+        .find(|s| s.kind == kind && mine.slots.contains(&s.id))
+        .map(|s| s.id)
+        .ok_or_else(|| format!("this device has no {kind:?} slot").into())
+}
+
 // what the PIN opens: the keys this device's slot holds in the current table, and the device's signing seed
 pub fn unlock(root: &Path, pin: &[u8]) -> Res<(Keys, Secret<32>)> {
     let local = Local::load(root)?;
     let un = local.unlock(pin)?;
     let (table, _) = current(root, &local.vault, &local.device, &public_key(&un.sign))?;
-    let slot = table
-        .devices
-        .iter()
-        .find(|d| d.id == local.device)
-        .and_then(|d| d.slots.first())
-        .ok_or("this device isn't in the table")?;
+    let slot = device_slot(&table, &local.device, SlotKind::DevicePin)?;
     let keys = open_seals(
         &table,
         &local.vault,
-        slot,
+        &slot,
         &un.slot_sk,
         &store::read_seals(root, &local.vault)?,
     )

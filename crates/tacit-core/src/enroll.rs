@@ -18,6 +18,8 @@ pub struct EnrollIn<'a> {
     pub device_sign: [u8; 32],
     // public key of its own slot, from whatever unlocks it
     pub device_slot: PublicKey,
+    // its `device` slot for the index alone, opened with no PIN
+    pub device_index: Option<PublicKey>,
     // what the enrolling side holds, the table's current epoch is sealed to the new slot
     pub keys: &'a Keys,
 }
@@ -34,32 +36,45 @@ pub fn enroll(inp: &EnrollIn, rng: &mut impl CryptoRng) -> Result<Enrolled> {
     {
         return Err(Error::Malformed("that device ID was used before"));
     }
-    let mut slot_id = [0u8; 16];
-    rng.fill_bytes(&mut slot_id);
-    let slot = Slot::new(slot_id, SlotKind::DevicePin, inp.device_slot, vec![]);
+    let mut new_slot = |kind, pk| {
+        let mut id = [0u8; 16];
+        rng.fill_bytes(&mut id);
+        Slot::new(id, kind, pk, vec![])
+    };
+    let slot = new_slot(SlotKind::DevicePin, inp.device_slot);
+    let index_slot = inp.device_index.map(|pk| new_slot(SlotKind::Device, pk));
 
     let mut seals = Vec::new();
-    for &kind in &slot.keys {
-        let key = inp.keys.get(&(inp.parent.epoch, kind)).ok_or(Error::Open)?;
-        seals.push(KeySeal::seal(
-            &inp.vault,
-            inp.parent.epoch,
-            kind,
-            &slot.id,
-            &slot.pub_key,
-            key,
-            rng,
-        )?);
+    for s in std::iter::once(&slot).chain(index_slot.as_ref()) {
+        for &kind in &s.keys {
+            let key = inp.keys.get(&(inp.parent.epoch, kind)).ok_or(Error::Open)?;
+            seals.push(KeySeal::seal(
+                &inp.vault,
+                inp.parent.epoch,
+                kind,
+                &s.id,
+                &s.pub_key,
+                key,
+                rng,
+            )?);
+        }
     }
 
     let mut table = inp.parent.child(&inp.vault)?;
     table.devices.push(Device {
         id: inp.device,
         sign: inp.device_sign,
-        slots: vec![slot.id],
+        slots: {
+            let mut ids: Vec<_> = std::iter::once(slot.id)
+                .chain(index_slot.as_ref().map(|s| s.id))
+                .collect();
+            ids.sort();
+            ids
+        },
         state: DeviceState::Active,
     });
     table.slots.push(slot);
+    table.slots.extend(index_slot);
     table.well_formed()?;
     let hash = table.hash(&inp.vault)?;
     Ok(Enrolled { table, seals, hash })
@@ -90,6 +105,7 @@ mod tests {
                 device: [5; 16],
                 device_sign: public_key(&Secret::new([6; 32])),
                 device_slot: first_pub,
+                device_index: None,
                 password: b"correct horse",
                 retyped: b"correct horse",
                 argon: argon2::FLOOR,
@@ -118,6 +134,7 @@ mod tests {
                 device: [8; 16],
                 device_sign: public_key(&Secret::new([9; 32])),
                 device_slot: slot_pub,
+                device_index: None,
                 keys: &keys,
             },
             &mut rng,
@@ -159,11 +176,46 @@ mod tests {
                 device: [8; 16],
                 device_sign: [1; 32],
                 device_slot: slot_pub,
+                device_index: None,
                 keys: &keys,
             },
             &mut rng,
         );
         assert!(again.is_err());
+    }
+
+    #[test]
+    fn a_device_with_an_index_slot_opens_only_the_index_from_it() {
+        let mut rng = Fixed(98);
+        let (s, keys) = first_device(&mut rng);
+        let (_, slot_pub) = PrivateKey::generate(&mut rng);
+        let (index_sk, index_pub) = PrivateKey::generate(&mut rng);
+        let made = enroll(
+            &EnrollIn {
+                vault: VAULT,
+                parent: &s.table,
+                device: [8; 16],
+                device_sign: public_key(&Secret::new([9; 32])),
+                device_slot: slot_pub,
+                device_index: Some(index_pub),
+                keys: &keys,
+            },
+            &mut rng,
+        )
+        .unwrap();
+        let index_slot = made
+            .table
+            .slots
+            .iter()
+            .find(|x| x.kind == SlotKind::Device)
+            .unwrap()
+            .id;
+        assert!(made.table.devices[1].slots.contains(&index_slot));
+        let got = open_seals(&made.table, &VAULT, &index_slot, &index_sk, &made.seals).unwrap();
+        assert_eq!(
+            got.keys().map(|k| k.1).collect::<Vec<_>>(),
+            [KeyKind::Index]
+        );
     }
 
     #[test]
@@ -180,6 +232,7 @@ mod tests {
                 device: [8; 16],
                 device_sign: [1; 32],
                 device_slot: slot_pub,
+                device_index: None,
                 keys: &keys,
             },
             &mut rng,

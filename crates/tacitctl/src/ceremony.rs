@@ -88,7 +88,7 @@ pub(crate) fn recovered_keys(
 }
 
 pub(crate) fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>]) -> Res<Vault> {
-    let (vault_id, _) = device::ids(root)?;
+    let vault_id = store::vault_of(root)?;
     let (table, keys) = recovered_keys(root, password, printed, true)?;
     // read only, so there is no signing key and no device to speak of
     let mut vault = Vault::new(vault_id, table, keys, [0; 16], Secret::new([0; 32]), 0);
@@ -214,15 +214,18 @@ pub(crate) fn make_device(
         Offer::Accepted(_) => {}
         _ => return Err("the password and keys don't satisfy the admin rule".into()),
     }
-    store::write_table(root, &vault, &made.table)?;
+    // the table goes into the shared folder last: until then a failure leaves seals and signatures nobody refers to,
+    // never a table naming a device whose key the error path then deletes
     for seal in &made.seals {
         store::write_seal(root, &vault, seal)?;
     }
     for s in &sigs {
         store::write_sig(root, &vault, s)?;
     }
+    store::write_table(new.root, &vault, &made.table)?;
     store::sync(root, new.root)?;
     device::write_anchor(new.root, &made.hash)?;
+    store::write_table(root, &vault, &made.table)?;
     Ok(local.device)
 }
 

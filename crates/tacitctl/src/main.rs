@@ -403,7 +403,8 @@ fn export(o: &Opts) -> Res<()> {
 // no device key at all: the password and two printed keys
 fn recover(o: &Opts) -> Res<()> {
     let root = o.dir()?;
-    device::ids(&root)?;
+    // a copy of the folder with no device in it will do
+    store::vault_of(&root)?;
     let (password, printed) = ask_password_and_keys()?;
     let vault = open_recovered(&root, password.as_bytes(), &printed)?;
     eprintln!("opened with the password and two printed keys, no device key used\n");
@@ -449,21 +450,23 @@ fn dispatch(cmd: &str, o: &Opts) -> Res<()> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
+        Some((cmd, _)) if cmd == "status" || cmd == "lock" => client::control(cmd),
         Some((cmd, rest)) => parse(rest).and_then(|o| {
             if client::THROUGH_TACITD.contains(&cmd.as_str()) {
                 if let Some(s) = client::tacitd_for(&o.dir()?)? {
                     return client::run(cmd, &o, s);
                 }
             }
-            // init, demo and join make the device. a carrier only adds object files, which a running tacitd reads like any sync
+            // init, demo and join make the device. a carrier only adds object files, which a running tacitd reads like any sync,
+            // and recover only reads, with no device of its own
             let _held = match cmd.as_str() {
-                "init" | "demo" | "sync" | "join" => None,
+                "init" | "demo" | "sync" | "join" | "recover" => None,
                 _ => Some(device::hold(&o.dir()?)?),
             };
             dispatch(cmd, &o)
         }),
         None => Err(
-            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|join|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or demo"
+            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|join|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or status, lock, demo"
                 .into(),
         ),
     };

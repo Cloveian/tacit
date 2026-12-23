@@ -166,3 +166,28 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
     }
     Ok(())
 }
+
+// `tacitctl status` and `tacitctl lock`: about the running tacitd, whatever folder it serves
+pub fn control(cmd: &str) -> Res<()> {
+    let mut s = UnixStream::connect(tacitd::socket_path()?).map_err(|_| "tacitd isn't running")?;
+    let r = call(&mut s, cmd, vec![])?;
+    if cmd == "lock" {
+        println!("locked, the next request asks for the PIN");
+        return Ok(());
+    }
+    let left = field(&r, "session_left")
+        .and_then(Value::as_integer)
+        .map(i128::from);
+    let locked = field(&r, "locked") == Some(&Value::Bool(true));
+    println!("vault   {}", shown(&r, "vault"));
+    println!("device  {}", shown(&r, "device"));
+    println!(
+        "{}",
+        match (locked, left) {
+            (true, _) => "nothing open, the next request asks for the PIN".to_string(),
+            (false, None) => "the list is open, passwords and passkeys ask for the PIN".to_string(),
+            (false, Some(s)) => format!("open, a click per request for {} more min", (s + 59) / 60),
+        }
+    );
+    Ok(())
+}

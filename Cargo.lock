@@ -956,7 +956,10 @@ dependencies = [
 name = "tacitd"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
  "getrandom",
+ "libc",
+ "p256",
  "rand_core",
  "tacit-core",
  "tacit-tpm",

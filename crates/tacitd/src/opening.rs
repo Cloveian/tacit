@@ -7,6 +7,7 @@ use tacit_core::entry::Entry;
 use tacit_core::object::{ObjectId, VaultId};
 use tacit_core::open::{Keys, open_seals};
 use tacit_core::peers::Peers;
+use tacit_core::secret::Secret;
 use tacit_core::summary::{Ack, Summary};
 use tacit_core::table::{DeviceState, Floor, SlotTable};
 use tacit_core::tablesig::public_key;
@@ -140,21 +141,26 @@ fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
 
 // own_start for a ceremony with no device key at hand: only summaries signed with the key its anchor table lists count, so a planted one can't move its ack
 pub fn device_start(root: &Path, vault: &VaultId, device: &DeviceId) -> Res<Start> {
+    let pk = anchor_key(root, vault, device)?;
+    let mut summaries = store::read_summaries(root, vault)?;
+    summaries.retain(|s| s.dev != *device || s.verify(vault, &pk).is_ok());
+    Ok(own_start(&summaries, device))
+}
+
+// this device's signing key, as the table it started from lists it
+fn anchor_key(root: &Path, vault: &VaultId, device: &DeviceId) -> Res<[u8; 32]> {
     let anchor = device::read_anchor(root)?;
     let first = store::read_tables(root, vault)?
         .into_iter()
         .find(|t| t.hash(vault).is_ok_and(|h| h == anchor))
         .ok_or("the table this device started from isn't here")?;
     // a prune point anchor still lists it, the anchor only moves up while the device holds the current epoch
-    let pk = first
+    first
         .devices
         .iter()
         .find(|d| d.id == *device)
         .map(|d| d.sign)
-        .ok_or("this device isn't in the table it started from")?;
-    let mut summaries = store::read_summaries(root, vault)?;
-    summaries.retain(|s| s.dev != *device || s.verify(vault, &pk).is_ok());
-    Ok(own_start(&summaries, device))
+        .ok_or_else(|| "this device isn't in the table it started from".into())
 }
 
 pub fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
@@ -231,17 +237,28 @@ pub fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {
     Ok(chain)
 }
 
-pub fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
-    let local = Local::load(root)?;
-    let un = local.unlock(pin)?;
-    // a summary someone planted under this device's id would move its counter and ack, so only ones it signed count
-    let pk = public_key(&un.sign);
-    let mut summaries = store::read_summaries(root, &local.vault)?;
-    summaries.retain(|s| s.dev != local.device || s.verify(&local.vault, &pk).is_ok());
-    let table = current_table(root, &local.vault, &own_start(&summaries, &local.device))?;
-    if table.retired.contains(&local.device) {
+// the table this device is on, and the summaries that count: a summary someone planted under this device's id would move
+// its counter and ack, so only ones it signed do
+fn current(
+    root: &Path,
+    vault: &VaultId,
+    device: &DeviceId,
+    pk: &[u8; 32],
+) -> Res<(SlotTable, Vec<Summary>)> {
+    let mut summaries = store::read_summaries(root, vault)?;
+    summaries.retain(|s| s.dev != *device || s.verify(vault, pk).is_ok());
+    let table = current_table(root, vault, &own_start(&summaries, device))?;
+    if table.retired.contains(device) {
         return Err("this device was revoked".into());
     }
+    Ok((table, summaries))
+}
+
+// what the PIN opens: the keys this device's slot holds in the current table, and the device's signing seed
+pub fn unlock(root: &Path, pin: &[u8]) -> Res<(Keys, Secret<32>)> {
+    let local = Local::load(root)?;
+    let un = local.unlock(pin)?;
+    let (table, _) = current(root, &local.vault, &local.device, &public_key(&un.sign))?;
     let slot = table
         .devices
         .iter()
@@ -256,31 +273,45 @@ pub fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
         &store::read_seals(root, &local.vault)?,
     )
     .map_err(|_| "wrong PIN")?;
+    Ok((keys, un.sign))
+}
+
+pub fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
+    let (keys, sign) = unlock(root, pin)?;
+    open_with(root, keys, Some(sign))
+}
+
+// with keys already in hand, as tacitd holds them. without the signing seed it only reads: the wake-up work (the floor's
+// re-seal, the checkpoint ack, the summary) waits for a request that has it, and a write would be refused as unsigned
+pub fn open_with(root: &Path, keys: Keys, sign: Option<Secret<32>>) -> Res<Open> {
+    let (vault_id, me) = device::ids(root)?;
+    let pk = match &sign {
+        Some(s) => public_key(s),
+        None => anchor_key(root, &vault_id, &me)?,
+    };
+    let (table, summaries) = current(root, &vault_id, &me, &pk)?;
     // the counter file could be lost, the entries this device already wrote say how far it got
-    let entries = store::read_entries(root, &local.vault)?;
+    let entries = store::read_entries(root, &vault_id)?;
     // only what this device signed can say how far it got, a planted file with its ID and a huge n mustn't move the counter
     let own = entries
         .iter()
-        .filter(|e| e.dev == local.device && e.verify(&local.vault, &pk).is_ok())
+        .filter(|e| e.dev == me && e.verify(&vault_id, &pk).is_ok())
         .map(|e| e.n)
-        .chain(
-            summaries
-                .iter()
-                .filter(|s| s.dev == local.device)
-                .map(|s| s.n),
-        )
+        .chain(summaries.iter().filter(|s| s.dev == me).map(|s| s.n))
         .max()
         .unwrap_or(0);
     let n = device::read_counter(root)?.max(own);
     let revoked = table
         .devices
         .iter()
-        .any(|d| d.id == local.device && d.state == DeviceState::Revoked);
-    let mut vault = Vault::new(local.vault, table, keys, local.device, un.sign, n);
+        .any(|d| d.id == me && d.state == DeviceState::Revoked);
+    let signs = sign.is_some();
+    let seed = sign.unwrap_or_else(|| Secret::random(&mut SysRng));
+    let mut vault = Vault::new(vault_id, table, keys, me, seed, n);
     freeze_to_floor(root, &mut vault)?;
     let merged = device::read_merged(root)?;
     for e in load_entries(&mut vault, entries, &merged)? {
-        store::delete_entry(root, &local.vault, &e)?;
+        store::delete_entry(root, &vault_id, &e)?;
     }
     if revoked {
         eprintln!(
@@ -291,7 +322,9 @@ pub fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {
         root: root.to_path_buf(),
         vault,
     };
-    keep_up(&mut open, &summaries)?;
+    if signs {
+        keep_up(&mut open, &summaries)?;
+    }
     device::write_merged(root, open.vault.held_hashes())?;
     Ok(open)
 }

@@ -1,0 +1,443 @@
+// what tacitd holds between requests and what each request does with it (tacitd.md, Session, Prompts and The virtual key)
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use rand_core::Rng;
+use tacit_core::keys::KeyKind;
+use tacit_core::open::{Keys, copy_keys};
+use tacit_core::passkey::{self, AT, BE, BS, Passkey, UP, UV};
+use tacit_core::secret::Secret;
+use tacitd::opening::{self, Open};
+use tacitd::rng::SysRng;
+
+use crate::ctap::{self, Request, UserOut};
+use crate::prompt::{Prompter, Said};
+
+const IDLE: Duration = Duration::from_secs(5 * 60);
+const CAP: Duration = Duration::from_secs(60 * 60);
+// CTAP 2.1, 6.3
+const NEXT_WITHIN: Duration = Duration::from_secs(30);
+const TRIES: usize = 3;
+// CTAP1_ERR_OTHER, for a vault that couldn't be read or written
+const OTHER: u8 = 0x7f;
+
+struct Held {
+    keys: Keys,
+    sign: Secret<32>,
+    opened: Instant,
+    used: Instant,
+}
+
+// what one PIN gave a request: every key the slot opens, the UV key too, gone with the request
+pub struct Fresh {
+    keys: Keys,
+    sign: Secret<32>,
+}
+
+pub struct Daemon<P> {
+    pub root: PathBuf,
+    pub prompt: P,
+    index: Keys,
+    session: Option<Held>,
+    next: Vec<Vec<u8>>,
+    next_until: Option<Instant>,
+}
+
+// a request that stops: the CTAP status, or the socket's error text
+pub enum Stop {
+    Status(u8),
+    Said(String),
+}
+
+impl From<Box<dyn std::error::Error>> for Stop {
+    fn from(e: Box<dyn std::error::Error>) -> Stop {
+        eprintln!("tacitd: {e}");
+        Stop::Said(e.to_string())
+    }
+}
+
+impl From<tacit_core::error::Error> for Stop {
+    fn from(e: tacit_core::error::Error) -> Stop {
+        Stop::from(Box::<dyn std::error::Error>::from(e))
+    }
+}
+
+impl Stop {
+    fn status(self) -> u8 {
+        match self {
+            Stop::Status(s) => s,
+            Stop::Said(_) => OTHER,
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Stop::Said(t) => t,
+            Stop::Status(ctap::OPERATION_DENIED) => "you said no".into(),
+            Stop::Status(s) => format!("stopped ({s:#04x})"),
+        }
+    }
+}
+
+fn kinds(keys: &Keys, kind: KeyKind) -> Keys {
+    keys.iter()
+        .filter(|((_, k), _)| *k == kind)
+        .map(|(at, v)| (*at, v.copied()))
+        .collect()
+}
+
+pub struct Found {
+    pub id: [u8; 16],
+    pub passkey: Passkey,
+    pub uv: bool,
+}
+
+// the passkeys for a relying party, from whatever the index says
+pub fn passkeys(o: &Open, rp: &str) -> Result<Vec<Found>, Stop> {
+    let mut out = Vec::new();
+    for id in o.vault.ids() {
+        let Some(r) = o.vault.get(&id)? else { continue };
+        let Some(p) = Passkey::from_fields(&r.fields) else {
+            continue;
+        };
+        if p.rp == rp {
+            let uv = o.vault.kinds(&id).contains(&("key".into(), KeyKind::Uv));
+            out.push(Found { id, passkey: p, uv });
+        }
+    }
+    Ok(out)
+}
+
+fn private_key(o: &Open, id: &[u8; 16]) -> Result<Option<Secret<32>>, Stop> {
+    let Some(r) = o.vault.get(id)? else {
+        return Ok(None);
+    };
+    let mut keys = r.fields.iter().filter(|f| f.name == "key");
+    Ok(match (keys.next(), keys.next()) {
+        (Some(k), None) if k.plain.len() == 32 => {
+            Some(Secret::build(|b| b.copy_from_slice(&k.plain)))
+        }
+        _ => None,
+    })
+}
+
+// BS: the kind sits in a slot that isn't this device's, another device's or the recovery slot (tacitd.md, authenticatorMakeCredential)
+fn backed_up(o: &Open, kind: KeyKind) -> u8 {
+    let table = o.vault.table();
+    let me = o.vault.device();
+    let mine: Vec<_> = table
+        .devices
+        .iter()
+        .filter(|d| d.id == me)
+        .flat_map(|d| d.slots.clone())
+        .collect();
+    let elsewhere = table
+        .slots
+        .iter()
+        .any(|s| s.keys.contains(&kind) && !mine.contains(&s.id));
+    if elsewhere { BS } else { 0 }
+}
+
+// what a silent check gets for a passkey whose key isn't open: random bytes shaped as a DER signature
+fn junk_signature() -> Vec<u8> {
+    let mut r = [0u8; 32];
+    let mut s = [0u8; 32];
+    SysRng.fill_bytes(&mut r);
+    SysRng.fill_bytes(&mut s);
+    for x in [&mut r, &mut s] {
+        // positive and not padded, so it is a well-formed INTEGER
+        x[0] = (x[0] & 0x7f) | 0x01;
+    }
+    [&[0x30, 0x44, 0x02, 0x20][..], &r, &[0x02, 0x20], &s].concat()
+}
+
+impl<P: Prompter> Daemon<P> {
+    pub fn new(root: PathBuf, prompt: P) -> Daemon<P> {
+        Daemon {
+            root,
+            prompt,
+            index: Keys::new(),
+            session: None,
+            next: Vec::new(),
+            next_until: None,
+        }
+    }
+
+    pub fn expire(&mut self) {
+        let now = Instant::now();
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| now >= s.used + IDLE || now >= s.opened + CAP)
+        {
+            self.session = None;
+        }
+    }
+
+    pub fn lock(&mut self) {
+        self.index.clear();
+        self.session = None;
+        self.next.clear();
+    }
+
+    pub fn index_open(&self) -> bool {
+        !self.index.is_empty()
+    }
+
+    pub fn session_left(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.session.as_ref().map(|s| {
+            (s.used + IDLE)
+                .min(s.opened + CAP)
+                .saturating_duration_since(now)
+        })
+    }
+
+    fn said<T>(&self, s: Said<T>) -> Result<T, Stop> {
+        match s {
+            Said::Yes(t) => Ok(t),
+            Said::No => Err(Stop::Status(ctap::OPERATION_DENIED)),
+            Said::Cancelled => Err(Stop::Status(ctap::KEEPALIVE_CANCEL)),
+        }
+    }
+
+    pub fn confirm(&mut self, desc: &str) -> Result<(), Stop> {
+        let s = self.prompt.confirm(desc);
+        self.said(s)
+    }
+
+    // the PIN, up to three tries. it opens the slot again, so it is an unlock too and restarts both timeouts
+    pub fn ask_pin(&mut self, desc: &str) -> Result<Fresh, Stop> {
+        let mut error: Option<String> = None;
+        for _ in 0..TRIES {
+            let pin = self.prompt.pin(desc, error.as_deref());
+            let pin = self.said(pin)?;
+            match opening::unlock(&self.root, pin.as_bytes()) {
+                Ok((keys, sign)) => {
+                    self.index = kinds(&keys, KeyKind::Index);
+                    let now = Instant::now();
+                    self.session = Some(Held {
+                        keys: kinds(&keys, KeyKind::Session),
+                        sign: sign.copied(),
+                        opened: now,
+                        used: now,
+                    });
+                    return Ok(Fresh { keys, sign });
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
+        }
+        Err(Stop::Said(error.unwrap_or_default()))
+    }
+
+    // the folder as it is now, with what this request may use
+    pub fn open(&mut self, fresh: Option<&Fresh>) -> Result<Open, Stop> {
+        let (keys, sign) = match fresh {
+            Some(f) => (copy_keys(&f.keys), Some(f.sign.copied())),
+            None => {
+                let mut keys = copy_keys(&self.index);
+                let sign = self.session.as_mut().map(|s| {
+                    keys.extend(copy_keys(&s.keys));
+                    s.used = Instant::now();
+                    s.sign.copied()
+                });
+                (keys, sign)
+            }
+        };
+        Ok(opening::open_with(&self.root, keys, sign)?)
+    }
+
+    // index first, then the session: the PIN when what's needed isn't open, a click when it is
+    pub fn for_session(&mut self, desc: &str) -> Result<Option<Fresh>, Stop> {
+        if self.session.is_some() {
+            self.confirm(desc)?;
+            Ok(None)
+        } else {
+            self.ask_pin(desc).map(Some)
+        }
+    }
+
+    pub fn for_index(&mut self, desc: &str) -> Result<Option<Fresh>, Stop> {
+        if self.index_open() {
+            Ok(None)
+        } else {
+            self.ask_pin(desc).map(Some)
+        }
+    }
+
+    pub fn ctap(&mut self, msg: &[u8]) -> Vec<u8> {
+        let req = match ctap::parse(msg) {
+            Ok(r) => r,
+            Err(code) => return vec![code],
+        };
+        if req != Request::GetNextAssertion {
+            self.next.clear();
+        }
+        let got = match req {
+            Request::GetInfo => Ok(ctap::info(&passkey::AAGUID)),
+            Request::MakeCredential(m) => self.make_credential(&m),
+            Request::GetAssertion(g) => self.get_assertion(&g),
+            Request::GetNextAssertion => self.get_next(),
+            Request::Reset => Err(Stop::Status(ctap::OPERATION_DENIED)),
+            Request::Other => Err(Stop::Status(ctap::INVALID_COMMAND)),
+        };
+        got.unwrap_or_else(|s| vec![s.status()])
+    }
+
+    fn make_credential(&mut self, m: &ctap::MakeCredential) -> Result<Vec<u8>, Stop> {
+        if !m.es256 {
+            return Err(Stop::Status(ctap::UNSUPPORTED_ALGORITHM));
+        }
+        if m.pin_probe {
+            return Err(Stop::Status(ctap::PIN_NOT_SET));
+        }
+        // Chromium asking for a touch: answered, nothing kept
+        if m.rp == ".dummy" {
+            self.confirm("A browser wants a touch of the Tacit key.")?;
+            let key = passkey::new_key(&mut SysRng);
+            let cose = passkey::cose_public(&key)?;
+            let ad = passkey::auth_data(&m.rp, UP | AT, Some((&[0; 16], &cose)));
+            return Ok(ctap::made(ad));
+        }
+        let excluded = |o: &Open| -> Result<bool, Stop> {
+            Ok(passkeys(o, &m.rp)?
+                .iter()
+                .any(|f| m.exclude.contains(&f.passkey.cred.to_vec())))
+        };
+        if self.index_open() && !m.exclude.is_empty() {
+            let o = self.open(None)?;
+            if excluded(&o)? {
+                self.confirm(&format!(
+                    "{} already has a passkey in Tacit for this account. Tell the site so?",
+                    m.rp
+                ))?;
+                return Err(Stop::Status(ctap::CREDENTIAL_EXCLUDED));
+            }
+        }
+        let fresh = self.ask_pin(&format!(
+            "Make a passkey for {} as {}?\n\nThe site's name comes from the browser's request. Enter your Tacit PIN.",
+            m.rp,
+            if m.username.is_empty() { "(no name)" } else { &m.username }
+        ))?;
+        let mut o = self.open(Some(&fresh))?;
+        if excluded(&o)? {
+            return Err(Stop::Status(ctap::CREDENTIAL_EXCLUDED));
+        }
+        let p = Passkey::new(&m.rp, &m.user, &m.username, &m.display, &mut SysRng)?;
+        let key = passkey::new_key(&mut SysRng);
+        let mut id = [0u8; 16];
+        SysRng.fill_bytes(&mut id);
+        let e = o.vault.put(id, &p.fields(&key, true), &mut SysRng)?;
+        opening::save(&o, &e)?;
+        let flags = UP | UV | BE | AT | backed_up(&o, KeyKind::Uv);
+        let cose = passkey::cose_public(&key)?;
+        Ok(ctap::made(passkey::auth_data(
+            &m.rp,
+            flags,
+            Some((&p.cred, &cose)),
+        )))
+    }
+
+    fn get_assertion(&mut self, g: &ctap::GetAssertion) -> Result<Vec<u8>, Stop> {
+        if g.pin_probe {
+            return Err(Stop::Status(ctap::PIN_NOT_SET));
+        }
+        let mut fresh = self.for_index(&format!(
+            "Unlock Tacit to sign in to {}.\n\nThe site's name comes from the browser's request. Enter your Tacit PIN.",
+            g.rp
+        ))?;
+        let o = self.open(fresh.as_ref())?;
+        let mut found = passkeys(&o, &g.rp)?;
+        if !g.allow.is_empty() {
+            found.retain(|f| g.allow.contains(&f.passkey.cred.to_vec()));
+        }
+        let Some(first) = found.first() else {
+            return Err(Stop::Status(ctap::NO_CREDENTIALS));
+        };
+        if !g.up {
+            let kind = if first.uv {
+                KeyKind::Uv
+            } else {
+                KeyKind::Session
+            };
+            let ad = passkey::auth_data(&g.rp, BE | backed_up(&o, kind), None);
+            let sig = match private_key(&o, &first.id)? {
+                Some(k) => passkey::sign(&k, &ad, &g.cdh)?,
+                None => junk_signature(),
+            };
+            return Ok(ctap::assertion(&first.passkey.cred, ad, sig, None, None));
+        }
+        let what = match found.as_slice() {
+            [one] => format!(
+                "Sign in to {} as {}?",
+                g.rp,
+                if one.passkey.username.is_empty() {
+                    "(no name)"
+                } else {
+                    &one.passkey.username
+                }
+            ),
+            many => format!(
+                "Sign in to {}? The browser asks which of {} passkeys next.",
+                g.rp,
+                many.len()
+            ),
+        };
+        let o = if fresh.is_some() {
+            o
+        } else if g.uv || self.session.is_none() || found.iter().any(|f| f.uv) {
+            fresh = Some(self.ask_pin(&format!(
+                "{what}\n\nThe site's name comes from the browser's request. Enter your Tacit PIN."
+            ))?);
+            self.open(fresh.as_ref())?
+        } else {
+            self.confirm(&format!(
+                "{what}\n\nThe site's name comes from the browser's request."
+            ))?;
+            o
+        };
+        let verified = fresh.is_some();
+        let count = found.len();
+        let mut out = Vec::new();
+        for (i, f) in found.iter().enumerate() {
+            let kind = if f.uv { KeyKind::Uv } else { KeyKind::Session };
+            let flags = UP | BE | backed_up(&o, kind) | if verified { UV } else { 0 };
+            let ad = passkey::auth_data(&g.rp, flags, None);
+            let key = private_key(&o, &f.id)?.ok_or(Stop::Status(OTHER))?;
+            let sig = passkey::sign(&key, &ad, &g.cdh)?;
+            let user = g.allow.is_empty().then(|| UserOut {
+                id: &f.passkey.user,
+                name: verified.then_some(f.passkey.username.as_str()),
+                display: verified.then_some(f.passkey.display.as_str()),
+            });
+            let n = (i == 0 && count > 1).then_some(count);
+            out.push(ctap::assertion(&f.passkey.cred, ad, sig, user, n));
+        }
+        let first = out.remove(0);
+        if !out.is_empty() {
+            self.next = out;
+            self.next_until = Some(Instant::now() + NEXT_WITHIN);
+        }
+        Ok(first)
+    }
+
+    fn get_next(&mut self) -> Result<Vec<u8>, Stop> {
+        let in_time = self.next_until.is_some_and(|t| Instant::now() < t);
+        if !in_time || self.next.is_empty() {
+            self.next.clear();
+            return Err(Stop::Status(ctap::NOT_ALLOWED));
+        }
+        Ok(self.next.remove(0))
+    }
+
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        if let Some(s) = self.session.as_mut() {
+            s.used -= by;
+            s.opened -= by;
+        }
+        if let Some(t) = self.next_until.as_mut() {
+            *t -= by;
+        }
+    }
+}

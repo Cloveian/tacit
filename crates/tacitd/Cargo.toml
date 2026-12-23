@@ -10,11 +10,16 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+ciborium = "0.2.2"
 getrandom = "0.4"
+libc = "0.2.190"
 rand_core = "0.10.1"
 tacit-core = { path = "../tacit-core" }
 tacit-tpm = { path = "../tacit-tpm", optional = true }
 zeroize = "1.9.2"
+
+[dev-dependencies]
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 
 # device keys sealed to a TPM (TACIT_TPM), needs the system tpm2-tss
 [features]

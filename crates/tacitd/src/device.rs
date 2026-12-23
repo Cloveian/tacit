@@ -247,3 +247,21 @@ pub fn read_anchor(root: &Path) -> Res<ObjectId> {
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| "local/anchor is damaged".into())
 }
+
+// one writer per folder (tacitd.md, Processes): held until the File drops. two would reuse the device counter
+pub fn hold(root: &Path) -> Res<fs::File> {
+    use std::os::fd::AsRawFd;
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir(root).join("lock"))?;
+    // SAFETY: flock takes an open descriptor and plain flags
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(
+            "another tacitd or tacitctl has this folder open (tacitctl list, get, totp, add, edit and rm go through a running tacitd)"
+                .into(),
+        );
+    }
+    Ok(f)
+}

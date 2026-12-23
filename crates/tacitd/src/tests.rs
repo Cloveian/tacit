@@ -1,0 +1,368 @@
+// the daemon end to end on a vault folder in a temp dir, CTAP and socket requests in, a script answering the prompts
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ciborium::value::{Integer, Value};
+use p256::ecdsa::signature::Verifier;
+use p256::ecdsa::{Signature, VerifyingKey};
+use zeroize::Zeroizing;
+
+use crate::ctap;
+use crate::ops;
+use crate::prompt::{Prompter, Said};
+use crate::session::Daemon;
+
+const PIN: &str = "1234";
+
+#[derive(Default)]
+struct Script {
+    pins: VecDeque<&'static str>,
+    confirms: VecDeque<bool>,
+    asked: Vec<String>,
+}
+
+impl Prompter for Script {
+    fn pin(&mut self, desc: &str, _: Option<&str>) -> Said<Zeroizing<String>> {
+        self.asked.push(format!("pin: {desc}"));
+        match self.pins.pop_front() {
+            Some("") => Said::No,
+            Some(p) => Said::Yes(Zeroizing::new(p.into())),
+            None => panic!("a PIN nobody expected: {desc}"),
+        }
+    }
+
+    fn confirm(&mut self, desc: &str) -> Said<()> {
+        self.asked.push(format!("click: {desc}"));
+        match self.confirms.pop_front() {
+            Some(true) => Said::Yes(()),
+            Some(false) => Said::No,
+            None => panic!("a click nobody expected: {desc}"),
+        }
+    }
+}
+
+fn folder(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("tacitd-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (vault, made) = tacitd::make_vault(&root, PIN.as_bytes(), b"password", None).unwrap();
+    tacitd::write_vault(&root, &vault, &made).unwrap();
+    root
+}
+
+fn daemon(name: &str) -> Daemon<Script> {
+    Daemon::new(folder(name), Script::default())
+}
+
+fn int(i: i64) -> Value {
+    Value::Integer(Integer::from(i))
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn cbor(cmd: u8, v: Value) -> Vec<u8> {
+    let mut out = vec![cmd];
+    ciborium::ser::into_writer(&v, &mut out).unwrap();
+    out
+}
+
+fn descriptors(ids: &[Vec<u8>]) -> Value {
+    Value::Array(
+        ids.iter()
+            .map(|i| {
+                Value::Map(vec![
+                    (text("id"), Value::Bytes(i.clone())),
+                    (text("type"), text("public-key")),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn make(rp: &str, user: &[u8], name: &str, exclude: &[Vec<u8>]) -> Vec<u8> {
+    let mut m = vec![
+        (int(1), Value::Bytes(vec![1; 32])),
+        (int(2), Value::Map(vec![(text("id"), text(rp))])),
+        (
+            int(3),
+            Value::Map(vec![
+                (text("id"), Value::Bytes(user.to_vec())),
+                (text("name"), text(name)),
+            ]),
+        ),
+        (
+            int(4),
+            Value::Array(vec![Value::Map(vec![
+                (text("alg"), int(-7)),
+                (text("type"), text("public-key")),
+            ])]),
+        ),
+    ];
+    if !exclude.is_empty() {
+        m.push((int(5), descriptors(exclude)));
+    }
+    cbor(0x01, Value::Map(m))
+}
+
+fn get(rp: &str, allow: &[Vec<u8>], up: bool, uv: bool) -> Vec<u8> {
+    let mut m = vec![(int(1), text(rp)), (int(2), Value::Bytes(vec![2; 32]))];
+    if !allow.is_empty() {
+        m.push((int(3), descriptors(allow)));
+    }
+    m.push((
+        int(5),
+        Value::Map(vec![
+            (text("up"), Value::Bool(up)),
+            (text("uv"), Value::Bool(uv)),
+        ]),
+    ));
+    cbor(0x02, Value::Map(m))
+}
+
+fn answer(reply: &[u8]) -> Vec<(Value, Value)> {
+    assert_eq!(reply[0], ctap::OK, "status {:#04x}", reply[0]);
+    let v: Value = ciborium::de::from_reader(&reply[1..]).unwrap();
+    v.into_map().unwrap()
+}
+
+fn at(m: &[(Value, Value)], key: i64) -> &Value {
+    &m.iter()
+        .find(|(k, _)| k.as_integer() == Some(Integer::from(key)))
+        .unwrap()
+        .1
+}
+
+// the credential ID and public key from a MakeCredential answer
+fn made(reply: &[u8]) -> (Vec<u8>, VerifyingKey) {
+    let m = answer(reply);
+    assert_eq!(at(&m, 1), &text("none"));
+    let ad = at(&m, 2).as_bytes().unwrap();
+    assert_eq!(ad[32], 0x5d);
+    assert_eq!(&ad[53..55], &[0, 16]);
+    let cred = ad[55..71].to_vec();
+    let cose: Value = ciborium::de::from_reader(&ad[71..]).unwrap();
+    let cose = cose.into_map().unwrap();
+    let x = at(&cose, -2).as_bytes().unwrap();
+    let y = at(&cose, -3).as_bytes().unwrap();
+    let point = [&[4][..], x, y].concat();
+    (cred, VerifyingKey::from_sec1_bytes(&point).unwrap())
+}
+
+// the flags of a GetAssertion answer, after its signature checks against the key
+fn signed(reply: &[u8], key: &VerifyingKey) -> (u8, Vec<(Value, Value)>) {
+    let m = answer(reply);
+    let ad = at(&m, 2).as_bytes().unwrap().clone();
+    let sig = Signature::from_der(at(&m, 3).as_bytes().unwrap()).unwrap();
+    key.verify(&[&ad[..], &[2; 32]].concat(), &sig).unwrap();
+    (ad[32], m)
+}
+
+#[test]
+fn a_passkey_is_made_with_the_pin_and_signs_in_with_it_again() {
+    let mut d = daemon("make");
+    d.prompt.pins.push_back(PIN);
+    let (cred, key) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    assert!(d.prompt.asked[0].contains("example.com as alice"));
+    // marked UV: a PIN every time, even with the session open and the browser not asking
+    d.prompt.pins.push_back(PIN);
+    let (flags, m) = signed(
+        &d.ctap(&get(
+            "example.com",
+            std::slice::from_ref(&cred),
+            true,
+            false,
+        )),
+        &key,
+    );
+    assert_eq!(flags, 0x1d);
+    // an allow list: no user in the answer
+    assert!(
+        m.iter()
+            .all(|(k, _)| k.as_integer() != Some(Integer::from(4)))
+    );
+    assert_eq!(d.prompt.asked.len(), 2);
+    // a site this vault has nothing for
+    assert_eq!(
+        d.ctap(&get("other.example", &[], true, false)),
+        [ctap::NO_CREDENTIALS]
+    );
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn the_silent_check_answers_from_the_index_without_asking() {
+    let mut d = daemon("silent");
+    d.prompt.pins.push_back(PIN);
+    let (cred, _) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    let asked = d.prompt.asked.len();
+    let reply = d.ctap(&get(
+        "example.com",
+        &[vec![9; 16], cred.clone()],
+        false,
+        false,
+    ));
+    let m = answer(&reply);
+    assert_eq!(at(&m, 1).as_map().unwrap()[0].1, Value::Bytes(cred));
+    // presence off, and the UV key isn't open so the signature is random bytes
+    assert_eq!(at(&m, 2).as_bytes().unwrap()[32], 0x18);
+    assert_eq!(d.prompt.asked.len(), asked);
+    assert_eq!(
+        d.ctap(&get("example.com", &[vec![9; 16]], false, false)),
+        [ctap::NO_CREDENTIALS]
+    );
+    // nothing open since the start: the PIN first, then the same answer
+    d.lock();
+    d.prompt.pins.push_back(PIN);
+    answer(&d.ctap(&get("example.com", &[], false, false)));
+    assert!(
+        d.prompt
+            .asked
+            .last()
+            .unwrap()
+            .contains("Unlock Tacit to sign in to example.com")
+    );
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn two_passkeys_come_one_after_the_other_and_only_straight_after() {
+    let mut d = daemon("next");
+    d.prompt.pins.extend([PIN, PIN]);
+    let (a, ka) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    let (b, kb) = made(&d.ctap(&make("example.com", b"u2", "bob", &[])));
+    d.prompt.pins.push_back(PIN);
+    let reply = d.ctap(&get("example.com", &[], true, true));
+    let first = answer(&reply);
+    assert_eq!(at(&first, 5), &int(2));
+    let ids = [at(&first, 1).as_map().unwrap()[0]
+        .1
+        .as_bytes()
+        .unwrap()
+        .clone()];
+    let (k1, k2) = if ids[0] == a { (&ka, &kb) } else { (&kb, &ka) };
+    let (_, m) = signed(&reply, k1);
+    // verified, so the user's name comes too
+    assert_eq!(at(&m, 4).as_map().unwrap().len(), 2);
+    let (flags, second) = signed(&d.ctap(&[0x08]), k2);
+    assert_eq!(flags, 0x1d);
+    let other = at(&second, 1).as_map().unwrap()[0]
+        .1
+        .as_bytes()
+        .unwrap()
+        .clone();
+    assert!(other == a || other == b);
+    assert_ne!(other, ids[0]);
+    assert_eq!(d.ctap(&[0x08]), [ctap::NOT_ALLOWED]);
+    // anything in between throws the rest away
+    d.prompt.pins.push_back(PIN);
+    answer(&d.ctap(&get("example.com", &[], true, true)));
+    answer(&d.ctap(&[0x04]));
+    assert_eq!(d.ctap(&[0x08]), [ctap::NOT_ALLOWED]);
+    // and so does the time running out
+    d.prompt.pins.push_back(PIN);
+    answer(&d.ctap(&get("example.com", &[], true, true)));
+    d.age(Duration::from_secs(31));
+    assert_eq!(d.ctap(&[0x08]), [ctap::NOT_ALLOWED]);
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn an_excluded_credential_asks_for_a_click_and_says_so() {
+    let mut d = daemon("exclude");
+    d.prompt.pins.push_back(PIN);
+    let (cred, _) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    d.prompt.confirms.push_back(true);
+    assert_eq!(
+        d.ctap(&make("example.com", b"u1", "alice", &[cred])),
+        [ctap::CREDENTIAL_EXCLUDED]
+    );
+    // one from a hardware key isn't ours, so a new passkey is made
+    d.prompt.pins.push_back(PIN);
+    made(&d.ctap(&make("example.com", b"u1", "alice", &[vec![3; 32]])));
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn no_and_cancel_and_wrong_pins_stop_the_request_and_reset_is_refused() {
+    let mut d = daemon("no");
+    d.prompt.pins.push_back("");
+    assert_eq!(
+        d.ctap(&make("example.com", b"u1", "alice", &[])),
+        [ctap::OPERATION_DENIED]
+    );
+    d.prompt.pins.extend(["0000", "0000", "0000"]);
+    assert_eq!(d.ctap(&make("example.com", b"u1", "alice", &[])), [0x7f]);
+    assert!(!d.index_open());
+    assert_eq!(d.ctap(&[0x07]), [ctap::OPERATION_DENIED]);
+    assert_eq!(d.ctap(&[0x06]), [ctap::INVALID_COMMAND]);
+    // the .dummy touch Chromium asks for keeps nothing
+    d.prompt.confirms.push_back(true);
+    answer(&d.ctap(&make(".dummy", b"x", "", &[])));
+    assert!(!d.index_open());
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+fn req(op: &str, args: Vec<(Value, Value)>) -> Value {
+    let mut m = vec![(text("op"), text(op))];
+    m.extend(args);
+    Value::Map(m)
+}
+
+fn ok(v: &Value) -> &[(Value, Value)] {
+    let m = v.as_map().unwrap();
+    assert!(
+        m.iter()
+            .any(|(k, v)| k == &text("ok") && v == &Value::Bool(true)),
+        "{v:?}"
+    );
+    m
+}
+
+fn field<'a>(m: &'a [(Value, Value)], name: &str) -> &'a Value {
+    &m.iter().find(|(k, _)| k == &text(name)).unwrap().1
+}
+
+#[test]
+fn the_socket_adds_lists_gets_and_removes_a_login_with_a_pin_then_clicks() {
+    let mut d = daemon("api");
+    let st = ops::handle(&mut d, &req("status", vec![]));
+    assert_eq!(field(ok(&st), "locked"), &Value::Bool(true));
+    d.prompt.pins.push_back(PIN);
+    let fields = Value::Map(vec![
+        (text("title"), text("bank")),
+        (text("password"), text("hunter2")),
+        (text("totp"), text("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")),
+    ]);
+    ok(&ops::handle(
+        &mut d,
+        &req("add", vec![(text("fields"), fields)]),
+    ));
+    let list = ops::handle(&mut d, &req("list", vec![]));
+    let items = field(ok(&list), "items").as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    // the session is open now: a click each
+    d.prompt.confirms.extend([true, true, false]);
+    let got = ops::handle(&mut d, &req("get", vec![(text("name"), text("bank"))]));
+    let f = field(ok(&got), "fields").as_map().unwrap();
+    assert_eq!(field(f, "password"), &text("hunter2"));
+    let code = ops::handle(&mut d, &req("totp", vec![(text("name"), text("BANK"))]));
+    assert_eq!(field(ok(&code), "code").as_text().unwrap().len(), 6);
+    let refused = ops::handle(&mut d, &req("rm", vec![(text("name"), text("bank"))]));
+    assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
+    // a passkey field isn't something the socket writes
+    let bad = Value::Map(vec![(text("key"), text("x"))]);
+    let refused = ops::handle(&mut d, &req("add", vec![(text("fields"), bad)]));
+    assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
+    // after 5 idle minutes the session goes and the PIN is back
+    d.age(Duration::from_secs(5 * 60 + 1));
+    d.prompt.pins.push_back(PIN);
+    ok(&ops::handle(
+        &mut d,
+        &req("rm", vec![(text("name"), text("bank"))]),
+    ));
+    let list = ops::handle(&mut d, &req("list", vec![]));
+    assert!(field(ok(&list), "items").as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&d.root);
+}

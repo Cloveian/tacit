@@ -1,0 +1,290 @@
+// asking you: pinentry over Assuan (tacitd.md, Prompts), behind a trait so the tests answer for you
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use zeroize::Zeroizing;
+
+pub enum Said<T> {
+    Yes(T),
+    No,
+    // the browser sent CANCEL while the prompt was up
+    Cancelled,
+}
+
+pub trait Prompter {
+    fn pin(&mut self, desc: &str, error: Option<&str>) -> Said<Zeroizing<String>>;
+    fn confirm(&mut self, desc: &str) -> Said<()>;
+}
+
+// a CANCEL from the link thread kills the pinentry that is up, and makes the next prompt of that request not open
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<Mutex<CancelState>>);
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: bool,
+    child: Option<Child>,
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        let mut st = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        st.cancelled = true;
+        if let Some(c) = st.child.as_mut() {
+            let _ = c.kill();
+        }
+    }
+
+    pub fn reset(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancelled = false;
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancelled
+    }
+
+    fn hold(&self, child: Child) -> bool {
+        let mut st = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        st.child = Some(child);
+        st.cancelled
+    }
+
+    fn release(&self) {
+        let mut st = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(mut c) = st.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+pub struct Pinentry {
+    pub program: String,
+    pub cancel: Cancel,
+}
+
+impl Pinentry {
+    pub fn from_env(cancel: Cancel) -> Pinentry {
+        Pinentry {
+            program: std::env::var("TACIT_PINENTRY").unwrap_or_else(|_| "pinentry".into()),
+            cancel,
+        }
+    }
+
+    // one pinentry per prompt, gone when the answer is in. a pinentry that fails counts as no
+    fn ask(&mut self, setup: &[String], command: &str) -> Said<Option<Zeroizing<String>>> {
+        if self.cancel.is_cancelled() {
+            return Said::Cancelled;
+        }
+        let Ok(mut child) = Command::new(&self.program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            eprintln!("tacitd: couldn't start {}", self.program);
+            return Said::No;
+        };
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            return Said::No;
+        };
+        if self.cancel.hold(child) {
+            self.cancel.release();
+            return Said::Cancelled;
+        }
+        let got = talk(input, output, setup, command);
+        self.cancel.release();
+        if self.cancel.is_cancelled() {
+            return Said::Cancelled;
+        }
+        match got {
+            Some(answer) => Said::Yes(answer),
+            None => Said::No,
+        }
+    }
+}
+
+// None for anything but a clean OK
+fn talk(
+    mut input: ChildStdin,
+    output: ChildStdout,
+    setup: &[String],
+    command: &str,
+) -> Option<Option<Zeroizing<String>>> {
+    let mut lines = BufReader::new(output);
+    let mut read = || {
+        let mut l = Zeroizing::new(String::new());
+        match lines.read_line(&mut l) {
+            Ok(n) if n > 0 => Some(l),
+            _ => None,
+        }
+    };
+    let ok = |l: &str| l.starts_with("OK");
+    if !ok(&read()?) {
+        return None;
+    }
+    for s in setup {
+        writeln!(input, "{s}").ok()?;
+        if !ok(&read()?) {
+            return None;
+        }
+    }
+    writeln!(input, "{command}").ok()?;
+    let mut data = None;
+    loop {
+        let l = read()?;
+        if let Some(d) = l.strip_prefix("D ") {
+            data = Some(unescape(d.trim_end_matches(['\n', '\r'])));
+        } else if ok(&l) {
+            let _ = writeln!(input, "BYE");
+            return Some(data);
+        } else if !l.starts_with('S') && !l.starts_with('#') {
+            return None;
+        }
+    }
+}
+
+// Assuan percent-escapes %, CR and LF in what it carries
+fn escape(s: &str) -> String {
+    s.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+fn unescape(s: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(Vec::with_capacity(s.len()));
+    let b = s.as_bytes();
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (c, hex) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    Zeroizing::new(String::from_utf8_lossy(&out).into_owned())
+}
+
+impl Prompter for Pinentry {
+    fn pin(&mut self, desc: &str, error: Option<&str>) -> Said<Zeroizing<String>> {
+        let mut setup = vec![
+            "SETTITLE Tacit".to_string(),
+            format!("SETDESC {}", escape(desc)),
+            "SETPROMPT PIN:".to_string(),
+        ];
+        if let Some(e) = error {
+            setup.push(format!("SETERROR {}", escape(e)));
+        }
+        match self.ask(&setup, "GETPIN") {
+            Said::Yes(Some(pin)) => Said::Yes(pin),
+            Said::Yes(None) => Said::Yes(Zeroizing::new(String::new())),
+            Said::No => Said::No,
+            Said::Cancelled => Said::Cancelled,
+        }
+    }
+
+    fn confirm(&mut self, desc: &str) -> Said<()> {
+        let setup = [
+            "SETTITLE Tacit".to_string(),
+            format!("SETDESC {}", escape(desc)),
+            "SETOK Allow".to_string(),
+            "SETCANCEL Deny".to_string(),
+        ];
+        match self.ask(&setup, "CONFIRM") {
+            Said::Yes(_) => Said::Yes(()),
+            Said::No => Said::No,
+            Said::Cancelled => Said::Cancelled,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // a pinentry in sh: OK to everything, a PIN for GETPIN, ERR for CONFIRM when told to
+    fn fake(dir: &std::path::Path, pin: &str, confirm: bool) -> String {
+        let path = dir.join(format!("pinentry-{pin}-{confirm}"));
+        let answer = if confirm {
+            "OK"
+        } else {
+            "ERR 83886179 Operation cancelled"
+        };
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho 'OK ready'\nwhile read cmd rest; do case $cmd in\n\
+                 GETPIN) echo 'D {pin}'; echo OK;;\nCONFIRM) echo '{answer}';;\nBYE) exit 0;;\n*) echo OK;;\nesac; done\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("tacitd-prompt-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_pin_comes_back_unescaped_and_a_refusal_is_no() {
+        let d = dir();
+        let mut p = Pinentry {
+            program: fake(&d, "12%2534", false),
+            cancel: Cancel::default(),
+        };
+        assert!(
+            matches!(p.pin("Sign in to example.com\nas alice", None), Said::Yes(pin) if *pin == "12%34")
+        );
+        assert!(matches!(p.confirm("Sign in?"), Said::No));
+        let mut p = Pinentry {
+            program: fake(&d, "1", true),
+            cancel: Cancel::default(),
+        };
+        assert!(matches!(p.confirm("Sign in?"), Said::Yes(())));
+        let mut gone = Pinentry {
+            program: d.join("no-such-pinentry").to_string_lossy().into_owned(),
+            cancel: Cancel::default(),
+        };
+        assert!(matches!(gone.confirm("Sign in?"), Said::No));
+    }
+
+    #[test]
+    fn a_cancel_before_the_prompt_means_it_never_opens() {
+        let d = dir();
+        let cancel = Cancel::default();
+        let mut p = Pinentry {
+            program: fake(&d, "1", true),
+            cancel: cancel.clone(),
+        };
+        cancel.cancel();
+        assert!(matches!(p.confirm("Sign in?"), Said::Cancelled));
+        cancel.reset();
+        assert!(matches!(p.confirm("Sign in?"), Said::Yes(())));
+    }
+
+    #[test]
+    fn escaping_round_trips() {
+        assert_eq!(escape("a%b\nc\rd"), "a%25b%0Ac%0Dd");
+        assert_eq!(*unescape("a%25b%0Ac%0Dd%zz"), "a%b\nc\rd%zz");
+    }
+}

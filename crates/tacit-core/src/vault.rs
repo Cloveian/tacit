@@ -647,6 +647,15 @@ impl Vault {
         }))
     }
 
+    // the kind each surviving value sits under, known without its key (a passkey's `key` says whether it is marked UV)
+    pub fn kinds(&self, id: &EntryId) -> Vec<(String, KeyKind)> {
+        self.state(id)
+            .values()
+            .iter()
+            .map(|v| (v.value.f.clone(), v.value.k))
+            .collect()
+    }
+
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.held.values()
     }
@@ -739,6 +748,38 @@ mod tests {
         assert_eq!(v.counter(), 2);
         assert_eq!(v.ids(), vec![id]);
         assert!(v.get(&[2; 16]).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_passkey_marked_uv_reads_back_without_its_key_and_says_so() {
+        let mut rng = Fixed(1);
+        let mut v = vault_of(A);
+        let p =
+            crate::passkey::Passkey::new("example.com", b"u1", "alice", "Alice", &mut rng).unwrap();
+        let key = crate::passkey::new_key(&mut rng);
+        v.put([3; 16], &p.fields(&key, true), &mut rng).unwrap();
+        // what a device with only the index open sees
+        let (table, keys) = base();
+        let index = [((1, KeyKind::Index), Secret::new(keys[0]))].into();
+        let mut reader = Vault::new(
+            VAULT,
+            table.clone(),
+            index,
+            OBSERVER,
+            Secret::new([1; 32]),
+            0,
+        );
+        for e in v.entries() {
+            reader.accept(e.clone()).unwrap();
+        }
+        let r = reader.get(&[3; 16]).unwrap().unwrap();
+        assert_eq!(crate::passkey::Passkey::from_fields(&r.fields), Some(p));
+        assert_eq!(r.unreadable, ["key"]);
+        assert!(
+            reader
+                .kinds(&[3; 16])
+                .contains(&("key".into(), KeyKind::Uv))
+        );
     }
 
     #[test]

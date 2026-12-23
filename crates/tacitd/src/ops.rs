@@ -170,7 +170,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
                 "edit" => "Change",
                 _ => "Delete",
             };
-            // what an edit writes is checked before anyone is asked to allow it
+            // checked before the PIN or click
             let edits = if op == "edit" { given(req)? } else { vec![] };
             let desc = format!("{what} {name}? A program asked tacitd for it.");
             let fresh = d.for_session(&desc)?;

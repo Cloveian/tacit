@@ -138,7 +138,7 @@ fn backed_up(o: &Open, kind: KeyKind) -> u8 {
     if elsewhere { BS } else { 0 }
 }
 
-// what a silent check gets for a passkey whose key isn't open: random bytes shapeed as a DER signature
+// what every silent check gets: random bytes shapeed as a DER signature
 fn junk_signature() -> Vec<u8> {
     let mut r = [0u8; 32];
     let mut s = [0u8; 32];
@@ -174,7 +174,7 @@ impl<P: Prompter> Daemon<P> {
         }
     }
 
-    // the screen locked or the machine is going to sleep: the session goes, the index stays (design.md, Invariants)
+    // the index stays (design.md, Invariants)
     pub fn drop_session(&mut self) {
         self.session = None;
     }

@@ -21,7 +21,7 @@ Anything not settled says (todo). What this version leaves out is listed at the 
 - A fresh factor is the PIN again. It opens the slot again, so it also counts as an unlock and restarts both session timeouts.
 - Before each request `tacitd` reads the folder again with the keys it holds, so what Syncthing brought in since is there. A request that has the signing key (the session is open, or it asked for the PIN) then does what `tacitctl` does on every open: the floor, re-sealing into an open checkpoint, its summary. One with only the index reads and signs nothing.
 
-The session key and the signing key are also dropped when the screen locks or the machine goes to sleep or hibernates (design.md, Invariants; the UV key is never held between requests anyway). `tacitd` reads logind's signals through `gdbus monitor --system --dest org.freedesktop.login1`, since watching the system bus with `busctl` or `dbus-monitor` needs root. A `Lock` from any session, a `LockedHint` turning true on any session, and `PrepareForSleep(true)` all count, so a lock is never missed by picking the wrong session, at the cost of a PIN after another session on the machine locks. When `gdbus` can't start, or stops, the keys are dropped every time it is tried again (every 5 seconds), so without it every request needs the PIN. The index key stays, as design.md's Keys table has it open whenever the device runs.
+The session key and the signing key are also dropped when the screen locks or the machine goes to sleep or hibernates (design.md, Invariants; the UV key is never held between requests anyway). `tacitd` reads logind's signals through `gdbus monitor --system --dest org.freedesktop.login1`, since watching the system bus with `busctl` or `dbus-monitor` needs root. A `Lock` from any session, a `LockedHint` turning true on any session, and `PrepareForSleep(true)` all count, so a lock is never missed by picking the wrong session, at the cost of a PIN after another session on the machine locks. When `gdbus` can't start, or stops, the keys are dropped every time it is tried again (every 5 seconds), so without it anything that would only need a click asks for the PIN. The index key stays, as design.md's Keys table has it open whenever the device runs.
 
 ## Prompts
 
@@ -88,8 +88,8 @@ FIDO CTAP 2.1, section 11.2, as a full-speed USB key with 64-byte reports.
 - `PING` echoes, `WINK` answers empty, `CBOR` carries CTAP2, `CANCEL` cancels the open request on that channel.
 - `MSG` (U2F) answers `ERROR` `INVALID_CMD`.
 - While one channel's request is open, any other channel gets `ERROR` `CHANNEL_BUSY`.
-- While a request is open, a `KEEPALIVE` goes out every 100 ms: status 2 (waiting for the user) while a prompt is up, status 1 (processing) otherwise. A `CANCEL` on that channel closes the prompt and the request answers `KEEPALIVE_CANCEL` (`0x2D`). An `INIT` on that channel drops the request and its answer. A link to `tacit-uhid` that goes closes the prompt too.
-- A message whose continuations stop coming for 500 ms is dropped and its channel gets `ERROR` `MSG_TIMEOUT` (11.2.5.1), so other channels aren't kept `BUSY`.
+- While a request is open, a `KEEPALIVE` goes out every 100 ms: status 2 (waiting for the user) while its prompt is up, status 1 (processing) otherwise, also while it waits behind a socket request's prompt. A `CANCEL` on that channel closes the prompt and the request answers `KEEPALIVE_CANCEL` (`0x2D`). An `INIT` on that channel drops the request and its answer. A link to `tacit-uhid` that goes closes the prompt too.
+- A message that isn't whole 500 ms after its init packet is dropped and its channel gets `ERROR` `MSG_TIMEOUT` (11.2.5.1), so other channels aren't kept `BUSY`.
 
 ### authenticatorGetInfo
 

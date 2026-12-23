@@ -1,20 +1,21 @@
-// the screen locking and the machine going to sleep, from logind (design.md, Invariants: the session and UV keys go then).
-// `gdbus monitor` subscribes like any client, where busctl's and dbus-monitor's monitoring need root. any session's lock
-// counts, so a lock is never missed by guessing the wrong session. without gdbus, or when it dies, the session is dropped
+// the screen locking and the machine going to sleep, from logind (design.md, Invariants: the session and UV keys go then)
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-// a line of `gdbus monitor` that means the keys go
+use crate::Job;
+
+// a line of `gdbus monitor` that means the keys go. any session's lock counts, so guessing the wrong session never misses one
 pub fn locks(line: &str) -> bool {
     line.contains("org.freedesktop.login1.Session.Lock ")
         || line.contains("org.freedesktop.login1.Manager.PrepareForSleep (true")
         || line.contains("'LockedHint': <true>")
 }
 
-pub fn watch<J: Send + 'static>(jobs: Sender<J>, lock: fn() -> J) {
+// `gdbus monitor` subscribes like any client, monitoring with busctl or dbus-monitor needs root. without gdbus, or when it dies, the session is dropped
+pub fn watch(jobs: Sender<Job>) {
     thread::spawn(move || {
         loop {
             let child = Command::new("gdbus")
@@ -26,7 +27,7 @@ pub fn watch<J: Send + 'static>(jobs: Sender<J>, lock: fn() -> J) {
                 Ok(mut c) => {
                     if let Some(out) = c.stdout.take() {
                         for line in BufReader::new(out).lines().map_while(Result::ok) {
-                            if locks(&line) && jobs.send(lock()).is_err() {
+                            if locks(&line) && jobs.send(Job::Lock).is_err() {
                                 return;
                             }
                         }
@@ -40,7 +41,7 @@ pub fn watch<J: Send + 'static>(jobs: Sender<J>, lock: fn() -> J) {
                     "tacitd: can't watch for the screen locking ({e}), is gdbus installed? the session dropped, trying again in 5 s"
                 ),
             }
-            if jobs.send(lock()).is_err() {
+            if jobs.send(Job::Lock).is_err() {
                 return;
             }
             thread::sleep(Duration::from_secs(5));

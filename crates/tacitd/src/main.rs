@@ -146,7 +146,7 @@ fn pump(
                     *open = None;
                 }
                 Err(mpsc::TryRecvError::Empty) if last_keepalive.elapsed() >= KEEPALIVE_EVERY => {
-                    let status = if cancel.prompting() {
+                    let status = if cancel.prompting(o.request) {
                         hid::STATUS_UPNEEDED
                     } else {
                         hid::STATUS_PROCESSING
@@ -305,7 +305,7 @@ fn run(root: PathBuf) -> Res<()> {
     let path = socket_path()?;
     listen(&path, jobs.clone())?;
     let cancel = Cancel::default();
-    logind::watch(jobs.clone(), || Job::Lock);
+    logind::watch(jobs.clone());
     link(uhid_path(), jobs, cancel.clone());
     eprintln!("tacitd: serving {} on {}", root.display(), path.display());
     let mut d = Daemon::new(root, Pinentry::from_env(cancel.clone()));

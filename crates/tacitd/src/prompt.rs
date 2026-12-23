@@ -59,9 +59,10 @@ impl Cancel {
         }
     }
 
-    // a pinentry is up, so the browser hears the key is waiting for its user
-    pub fn prompting(&self) -> bool {
-        self.state().child.is_some()
+    // a pinentry is up for this request, and not for one it waits behind
+    pub fn prompting(&self, request: u64) -> bool {
+        let st = self.state();
+        st.child.is_some() && st.running == request
     }
 
     fn is_cancelled(&self) -> bool {
@@ -318,6 +319,19 @@ mod tests {
         // and one for a request still waiting behind this one
         cancel.cancel(cancel.number());
         assert!(matches!(p.confirm("Show bank?"), Said::Yes(())));
+    }
+
+    #[test]
+    fn only_the_request_whose_pinentry_is_up_is_prompting() {
+        let cancel = Cancel::default();
+        let socket = 0;
+        let browser = cancel.number();
+        cancel.running(socket);
+        assert!(!cancel.hold(Command::new("sleep").arg("5").spawn().unwrap()));
+        assert!(cancel.prompting(socket));
+        assert!(!cancel.prompting(browser));
+        cancel.release();
+        assert!(!cancel.prompting(socket));
     }
 
     #[test]

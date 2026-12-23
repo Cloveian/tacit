@@ -360,6 +360,13 @@ fn the_socket_adds_lists_gets_and_removes_a_login_with_a_pin_then_clicks() {
     let bad = Value::Map(vec![(text("key"), text("x"))]);
     let refused = ops::handle(&mut d, &req("add", vec![(text("fields"), bad)]));
     assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
+    // no click for an empty edit
+    let empty = vec![
+        (text("name"), text("bank")),
+        (text("fields"), Value::Map(vec![])),
+    ];
+    let refused = ops::handle(&mut d, &req("edit", empty));
+    assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
     // after 5 idle minutes the session goes and the PIN is back
     d.age(Duration::from_secs(5 * 60 + 1));
     d.prompt.pins.push_back(PIN);

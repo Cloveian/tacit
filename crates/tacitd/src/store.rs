@@ -144,7 +144,7 @@ pub fn read_tables(root: &Path, vault: &VaultId) -> Res<Vec<SlotTable>> {
     Ok(out)
 }
 
-// the vault a folder with no device yet belongs to, from its tables, which all have to agree, so one planted from another vault stops it
+// the vault a folder with no device yet belongs to, from its tables. they all have to agree, one planted from another vault is an error
 pub fn vault_of(root: &Path) -> Res<VaultId> {
     let mut found: Option<VaultId> = None;
     for p in files(&root.join("tables"))? {

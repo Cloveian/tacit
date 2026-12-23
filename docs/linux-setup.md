@@ -12,6 +12,10 @@ Tacit is unaudited. Add its passkeys next to the ways you already sign in to a s
 - `gdbus` (from GLib, on nearly every desktop), which `tacitd` uses to hear the screen locking and the machine going to sleep. Without it anything that would only need a click asks for the PIN.
 - A graphical `pinentry` (`pinentry-qt`, `pinentry-gnome3` or `pinentry-gtk`), the same one GnuPG uses. `tacitd` asks for your PIN and for each click through it.
 
+## Trying it first
+
+`tools/try-tacitd.sh` builds everything and runs `tacitd` with its virtual key from the repository, without installing anything, on a vault in `~/.local/share/tacit/try` that it makes on the first run. It runs `tacit-uhid` as you, so it only works where your user can already open `/dev/uhid`. Ctrl-C stops both.
+
 ## Build and install
 
 From the repository:

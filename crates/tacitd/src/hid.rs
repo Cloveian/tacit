@@ -27,7 +27,7 @@ pub const CAPABILITIES: u8 = 0x01 | 0x04 | 0x08;
 
 pub type Report = [u8; 64];
 
-// a whole message within this of its init packet, what CTAPHID implementations commonly allow (CTAP leaves the number open)
+// for a whole message after its init packet. CTAP leaves the number open, this is what CTAPHID implementations commonly allow
 const MSG_TIMEOUT: Duration = Duration::from_millis(500);
 
 const INIT_DATA: usize = 57;

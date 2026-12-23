@@ -172,6 +172,9 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
             };
             // checked before the PIN or click
             let edits = if op == "edit" { given(req)? } else { vec![] };
+            if op == "edit" && edits.is_empty() {
+                return Err(Stop::Said("nothing to change".into()));
+            }
             let desc = format!("{what} {name}? A program asked tacitd for it.");
             let fresh = d.for_session(&desc)?;
             let mut o = d.open(fresh.as_ref())?;
@@ -219,9 +222,6 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
                         return Err(Stop::Said(
                             "passkeys are only changed through the browser".into(),
                         ));
-                    }
-                    if edits.is_empty() {
-                        return Err(Stop::Said("nothing to change".into()));
                     }
                     put(&mut o, id, &edits)?;
                     Ok(ok(vec![]))

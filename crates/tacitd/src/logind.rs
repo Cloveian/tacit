@@ -17,7 +17,7 @@ pub fn locks(line: &str) -> bool {
 // `gdbus monitor` subscribes like any client, monitoring with busctl or dbus-monitor needs root. without gdbus, or when it dies, the session is dropped
 pub fn watch(jobs: Sender<Job>) {
     thread::spawn(move || {
-        // said once until gdbus is back, so a missing gdbus doesn't fill the journal every 5 s
+        // said once till gdbus is back, every 5 s would fill the journal
         let mut said = false;
         loop {
             let child = Command::new("gdbus")
@@ -25,7 +25,7 @@ pub fn watch(jobs: Sender<Job>) {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn();
-            match child {
+            let why = match child {
                 Ok(mut c) => {
                     if let Some(out) = c.stdout.take() {
                         for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -36,21 +36,13 @@ pub fn watch(jobs: Sender<Job>) {
                         }
                     }
                     let _ = c.wait();
-                    if !said {
-                        eprintln!(
-                            "tacitd: lost logind's lock and sleep signals, the session dropped until they're back"
-                        );
-                    }
-                    said = true;
+                    "lost logind's lock and sleep signals".to_string()
                 }
-                Err(e) => {
-                    if !said {
-                        eprintln!(
-                            "tacitd: can't watch for the screen locking ({e}), is gdbus installed? the session dropped, trying again every 5 s"
-                        );
-                    }
-                    said = true;
-                }
+                Err(e) => format!("can't watch for the screen locking ({e}), is gdbus installed?"),
+            };
+            if !said {
+                eprintln!("tacitd: {why}, the session dropped, trying again every 5 s");
+                said = true;
             }
             if jobs.send(Job::Lock).is_err() {
                 return;

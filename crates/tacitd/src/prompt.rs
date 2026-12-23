@@ -240,7 +240,10 @@ mod tests {
 
     // a pinentry in sh: OK to everything, a PIN for GETPIN, ERR for CONFIRM when told to
     fn fake(dir: &std::path::Path, pin: &str, confirm: bool) -> String {
-        let path = dir.join(format!("pinentry-{pin}-{confirm}"));
+        // one per call, rewriting a script another test is running fails its spawn (text file busy)
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("pinentry-{n}"));
         let answer = if confirm {
             "OK"
         } else {

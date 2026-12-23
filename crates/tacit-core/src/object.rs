@@ -120,12 +120,12 @@ pub struct Opened {
     pub fields: Fields,
 }
 
-// v and vault checked, rest of the map handed back
-// the vault an object names, before anything about it is checked: how a folder with no device yet finds out which it holds
+// the vault an object names, nothing else checked. for a folder with no device yet
 pub fn vault_of(bytes: &[u8]) -> Result<VaultId> {
     Fields::new(cbor::decode(bytes)?)?.bytes::<16>("vault")
 }
 
+// v and vault checked, rest of the map handed back
 pub fn open(bytes: &[u8], vault: &VaultId) -> Result<Opened> {
     let mut fields = Fields::new(cbor::decode(bytes)?)?;
     let t = fields.text("t")?;

@@ -9,6 +9,7 @@ Tacit is unaudited. Add its passkeys next to the ways you already sign in to a s
 - Rust, to build it.
 - A TPM 2.0 and the `tpm2-tss` library (`tpm2-tss` on Arch, `libtss2-dev` on Debian and Ubuntu). Without a TPM the device key is a file behind the PIN, which only costs a thief Argon2 work per guess, so that is for trying it out only.
 - systemd, for the two services and for `fido_id`, which hands the virtual key to you like a real one.
+- `gdbus` (from GLib, on nearly every desktop), which `tacitd` uses to hear the screen locking and the machine going to sleep. Without it every request asks for the PIN.
 - A graphical `pinentry` (`pinentry-qt`, `pinentry-gnome3` or `pinentry-gtk`), the same one GnuPG uses. `tacitd` asks for your PIN and for each click through it.
 
 ## Build and install
@@ -84,7 +85,6 @@ It asks for the vault password and both recovery keys, and a PIN for this comput
 
 ## Not there yet
 
-- `tacitd` keeps the session key until 5 idle minutes or 1 hour, but doesn't drop it when the screen locks or the machine suspends.
 - The index (what's in the vault, not the secrets) opens with the first PIN after `tacitd` starts and stays open until it stops.
 - Export and the admin commands go around `tacitd`, not through it.
 - The virtual key has no extensions (no PRF or `hmac-secret`), uses an all-zero AAGUID and a product ID that isn't allocated.

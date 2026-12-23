@@ -1,6 +1,7 @@
 // tacitd DIR: holds the vault folder open for you, answers the socket and, through tacit-uhid, the browsers (docs/spec/tacitd.md)
 mod ctap;
 mod hid;
+mod logind;
 mod ops;
 mod prompt;
 mod session;
@@ -19,20 +20,21 @@ use std::time::{Duration, Instant};
 use ciborium::value::Value;
 use rand_core::Rng;
 use tacit_core::cbor;
-use tacitd::Res;
 use tacitd::rng::SysRng;
+use tacitd::{Res, socket_path, wire};
 
 use crate::hid::{Assembler, Got, Report};
 use crate::prompt::{Cancel, Pinentry};
 use crate::session::Daemon;
 
-const MAX_MESSAGE: usize = 1 << 20;
 const KEEPALIVE_EVERY: Duration = Duration::from_millis(100);
 
 enum Job {
     // numbered by Cancel
     Ctap(u64, Vec<u8>, Sender<Vec<u8>>),
     Api(Value, Sender<Value>),
+    // the screen locked or the machine is going to sleep
+    Lock,
 }
 
 fn peer_uid(s: &UnixStream) -> Option<u32> {
@@ -60,38 +62,11 @@ fn my_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-pub fn socket_path() -> Res<PathBuf> {
-    let run = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR isn't set")?;
-    Ok(Path::new(&run).join("tacit").join("tacitd.sock"))
-}
-
-fn read_message(s: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
-    let mut len = [0u8; 4];
-    match s.read_exact(&mut len) {
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        r => r?,
-    }
-    let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_MESSAGE {
-        return Err(io::Error::other("message over 1 MiB"));
-    }
-    let mut body = vec![0u8; len];
-    s.read_exact(&mut body)?;
-    Ok(Some(body))
-}
-
-fn write_message(s: &mut UnixStream, v: &Value) -> Res<()> {
-    let body = cbor::encode(v)?;
-    s.write_all(&u32::try_from(body.len())?.to_be_bytes())?;
-    s.write_all(&body)?;
-    Ok(())
-}
-
 fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
     if peer_uid(&s) != Some(my_uid()) {
         return Ok(());
     }
-    while let Some(body) = read_message(&mut s)? {
+    while let Some(body) = wire::read(&mut s)? {
         let reply = match cbor::decode(&body) {
             Ok(req) => {
                 let (tx, rx) = mpsc::channel();
@@ -103,7 +78,7 @@ fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
                 (Value::Text("err".into()), Value::Text(e.to_string())),
             ]),
         };
-        write_message(&mut s, &reply)?;
+        wire::write(&mut s, &reply)?;
     }
     Ok(())
 }
@@ -115,6 +90,10 @@ fn listen(path: &Path, jobs: Sender<Job>) -> Res<()> {
             .mode(0o700)
             .create(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    // the path is per user, so a second tacitd, on any folder, would take the first one's socket and key
+    if UnixStream::connect(path).is_ok() {
+        return Err("a tacitd is already running for you".into());
     }
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
@@ -140,25 +119,47 @@ fn send(link: &mut UnixStream, cid: u32, cmd: u8, data: &[u8]) -> io::Result<()>
 
 // one browser transaction at a time. while it is open: keepalives, CANCEL, and BUSY for any other channel
 fn relay(link: &mut UnixStream, jobs: &Sender<Job>, cancel: &Cancel) -> Res<()> {
+    let mut open: Option<Open> = None;
+    let got = pump(link, jobs, cancel, &mut open);
+    // the browser can't get an answer any more, so its prompt goes
+    if let Some(o) = open {
+        cancel.cancel(o.request);
+    }
+    got
+}
+
+fn pump(
+    link: &mut UnixStream,
+    jobs: &Sender<Job>,
+    cancel: &Cancel,
+    open: &mut Option<Open>,
+) -> Res<()> {
     link.set_read_timeout(Some(KEEPALIVE_EVERY))?;
     let mut asm = Assembler::default();
-    let mut open: Option<Open> = None;
     let mut inbox = Vec::new();
     let mut last_keepalive = Instant::now();
     loop {
-        if let Some(o) = &open {
+        if let Some(o) = open.as_ref() {
             match o.reply.try_recv() {
                 Ok(reply) => {
                     send(link, o.cid, hid::CBOR, &reply)?;
-                    open = None;
+                    *open = None;
                 }
                 Err(mpsc::TryRecvError::Empty) if last_keepalive.elapsed() >= KEEPALIVE_EVERY => {
-                    send(link, o.cid, hid::KEEPALIVE, &[hid::STATUS_UPNEEDED])?;
+                    let status = if cancel.prompting() {
+                        hid::STATUS_UPNEEDED
+                    } else {
+                        hid::STATUS_PROCESSING
+                    };
+                    send(link, o.cid, hid::KEEPALIVE, &[status])?;
                     last_keepalive = Instant::now();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => open = None,
+                Err(mpsc::TryRecvError::Disconnected) => *open = None,
             }
+        }
+        if let Some(cid) = asm.timed_out() {
+            send(link, cid, hid::ERROR, &[hid::ERR_MSG_TIMEOUT])?;
         }
         // a read can stop patrway through a report, so they are cut from what has come in
         let mut chunk = [0u8; 256];
@@ -180,7 +181,7 @@ fn relay(link: &mut UnixStream, jobs: &Sender<Job>, cancel: &Cancel) -> Res<()> 
             r.iter_mut()
                 .zip(inbox.drain(..64))
                 .for_each(|(a, b)| *a = b);
-            if let Some(next) = handle_report(&r, link, jobs, cancel, &mut asm, &mut open)? {
+            if let Some(next) = handle_report(&r, link, jobs, cancel, &mut asm, open)? {
                 last_keepalive = next;
             }
         }
@@ -304,6 +305,7 @@ fn run(root: PathBuf) -> Res<()> {
     let path = socket_path()?;
     listen(&path, jobs.clone())?;
     let cancel = Cancel::default();
+    logind::watch(jobs.clone(), || Job::Lock);
     link(uhid_path(), jobs, cancel.clone());
     eprintln!("tacitd: serving {} on {}", root.display(), path.display());
     let mut d = Daemon::new(root, Pinentry::from_env(cancel.clone()));
@@ -317,6 +319,7 @@ fn run(root: PathBuf) -> Res<()> {
             Ok(Job::Api(req, reply)) => {
                 let _ = reply.send(ops::handle(&mut d, &req));
             }
+            Ok(Job::Lock) => d.drop_session(),
             Err(RecvTimeoutError::Timeout) => d.expire(),
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }

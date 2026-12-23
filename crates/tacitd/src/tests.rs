@@ -392,3 +392,30 @@ fn a_list_doesnt_keep_the_session_open() {
     assert!(d.prompt.asked.last().unwrap().starts_with("pin: "));
     let _ = std::fs::remove_dir_all(&d.root);
 }
+
+#[test]
+fn a_screen_lock_drops_the_session_and_keeps_the_index() {
+    let mut d = daemon("locked");
+    d.prompt.pins.push_back(PIN);
+    let fields = Value::Map(vec![
+        (text("title"), text("bank")),
+        (text("password"), text("hunter2")),
+    ]);
+    ok(&ops::handle(
+        &mut d,
+        &req("add", vec![(text("fields"), fields)]),
+    ));
+    d.drop_session();
+    let st = ops::handle(&mut d, &req("status", vec![]));
+    assert_eq!(field(ok(&st), "locked"), &Value::Bool(false));
+    assert_eq!(field(ok(&st), "session_left"), &Value::Null);
+    // the list needs no PIN, the password does
+    ok(&ops::handle(&mut d, &req("list", vec![])));
+    d.prompt.pins.push_back(PIN);
+    ok(&ops::handle(
+        &mut d,
+        &req("get", vec![(text("name"), text("bank"))]),
+    ));
+    assert_eq!(d.prompt.asked.len(), 2);
+    let _ = std::fs::remove_dir_all(&d.root);
+}

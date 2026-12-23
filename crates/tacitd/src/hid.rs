@@ -1,4 +1,6 @@
 // CTAPHID over 64-byte reports (CTAP 2.1, 11.2): a message comes in as an init packet and continuations, a reply goes back the same way
+use std::time::{Duration, Instant};
+
 pub const BROADCAST: u32 = 0xffff_ffff;
 
 pub const PING: u8 = 0x01;
@@ -12,15 +14,21 @@ pub const ERROR: u8 = 0x3f;
 pub const ERR_INVALID_CMD: u8 = 0x01;
 pub const ERR_INVALID_LEN: u8 = 0x03;
 pub const ERR_INVALID_SEQ: u8 = 0x04;
+pub const ERR_MSG_TIMEOUT: u8 = 0x05;
 pub const ERR_CHANNEL_BUSY: u8 = 0x06;
 
 // waiting for the user, in a KEEPALIVE
 pub const STATUS_UPNEEDED: u8 = 2;
+// working, or waiting its turn behind another request
+pub const STATUS_PROCESSING: u8 = 1;
 
 // WINK, CBOR, and NMSG for no U2F
 pub const CAPABILITIES: u8 = 0x01 | 0x04 | 0x08;
 
 pub type Report = [u8; 64];
+
+// CTAP 2.1, 11.2.5.1
+const MSG_TIMEOUT: Duration = Duration::from_millis(500);
 
 const INIT_DATA: usize = 57;
 const CONT_DATA: usize = 59;
@@ -49,6 +57,7 @@ struct Partial {
     len: usize,
     data: Vec<u8>,
     seq: u8,
+    started: Instant,
 }
 
 // one message at a time, as a key handles one transaction at a time
@@ -58,6 +67,19 @@ pub struct Assembler {
 }
 
 impl Assembler {
+    // a message whose rest never came: dropped, and its channel gets MSG_TIMEOUT so the others aren't BUSY for ever
+    pub fn timed_out(&mut self) -> Option<u32> {
+        let late = self
+            .partial
+            .as_ref()
+            .is_some_and(|p| p.started.elapsed() >= MSG_TIMEOUT);
+        if late {
+            self.partial.take().map(|p| p.cid)
+        } else {
+            None
+        }
+    }
+
     pub fn take(&mut self, r: &Report) -> Got {
         let [c0, c1, c2, c3, b, rest @ ..] = r;
         let cid = u32::from_be_bytes([*c0, *c1, *c2, *c3]);
@@ -81,6 +103,7 @@ impl Assembler {
                 len,
                 data: data.to_vec(),
                 seq: 0,
+                started: Instant::now(),
             };
             return self.finish(p);
         }
@@ -208,5 +231,19 @@ mod tests {
             Assembler::default().take(&r),
             Got::Error(1, ERR_INVALID_LEN)
         );
+    }
+
+    #[test]
+    fn a_message_whose_rest_never_comes_times_out() {
+        let reports = frames(1, CBOR, &[5; 100]);
+        let mut a = Assembler::default();
+        assert_eq!(a.take(&reports[0]), Got::Nothing);
+        assert_eq!(a.timed_out(), None);
+        if let Some(p) = a.partial.as_mut() {
+            p.started -= MSG_TIMEOUT;
+        }
+        assert_eq!(a.timed_out(), Some(1));
+        // the channel is free again
+        assert!(matches!(a.take(&frames(2, PING, &[1])[0]), Got::Message(_)));
     }
 }

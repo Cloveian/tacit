@@ -174,6 +174,11 @@ impl<P: Prompter> Daemon<P> {
         }
     }
 
+    // the screen locked or the machine is going to sleep: the session goes, the index stays (design.md, Invariants)
+    pub fn drop_session(&mut self) {
+        self.session = None;
+    }
+
     pub fn lock(&mut self) {
         self.index.clear();
         self.session = None;
@@ -358,7 +363,12 @@ impl<P: Prompter> Daemon<P> {
             "Unlock Tacit to sign in to {}.\n\nThe site's name comes from the browser's request. Enter your Tacit PIN.",
             g.rp
         ))?;
-        let o = self.open(fresh.as_ref())?;
+        // a silent check only reads the index, so it never keeps the session going
+        let o = if g.up {
+            self.open(fresh.as_ref())?
+        } else {
+            self.open_index(fresh.as_ref())?
+        };
         let mut found = passkeys(&o, &g.rp)?;
         if !g.allow.is_empty() {
             found.retain(|f| g.allow.contains(&f.passkey.cred.to_vec()));
@@ -373,11 +383,14 @@ impl<P: Prompter> Daemon<P> {
                 KeyKind::Session
             };
             let ad = passkey::auth_data(&g.rp, BE | backed_up(&o, kind), None);
-            let sig = match private_key(&o, &first.id)? {
-                Some(k) => passkey::sign(&k, &ad, &g.cdh)?,
-                None => junk_signature(),
-            };
-            return Ok(ctap::assertion(&first.passkey.cred, ad, sig, None, None));
+            // never a real signature without a click: Firefox only reads which credential answered
+            return Ok(ctap::assertion(
+                &first.passkey.cred,
+                ad,
+                junk_signature(),
+                None,
+                None,
+            ));
         }
         let what = match found.as_slice() {
             [one] => format!(

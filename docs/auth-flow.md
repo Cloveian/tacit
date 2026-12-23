@@ -58,7 +58,7 @@ flowchart TD
     SESOPEN -- "Yes" --> CONSENT["Click or tap to consent; site shown comes from the request"]
     CONSENT --> SERVE["Serve; rate-limited and logged"]
 
-    KIND -- "Silent check (up: false)" --> SILENT["Answer from the index, presence flag off; signed if the key is open, random bytes otherwise"]
+    KIND -- "Silent check (up: false)" --> SILENT["Answer from the index, presence flag off, random bytes for a signature"]
 
     KIND -- "UV passkey, or the browser asks for UV" --> TD1{"Trusted display enrolled?"}
     TD1 -- "Yes" --> TDCONF1["Confirm the site on the trusted display"] --> FRESH

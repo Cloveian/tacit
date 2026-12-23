@@ -5,6 +5,7 @@ pub mod opening;
 pub mod rng;
 pub mod store;
 pub mod tpm;
+pub mod wire;
 
 use std::error::Error;
 use std::path::Path;

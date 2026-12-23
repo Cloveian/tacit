@@ -170,6 +170,8 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
                 "edit" => "Change",
                 _ => "Delete",
             };
+            // what an edit writes is checked before anyone is asked to allow it
+            let edits = if op == "edit" { given(req)? } else { vec![] };
             let desc = format!("{what} {name}? A program asked tacitd for it.");
             let fresh = d.for_session(&desc)?;
             let mut o = d.open(fresh.as_ref())?;
@@ -218,7 +220,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
                             "passkeys are only changed through the browser".into(),
                         ));
                     }
-                    put(&mut o, id, &given(req)?)?;
+                    put(&mut o, id, &edits)?;
                     Ok(ok(vec![]))
                 }
                 _ => {

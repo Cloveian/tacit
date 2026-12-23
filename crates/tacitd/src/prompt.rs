@@ -59,6 +59,11 @@ impl Cancel {
         }
     }
 
+    // a pinentry is up, so the browser hears the key is waiting for its user
+    pub fn prompting(&self) -> bool {
+        self.state().child.is_some()
+    }
+
     fn is_cancelled(&self) -> bool {
         let st = self.state();
         st.running != 0 && st.running == st.cancelled

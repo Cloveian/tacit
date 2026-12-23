@@ -6,7 +6,7 @@ Anything not settled says (todo). What this version leaves out is listed at the 
 
 ## Processes
 
-- `tacitd` runs as you, one per vault folder, and owns the folder while it runs. It takes an exclusive `flock` on `local/lock` and keeps it until it exits. `tacitctl` commands that open the folder themselves take the same lock and refuse while `tacitd` holds it, since two writers would reuse the device counter. The commands that go through the socket are listed under Socket API.
+- `tacitd` runs as you, one per user on one vault folder, and owns the folder while it runs. Its socket and its `tacit-uhid` connection are per user, so a second `tacitd` refuses to start while one answers on the socket. It takes an exclusive `flock` on `local/lock` and keeps it until it exits. `tacitctl` commands that open the folder themselves take the same lock and refuse while `tacitd` holds it, since two writers would reuse the device counter. The commands that go through the socket are listed under Socket API.
 - `tacit-uhid` runs as root, one instance per user (`tacit-uhid@<user>`). It holds `/dev/uhid` and nothing else, and never reads CTAP.
 - The first call `tacitd` makes is `prctl(PR_SET_DUMPABLE, 0)` (design.md, Memory).
 
@@ -19,9 +19,9 @@ Anything not settled says (todo). What this version leaves out is listed at the 
 - The session key and the entry-signing key are dropped together after 5 minutes without a request that used them, or 1 hour after the unlock, whichever comes first. Those are design.md's defaults, and setting them isn't in this version (todo). A later request that needs them asks for the PIN again.
 - The UV key is only ever open for the one request that asked for a fresh PIN, and wiped when that request has its answer.
 - A fresh factor is the PIN again. It opens the slot again, so it also counts as an unlock and restarts both session timeouts.
-- Before each request `tacitd` reads the folder again with the keys it holds, so what Syncthing brought in since is there. It then does what `tacitctl` does on every open (the floor, re-sealing into an open checkpoint, its summary).
+- Before each request `tacitd` reads the folder again with the keys it holds, so what Syncthing brought in since is there. A request that has the signing key (the session is open, or it asked for the PIN) then does what `tacitctl` does on every open: the floor, re-sealing into an open checkpoint, its summary. One with only the index reads and signs nothing.
 
-Dropping the session and UV keys when the screen locks or the machine suspends (design.md, Invariants) needs logind and isn't in this version (todo). Until it is, that invariant doesn't hold for `tacitd`, and the 5-minute and 1-hour timeouts are the only limit.
+The session key and the signing key are also dropped when the screen locks or the machine goes to sleep or hibernates (design.md, Invariants; the UV key is never held between requests anyway). `tacitd` reads logind's signals through `gdbus monitor --system --dest org.freedesktop.login1`, since watching the system bus with `busctl` or `dbus-monitor` needs root. A `Lock` from any session, a `LockedHint` turning true on any session, and `PrepareForSleep(true)` all count, so a lock is never missed by picking the wrong session, at the cost of a PIN after another session on the machine locks. When `gdbus` can't start, or stops, the keys are dropped every time it is tried again (every 5 seconds), so without it every request needs the PIN. The index key stays, as design.md's Keys table has it open whenever the device runs.
 
 ## Prompts
 
@@ -36,7 +36,7 @@ Dropping the session and UV keys when the screen locks or the machine suspends (
 | A sign-in where no candidate is marked UV and the browser doesn't ask UV | PIN | PIN | Click |
 | A sign-in where any candidate is marked UV or the browser asks UV, making a passkey | PIN | PIN | PIN |
 
-A PIN prompt is also the click. Every candidate of a sign-in is signed under one prompt, so one passkey marked UV among them makes it a PIN. A wrong PIN is asked again up to three times per request, and each try is counted by the TPM (design.md, TPM lockout policy) or, for the demo stand-in that keeps the device key in a file, only slowed by Argon2id.
+A PIN prompt is also the click. Every candidate of a sign-in is signed under one prompt, so one passkey marked UV among them makes it a PIN. A wrong PIN is asked again up to three times per request, then the request ends (`ERR_OTHER`, `0x7F`, to a browser), and each try is counted by the TPM (design.md, TPM lockout policy) or, for the demo stand-in that keeps the device key in a file, only slowed by Argon2id.
 
 ## Socket API
 
@@ -54,7 +54,7 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 | `status` | | `locked` bool, `vault` and `device` IDs, `session_left` seconds or null | Nothing |
 | `lock` | | | Nothing, drops every key |
 | `list` | | `items`: `[ { "id", "kind": "login" \| "passkey", "title", "username" } ]`, a passkey's title being its `rp` | Index |
-| `get` | `name` | `fields`: `{ f: text }` of one item, a passkey's `key` left out | Session, click |
+| `get` | `name` | `fields`: `{ f: text }` of one item, a passkey's `key` left out, one value per field; `conflicts`: the names of fields with concurrent values | Session, click |
 | `totp` | `name` | `code`, `left` seconds | Session, click |
 | `add` | `fields`: `{ f: text }` | `id` | Session, click |
 | `edit` | `name`, `fields` | | Session, click |
@@ -88,7 +88,8 @@ FIDO CTAP 2.1, section 11.2, as a full-speed USB key with 64-byte reports.
 - `PING` echoes, `WINK` answers empty, `CBOR` carries CTAP2, `CANCEL` cancels the open request on that channel.
 - `MSG` (U2F) answers `ERROR` `INVALID_CMD`.
 - While one channel's request is open, any other channel gets `ERROR` `CHANNEL_BUSY`.
-- While a prompt is up, a `KEEPALIVE` with status 2 (waiting for the user) goes out every 100 ms. A `CANCEL` closes the prompt and the request answers `KEEPALIVE_CANCEL` (`0x2D`).
+- While a request is open, a `KEEPALIVE` goes out every 100 ms: status 2 (waiting for the user) while a prompt is up, status 1 (processing) otherwise. A `CANCEL` on that channel closes the prompt and the request answers `KEEPALIVE_CANCEL` (`0x2D`). An `INIT` on that channel drops the request and its answer. A link to `tacit-uhid` that goes closes the prompt too.
+- A message whose continuations stop coming for 500 ms is dropped and its channel gets `ERROR` `MSG_TIMEOUT` (11.2.5.1), so other channels aren't kept `BUSY`.
 
 ### authenticatorGetInfo
 
@@ -103,7 +104,7 @@ Built-in UV is advertised because Chromium refuses a key without it (design.md, 
 
 1. No ES256 in `pubKeyCredParams`: `UNSUPPORTED_ALGORITHM` (`0x26`).
 2. A `pinUvAuthParam` of zero length (a probe for a PIN): `PIN_NOT_SET` (`0x35`).
-3. Relying party `.dummy` (Chromium wanting a touch): a click prompt, then an answer as in 5 for a key pair made on the spot and thrown away, with nothing written.
+3. Relying party `.dummy` (Chromium wanting a touch): a click prompt, then an answer for a key pair made on the spot and thrown away, with nothing written. Its flags are UP and AT only, since no PIN was asked, and its credential ID is 16 zero bytes.
 4. A credential in `excludeList` that the index has for this relying party: a click prompt, then `CREDENTIAL_EXCLUDED` (`0x19`). With the index not open, the PIN comes first, then the check.
 5. Otherwise a PIN prompt (a new passkey is marked UV, and sealing its key needs the UV key), then a new entry with the passkey fields, signed and written to the folder before the answer goes out.
 
@@ -117,7 +118,8 @@ Extensions are ignored and none are advertised (todo: `credProtect`, `hmac-secre
 
 The candidates are the vault's passkeys whose `rp` is the request's relying party ID, filtered to the `allowList` when there is one.
 
-- A silent check (`options.up` false) is answered from the index, with the presence flag off, for the first candidate. Its signature is real if that passkey's `key` is open (not marked UV, session open), and 64 random bytes in DER form otherwise. No candidate: `NO_CREDENTIALS` (`0x2E`). With the index not open yet (nothing has been unlocked since `tacitd` started), it asks for the PIN first. Answering blind for the first listed credential would need no prompt, but when the allow list also has a credential of a hardware key, or of another passkey, Firefox would narrow the real request to the wrong one and the sign-in would fail.
+- A `pinUvAuthParam` of zero length: `PIN_NOT_SET` (`0x35`), as for MakeCredential.
+- A silent check (`options.up` false) is answered from the index alone, with the presence flag off, for the first candidate, and its signature is always 64 random bytes in DER form. So nothing is ever signed without a click, and a silent check never keeps the session going. Firefox only reads which credential answered (the `--junk-silent` prototype). No candidate: `NO_CREDENTIALS` (`0x2E`). With the index not open yet (nothing has been unlocked since `tacitd` started), it asks for the PIN first. Answering blind for the first listed credential would need no prompt, but when the allow list also has a credential of a hardware key, or of another passkey, Firefox would narrow the real request to the wrong one and the sign-in would fail.
 - No candidates gives `NO_CREDENTIALS`.
 - Otherwise the prompt in the table under Prompts comes up, naming the relying party and, for one candidate, its `username`. Every candidate is signed under that one prompt. The first goes back with `numberOfCredentials` (5) when there is more than one, and the rest are kept for GetNextAssertion.
 
@@ -133,6 +135,6 @@ Gives the next kept assertion. Only straight after the GetAssertion or GetNextAs
 
 ## Not in this version
 
-- The device slot (the index opens with the first PIN), dropping keys on lock and suspend, the request log, rate limits and the trusted *dih*splay.
+- The device slot (the index opens with the first PIN), the request log, rate limits and the trusted *dih*splay.
 - Export and admin ceremonies over the socket, and approvals through a frontend: every prompt is `pinentry`, which stands in for design.md's minimal prompt of its own.
 - Extensions, attestation other than `none`, Tacit's AAGUID and a product ID of its own.

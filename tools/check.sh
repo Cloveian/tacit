@@ -4,10 +4,12 @@
 set -e
 cd "$(dirname "$0")/.."
 cargo-fmt --all --check
+# tacitctl and tacitd without the tpm feature, the build that needs no tpm2-tss. own target dir, cargo locks one per build
+CARGO_TARGET_DIR=target/no-tpm cargo-clippy clippy -q -p tacitctl -p tacitd --all-targets -- -D warnings &
+no_tpm=$!
 cargo-clippy clippy --workspace --all-targets --all-features -- -D warnings
-# and tacitctl and tacitd without the tpm feature, the build that needs no tpm2-tss
-cargo-clippy clippy -p tacitctl -p tacitd --all-targets -- -D warnings
 cargo test --workspace --all-features
+wait $no_tpm
 # the fuzz crate is its own workspace, this only makes sure it still builds against the core
 cargo-fmt --manifest-path fuzz/Cargo.toml --check
 cargo check --quiet --manifest-path fuzz/Cargo.toml

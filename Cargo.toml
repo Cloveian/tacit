@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tacit-core", "crates/tacitctl", "crates/tacit-wasm", "crates/tacit-tpm", "crates/tacitd"]
+members = ["crates/tacit-core", "crates/tacitctl", "crates/tacit-wasm", "crates/tacit-tpm", "crates/tacitd", "crates/tacit-uhid"]
 
 [workspace.package]
 version = "0.1.0"

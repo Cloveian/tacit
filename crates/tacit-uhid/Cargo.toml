@@ -1,0 +1,13 @@
+[package]
+name = "tacit-uhid"
+description = "holds /dev/uhid for one user's tacitd: a fixed FIDO device whose 64-byte reports go to and from a socket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = "0.2.190"

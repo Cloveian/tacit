@@ -922,6 +922,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tacit-uhid"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "tacit-wasm"
 version = "0.1.0"
 dependencies = [

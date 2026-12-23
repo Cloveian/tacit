@@ -71,7 +71,7 @@ Share the vault folder with Syncthing, but never `local/`, which holds the devic
 /local
 ```
 
-On the second computer, once Syncthing has filled the folder (it needs at least `tables/` and `seals/`), do the same install and system steps, then, with no `tacitd` running there yet:
+On the second computer, wait until Syncthing says the folder is up to date: `join` builds on the newest slot table it finds there, and joining from an older one makes a fork that has to be resolved on the first computer. Do the same install and system steps, then, with no `tacitd` running there yet:
 
 ```
 TACIT_TPM=device:/dev/tpmrm0 tacitctl join ~/.local/share/tacit/vault

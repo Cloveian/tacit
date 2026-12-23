@@ -144,27 +144,18 @@ pub fn read_tables(root: &Path, vault: &VaultId) -> Res<Vec<SlotTable>> {
     Ok(out)
 }
 
-// the vault a folder with no device yet belongs to, from its tables, which all have to agree. a planted table from another
-// vault only makes the recovery keys fail to open it
+// the vault a folder with no device yet belongs to, from its tables, which all have to agree, so one planted from another vault stops it
 pub fn vault_of(root: &Path) -> Res<VaultId> {
     let mut found: Option<VaultId> = None;
     for p in files(&root.join("tables"))? {
         let Ok(bytes) = fs::read(&p) else { continue };
-        let Ok(v) = tacit_core::cbor::decode(&bytes) else {
+        let Ok(id) = tacit_core::object::vault_of(&bytes) else {
             continue;
         };
-        let id = v
-            .as_map()
-            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("vault")))
-            .and_then(|(_, v)| v.as_bytes())
-            .and_then(|b| VaultId::try_from(b.as_slice()).ok());
-        match (id, found) {
-            (Some(id), Some(f)) if id != f => {
-                return Err("the tables here are from more than one vault".into());
-            }
-            (Some(id), _) => found = Some(id),
-            (None, _) => {}
+        if found.is_some_and(|f| f != id) {
+            return Err("the tables here are from more than one vault".into());
         }
+        found = Some(id);
     }
     found.ok_or_else(|| "no slot tables here, sync the vault folder first".into())
 }

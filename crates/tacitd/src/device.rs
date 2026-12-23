@@ -40,7 +40,7 @@ pub struct Unlocked {
     pub sign: Secret<32>,
 }
 
-// the TPM to use, from TACIT_TPM as a tcti string ("device:/dev/tpmrm0", "swtpm:port=2321"). only init and enroll seal with it, the demo and tests stay on the file
+// the TPM to use, from TACIT_TPM as a tcti string ("device:/dev/tpmrm0", "swtpm:port=2321"). only init, enroll and join seal with it, the demo and tests stay on the file
 pub fn tpm_conf() -> Option<String> {
     std::env::var("TACIT_TPM").ok().filter(|t| !t.is_empty())
 }
@@ -251,6 +251,9 @@ pub fn read_anchor(root: &Path) -> Res<ObjectId> {
 // one writer per folder (tacitd.md, Processes): held until the File drops. two would reuse the device counter
 pub fn hold(root: &Path) -> Res<fs::File> {
     use std::os::fd::AsRawFd;
+    if !dir(root).is_dir() {
+        return Err("not a vault folder with a device in it (no local/)".into());
+    }
     let f = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -259,7 +262,7 @@ pub fn hold(root: &Path) -> Res<fs::File> {
     // SAFETY: flock takes an open descriptor and plain flags
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(
-            "another tacitd or tacitctl has this folder open (tacitctl list, get, totp, add, edit and rm go through a running tacitd)"
+            "another tacitd or tacitctl has this folder open (with tacitd running, use tacitctl's everyday commands or stop it)"
                 .into(),
         );
     }

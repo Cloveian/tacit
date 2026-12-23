@@ -121,6 +121,11 @@ pub struct Opened {
 }
 
 // v and vault checked, rest of the map handed back
+// the vault an object names, before anything about it is checked: how a folder with no device yet finds out which it holds
+pub fn vault_of(bytes: &[u8]) -> Result<VaultId> {
+    Fields::new(cbor::decode(bytes)?)?.bytes::<16>("vault")
+}
+
 pub fn open(bytes: &[u8], vault: &VaultId) -> Result<Opened> {
     let mut fields = Fields::new(cbor::decode(bytes)?)?;
     let t = fields.text("t")?;
@@ -157,6 +162,13 @@ mod tests {
             0x78, 0x52, 0xb8, 0x55,
         ];
         assert_eq!(name(b""), empty);
+    }
+
+    #[test]
+    fn the_vault_is_read_without_knowing_it_first() {
+        let bytes = build("thing", &VAULT, vec![("n", Value::from(5))]).unwrap();
+        assert_eq!(vault_of(&bytes).unwrap(), VAULT);
+        assert!(vault_of(b"\xa0").is_err());
     }
 
     #[test]

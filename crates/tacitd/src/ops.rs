@@ -220,6 +220,9 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
                             "passkeys are only changed through the browser".into(),
                         ));
                     }
+                    if edits.is_empty() {
+                        return Err(Stop::Said("nothing to change".into()));
+                    }
                     put(&mut o, id, &edits)?;
                     Ok(ok(vec![]))
                 }

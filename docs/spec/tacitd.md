@@ -89,7 +89,7 @@ FIDO CTAP 2.1, section 11.2, as a full-speed USB key with 64-byte reports.
 - `MSG` (U2F) answers `ERROR` `INVALID_CMD`.
 - While one channel's request is open, any other channel gets `ERROR` `CHANNEL_BUSY`.
 - While a request is open, a `KEEPALIVE` goes out every 100 ms: status 2 (waiting for the user) while its prompt is up, status 1 (processing) otherwise, also while it waits behind a socket request's prompt. A `CANCEL` on that channel closes the prompt and the request answers `KEEPALIVE_CANCEL` (`0x2D`). An `INIT` on that channel drops the request and its answer. A link to `tacit-uhid` that goes closes the prompt too.
-- A message that isn't whole 500 ms after its init packet is dropped and its channel gets `ERROR` `MSG_TIMEOUT` (11.2.5.1), so other channels aren't kept `BUSY`.
+- A message that isn't whole 500 ms after its init packet is dropped and its channel gets `ERROR` `MSG_TIMEOUT`, so other channels aren't kept `BUSY`.
 
 ### authenticatorGetInfo
 

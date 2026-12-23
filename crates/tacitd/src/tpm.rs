@@ -22,7 +22,7 @@ pub fn to_bytes(s: &Sealed) -> Vec<u8> {
 }
 
 pub fn from_bytes(bytes: &[u8]) -> Res<Sealed> {
-    let damaged = "local/device.tpm is damaged";
+    let damaged = "a TPM-sealed file in local/ is damaged";
     let mut rest = bytes.strip_prefix(MAGIC).ok_or(damaged)?;
     let mut part = || -> Res<Vec<u8>> {
         let (len, tail) = rest.split_first_chunk::<4>().ok_or(damaged)?;
@@ -138,7 +138,7 @@ pub fn unseal(conf: &str, s: &Sealed, pin: &[u8]) -> Res<Secret<32>> {
         r => r.map_err(said)?,
     };
     if out.len() != 32 {
-        return Err("local/device.tpm is damaged".into());
+        return Err("a TPM-sealed file in local/ is damaged".into());
     }
     Ok(Secret::build(|b| b.copy_from_slice(&out)))
 }

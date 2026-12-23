@@ -304,13 +304,14 @@ fn no_and_cancel_and_wrong_pins_stop_the_request_and_reset_is_refused() {
     );
     d.prompt.pins.extend(["0000", "0000", "0000"]);
     assert_eq!(d.ctap(&make("example.com", b"u1", "alice", &[])), [0x7f]);
-    assert!(!d.index_open());
+    // wrong PINs open nothing past the index, which the device's own slot gave
+    assert!(d.session_left().is_none());
     assert_eq!(d.ctap(&[0x07]), [ctap::OPERATION_DENIED]);
     assert_eq!(d.ctap(&[0x06]), [ctap::INVALID_COMMAND]);
     // the .dummy touch Chromium asks for keeps nothing
     d.prompt.confirms.push_back(true);
     answer(&d.ctap(&make(".dummy", b"x", "", &[])));
-    assert!(!d.index_open());
+    assert!(d.session_left().is_none());
     let _ = std::fs::remove_dir_all(&d.root);
 }
 

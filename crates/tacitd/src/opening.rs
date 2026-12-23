@@ -267,7 +267,7 @@ fn device_slot(table: &SlotTable, me: &DeviceId, kind: SlotKind) -> Res<SlotId> 
         .iter()
         .find(|s| s.kind == kind && mine.slots.contains(&s.id))
         .map(|s| s.id)
-        .ok_or_else(|| format!("this device has no {kind:?} slot").into())
+        .ok_or_else(|| format!("this device has no {} slot", kind.as_str()).into())
 }
 
 // what the PIN opens: the keys this device's slot holds in the current table, and the device's signing seed

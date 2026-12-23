@@ -41,6 +41,8 @@ pub struct Daemon<P> {
     session: Option<Held>,
     next: Vec<Vec<u8>>,
     next_until: Option<Instant>,
+    // set when the index slot didn't open, so it isn't tried and logged on every request until a restart
+    index_slot_broken: bool,
 }
 
 // a request that stops: the CTAP status, or the socket's error text
@@ -160,6 +162,7 @@ impl<P: Prompter> Daemon<P> {
             session: None,
             next: Vec::new(),
             next_until: None,
+            index_slot_broken: false,
         }
     }
 
@@ -259,7 +262,20 @@ impl<P: Prompter> Daemon<P> {
                 (keys, sign)
             }
         };
-        Ok(opening::open_with(&self.root, keys, sign)?)
+        let o = opening::open_with(&self.root, keys, sign)?;
+        // another device rotated: the index this one holds is an epoch behind, and the index slot has the new one
+        if fresh.is_none() && !o.vault.holds_epoch(o.vault.table().epoch) && !self.index_slot_broken
+        {
+            self.index_from_device();
+            if self
+                .index
+                .keys()
+                .any(|(ep, _)| *ep == o.vault.table().epoch)
+            {
+                return self.open_for(None, session);
+            }
+        }
+        Ok(o)
     }
 
     // the PIN when the session's gone, a click when its open
@@ -273,12 +289,16 @@ impl<P: Prompter> Daemon<P> {
     }
 
     pub fn index_from_device(&mut self) {
+        if self.index_slot_broken {
+            return;
+        }
         match opening::open_index_slot(&self.root) {
             // only the index, whatever else the table seals to the slot
             Ok(Some(keys)) => self.index = kinds(&keys, KeyKind::Index),
             Ok(None) => {}
             Err(e) => {
-                eprintln!("tacitd: the index slot didn't open ({e}), the index waits for the PIN")
+                eprintln!("tacitd: the index slot didn't open ({e}), the index waits for the PIN");
+                self.index_slot_broken = true;
             }
         }
     }
@@ -335,6 +355,9 @@ impl<P: Prompter> Daemon<P> {
                 .iter()
                 .any(|f| m.exclude.contains(&f.passkey.cred.to_vec())))
         };
+        if !self.index_open() {
+            self.index_from_device();
+        }
         if self.index_open() && !m.exclude.is_empty() {
             let o = self.open_index(None)?;
             if excluded(&o)? {

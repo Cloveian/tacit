@@ -8,7 +8,7 @@ use tacit_core::object::{ObjectId, VaultId};
 use tacit_core::open::{Keys, open_seals};
 use tacit_core::peers::Peers;
 use tacit_core::secret::Secret;
-use tacit_core::slot::SlotKind;
+use tacit_core::slot::{SlotId, SlotKind};
 use tacit_core::summary::{Ack, Summary};
 use tacit_core::table::{DeviceState, Floor, SlotTable};
 use tacit_core::tablesig::public_key;
@@ -256,7 +256,7 @@ fn current(
 }
 
 // this device's slot of a kind: device-pin for the PIN, device for the index alone
-fn device_slot(table: &SlotTable, me: &DeviceId, kind: SlotKind) -> Res<tacit_core::slot::SlotId> {
+fn device_slot(table: &SlotTable, me: &DeviceId, kind: SlotKind) -> Res<SlotId> {
     let mine = table
         .devices
         .iter()
@@ -285,6 +285,25 @@ pub fn unlock(root: &Path, pin: &[u8]) -> Res<(Keys, Secret<32>)> {
     )
     .map_err(|_| "wrong PIN")?;
     Ok((keys, un.sign))
+}
+
+// this device's index slot, no PIN. None for a device made before index slots
+pub fn open_index_slot(root: &Path) -> Res<Option<Keys>> {
+    let Some(sk) = device::index_key(root)? else {
+        return Ok(None);
+    };
+    let (vault, me) = device::ids(root)?;
+    let (table, _) = current(root, &vault, &me, &anchor_key(root, &vault, &me)?)?;
+    let slot = device_slot(&table, &me, SlotKind::Device)?;
+    let keys = open_seals(
+        &table,
+        &vault,
+        &slot,
+        &sk,
+        &store::read_seals(root, &vault)?,
+    )
+    .map_err(|_| "the index slot doesn't open, local/index.* doesn't match the table")?;
+    Ok(Some(keys))
 }
 
 pub fn open_pin(root: &Path, pin: &[u8]) -> Res<Open> {

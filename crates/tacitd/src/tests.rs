@@ -212,7 +212,12 @@ fn the_silent_check_answers_from_the_index_without_asking() {
         d.ctap(&get("example.com", &[vec![9; 16]], false, false)),
         [ctap::NO_CREDENTIALS]
     );
-    // nothing open since the start: the PIN first, then the same answer
+    // nothing open: the index slot opens with no PIN, so still no prompt
+    d.lock();
+    answer(&d.ctap(&get("example.com", &[], false, false)));
+    assert_eq!(d.prompt.asked.len(), asked);
+    // a device from before index slots: the PIN first, then the same answer
+    std::fs::remove_file(d.root.join("local/index.key")).unwrap();
     d.lock();
     d.prompt.pins.push_back(PIN);
     answer(&d.ctap(&get("example.com", &[], false, false)));

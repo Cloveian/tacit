@@ -272,7 +272,21 @@ impl<P: Prompter> Daemon<P> {
         }
     }
 
+    pub fn index_from_device(&mut self) {
+        match opening::open_index_slot(&self.root) {
+            // only the index, whatever else the table seals to the slot
+            Ok(Some(keys)) => self.index = kinds(&keys, KeyKind::Index),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("tacitd: the index slot didn't open ({e}), the index waits for the PIN")
+            }
+        }
+    }
+
     pub fn for_index(&mut self, desc: &str) -> Result<Option<Fresh>, Stop> {
+        if !self.index_open() {
+            self.index_from_device();
+        }
         if self.index_open() {
             Ok(None)
         } else {

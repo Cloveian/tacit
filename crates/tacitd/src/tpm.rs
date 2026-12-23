@@ -103,6 +103,19 @@ pub fn seal(conf: &str, secret: &[u8; 32], pin: &[u8]) -> Res<Sealed> {
     })
 }
 
+// the index slot's secret, no PIN so no PIN length to check
+#[cfg(feature = "tpm")]
+pub fn seal_no_pin(conf: &str, secret: &[u8; 32]) -> Res<Sealed> {
+    let s = tacit_tpm::Tpm::open(conf)
+        .and_then(|mut tpm| tpm.seal_no_pin(secret))
+        .map_err(said)?;
+    Ok(Sealed {
+        public: s.public,
+        private: s.private,
+        primary: s.primary,
+    })
+}
+
 #[cfg(feature = "tpm")]
 pub fn unseal(conf: &str, s: &Sealed, pin: &[u8]) -> Res<Secret<32>> {
     let sealed = tacit_tpm::Sealed {
@@ -144,6 +157,11 @@ fn said(e: tacit_tpm::Error) -> Box<dyn std::error::Error> {
 
 #[cfg(not(feature = "tpm"))]
 pub fn seal(_: &str, _: &[u8; 32], _: &[u8]) -> Res<Sealed> {
+    Err("TACIT_TPM is set, but this build has no TPM support (`--features tpm`)".into())
+}
+
+#[cfg(not(feature = "tpm"))]
+pub fn seal_no_pin(_: &str, _: &[u8; 32]) -> Res<Sealed> {
     Err("TACIT_TPM is set, but this build has no TPM support (`--features tpm`)".into())
 }
 

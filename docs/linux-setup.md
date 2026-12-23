@@ -89,7 +89,6 @@ It asks for the vault password and both recovery keys, and a PIN for this comput
 
 ## Not there yet
 
-- The index (what's in the vault, not the secrets) opens with the first PIN after `tacitd` starts and stays open until it stops.
 - Export and the admin commands go around `tacitd`, not through it.
 - The virtual key has no extensions (no PRF or `hmac-secret`), uses an all-zero AAGUID and a product ID that isn't allocated.
 - No request log, rate limits or trusted display.

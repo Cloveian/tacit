@@ -52,13 +52,14 @@ pub fn make_vault(
 ) -> Res<(VaultId, Setup)> {
     let mut rng = SysRng;
     let (local, un) = Local::create(root, None, pin, tcti, &mut rng)?;
+    let index = device::create_index(root, tcti, &mut rng)?;
     let made = setup(
         &SetupIn {
             vault: local.vault,
             device: local.device,
             device_sign: public_key(&un.sign),
             device_slot: un.slot_pub,
-            device_index: None,
+            device_index: Some(index),
             password,
             retyped: password,
             argon: FLOOR,

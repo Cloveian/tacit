@@ -45,8 +45,23 @@ pub fn tpm_conf() -> Option<String> {
     std::env::var("TACIT_TPM").ok().filter(|t| !t.is_empty())
 }
 
+// what a sealed key opens with when TACIT_TPM isn't set
+fn this_tpm() -> String {
+    tpm_conf().unwrap_or_else(|| "device:/dev/tpmrm0".into())
+}
+
 fn dir(root: &Path) -> PathBuf {
     root.join("local")
+}
+
+// owner only, and never over a key that's already there
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    io::Write::write_all(&mut out, bytes)
 }
 
 // the vault and device IDs, without the device key (recovery has no use for it)
@@ -108,12 +123,7 @@ impl Local {
             dir(root).join("vault"),
             format!("vault {}\ndevice {}\n", hex(&vault), hex(&device)),
         )?;
-        let mut out = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(dir(root).join(file))?;
-        io::Write::write_all(&mut out, &bytes)?;
+        write_new(&dir(root).join(file), &bytes)?;
         let un = match sealed_un {
             Some(un) => un,
             None => local.unlock(pin)?,
@@ -154,12 +164,52 @@ impl Local {
                 });
                 derive(&hkdf::<32>(ikm.expose(), b"tacitctl demo unlock")?)
             }
-            Key::Tpm(sealed) => {
-                let conf = tpm_conf().unwrap_or_else(|| "device:/dev/tpmrm0".into());
-                derive(&tpm::unseal(&conf, sealed, pin)?)
-            }
+            Key::Tpm(sealed) => derive(&tpm::unseal(&this_tpm(), sealed, pin)?),
         }
     }
+}
+
+// the index slot's key, no PIN so the list and the browsers' silent checks work from the start
+pub fn create_index(root: &Path, tcti: Option<&str>, rng: &mut impl CryptoRng) -> Res<PublicKey> {
+    let secret = Secret::<32>::random(rng);
+    let (file, bytes) = match tcti {
+        Some(conf) => (
+            "index.tpm",
+            Zeroizing::new(tpm::to_bytes(&tpm::seal_no_pin(conf, secret.expose())?)),
+        ),
+        None => ("index.key", Zeroizing::new(secret.expose().to_vec())),
+    };
+    write_new(&dir(root).join(file), &bytes)?;
+    Ok(index_pair(&secret)?.1)
+}
+
+// None for a device made before index slots, which opens its index with the PIN
+pub fn index_key(root: &Path) -> Res<Option<PrivateKey>> {
+    let secret = match fs::read(dir(root).join("index.tpm")) {
+        Ok(bytes) => tpm::unseal(&this_tpm(), &tpm::from_bytes(&bytes)?, b"")?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            match fs::read(dir(root).join("index.key")) {
+                Ok(b) => {
+                    let b = Zeroizing::new(b);
+                    if b.len() != 32 {
+                        return Err("local/index.key is damaged".into());
+                    }
+                    Secret::build(|out| out.copy_from_slice(&b))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Some(index_pair(&secret)?.0))
+}
+
+fn index_pair(secret: &Secret<32>) -> Res<(PrivateKey, PublicKey)> {
+    Ok(PrivateKey::from_scalar(&hkdf::<32>(
+        secret.expose(),
+        b"tacit device index slot",
+    )?)?)
 }
 
 // one key each for the slot and for signing

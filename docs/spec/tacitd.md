@@ -15,7 +15,7 @@ Anything not settled says (todo). What this version leaves out is listed at the 
 `tacitd` starts locked: no content key is open.
 
 - Unlock is the device's PIN, asked through the prompt below, which opens the device's slot as `tacitctl` does: the index, session and UV keys, and the device's entry-signing key. The UV key is wiped at once unless the request that asked for the PIN uses it.
-- The index key stays open until `tacitd` stops. design.md opens it with the device slot (no PIN) whenever the device runs. A device made by `tacitctl` has only the device + PIN slot so far, so here the index opens with the first PIN after a start (todo, the device slot).
+- The index key opens at start from the device's own `device` slot, which needs no PIN (design.md, Keys and slots), and stays open until `tacitd` stops. Its private key is `local/index.tpm`, sealed to the TPM with no PIN and `noDA` so a lockout from wrong PINs doesn't close it, or `local/index.key` next to a device key kept in a file. `init`, `enroll` and `join` make it. A device made before index slots has none, and its index opens with the first PIN instead.
 - The session key and the entry-signing key are dropped together after 5 minutes without a request that used them, or 1 hour after the unlock, whichever comes first. Those are design.md's defaults, and setting them isn't in this version (todo). A later request that needs them asks for the PIN again.
 - The UV key is only ever open for the one request that asked for a fresh PIN, and wiped when that request has its answer.
 - A fresh factor is the PIN again. It opens the slot again, so it also counts as an unlock and restarts both session timeouts.
@@ -36,7 +36,7 @@ The session key and the signing key are also dropped when the screen locks or th
 | A sign-in where no candidate is marked UV and the browser doesn't ask UV | PIN | PIN | Click |
 | A sign-in where any candidate is marked UV or the browser asks UV, making a passkey | PIN | PIN | PIN |
 
-A PIN prompt is also the click. Every candidate of a sign-in is signed under one prompt, so one passkey marked UV among them makes it a PIN. A wrong PIN is asked again up to three times per request, then the request ends (`ERR_OTHER`, `0x7F`, to a browser), and each try is counted by the TPM (design.md, TPM lockout policy) or, for the demo stand-in that keeps the device key in a file, only slowed by Argon2id.
+Nothing open is only a device with no index slot, or one whose index slot didn't open. A PIN prompt is also the click. Every candidate of a sign-in is signed under one prompt, so one passkey marked UV among them makes it a PIN. A wrong PIN is asked again up to three times per request, then the request ends (`ERR_OTHER`, `0x7F`, to a browser), and each try is counted by the TPM (design.md, TPM lockout policy) or, for the demo stand-in that keeps the device key in a file, only slowed by Argon2id.
 
 ## Socket API
 
@@ -52,7 +52,7 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 | `op` | Takes | Gives | Needs |
 |---|---|---|---|
 | `status` | | `locked` bool, `vault` and `device` IDs, `session_left` seconds or null | Nothing |
-| `lock` | | | Nothing, drops every key |
+| `lock` | | | Nothing, drops every key. The index slot opens the index again on the next list or sign-in |
 | `list` | | `items`: `[ { "id", "kind": "login" \| "passkey", "title", "username" } ]`, a passkey's title being its `rp` | Index |
 | `get` | `name` | `fields`: `{ f: text }` of one item, a passkey's `key` left out, one value per field; `conflicts`: the names of fields with concurrent values | Session, click |
 | `totp` | `name` | `code`, `left` seconds | Session, click |
@@ -119,7 +119,7 @@ Extensions are ignored and none are advertised (todo: `credProtect`, `hmac-secre
 The candidates are the vault's passkeys whose `rp` is the request's relying party ID, filtered to the `allowList` when there is one.
 
 - A `pinUvAuthParam` of zero length: `PIN_NOT_SET` (`0x35`), as for MakeCredential.
-- A silent check (`options.up` false) is answered from the index alone, with the presence flag off, for the first candidate, and its signature is always 64 random bytes in DER form. So nothing is ever signed without a click, and a silent check never keeps the session going. Firefox only reads which credential answered (the `--junk-silent` prototype). No candidate: `NO_CREDENTIALS` (`0x2E`). With the index not open yet (nothing has been unlocked since `tacitd` started), it asks for the PIN first. Answering blind for the first listed credential would need no prompt, but when the allow list also has a credential of a hardware key, or of another passkey, Firefox would narrow the real request to the wrong one and the sign-in would fail.
+- A silent check (`options.up` false) is answered from the index alone, with the presence flag off, for the first candidate, and its signeture is always 64 random bytes in DER form. So nothing is ever signed without a click, and a silent check never keeps the session going. Firefox only reads which credential answered (the `--junk-silent` prototype). No candidate: `NO_CREDENTIALS` (`0x2E`). With the index not open (a device with no index slot, before its first PIN), it asks for the PIN first. Answering blind for the first listed credential would need no prompt, but when the allow list also has a credential of a hardware key, or of another passkey, Firefox would narrow the real request to the wrong one and the sign-in would fail.
 - No candidates gives `NO_CREDENTIALS`.
 - Otherwise the prompt in the table under Prompts comes up, naming the relying party and, for one candidate, its `username`. Every candidate is signed under that one prompt. The first goes back with `numberOfCredentials` (5) when there is more than one, and the rest are kept for GetNextAssertion.
 
@@ -135,6 +135,6 @@ Gives the next kept assertion. Only straight after the GetAssertion or GetNextAs
 
 ## Not in this version
 
-- The device slot (the index opens with the first PIN), the request log, rate limits and the trusted *dih*splay.
+- The request log, rate limits and the trusted *dih*splay.
 - Export and admin ceremonies over the socket, and approvals through a frontend: every prompt is `pinentry`, which stands in for design.md's minimal prompt of its own.
 - Extensions, attestation other than `none`, Tacit's AAGUID and a product ID of its own.

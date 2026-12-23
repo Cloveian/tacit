@@ -23,7 +23,7 @@ pub struct SetupIn<'a> {
     pub device_sign: [u8; 32],
     // public key of the device's own slot, from whatever unlocks this device
     pub device_slot: PublicKey,
-    // a `device` slot for the index alone, which the device opens with no PIN (design.md, Keys and slots)
+    // a `device` slot for the index alone, opened with no PIN
     pub device_index: Option<PublicKey>,
     pub password: &'a [u8],
     // the second typing
@@ -152,9 +152,8 @@ pub fn setup(inp: &SetupIn, rng: &mut impl CryptoRng) -> Result<Setup> {
             id: inp.device,
             sign: inp.device_sign,
             slots: {
-                let mut ids: Vec<_> = [Some(device_slot.id), index_slot.as_ref().map(|s| s.id)]
-                    .into_iter()
-                    .flatten()
+                let mut ids: Vec<_> = std::iter::once(device_slot.id)
+                    .chain(index_slot.as_ref().map(|s| s.id))
                     .collect();
                 ids.sort();
                 ids

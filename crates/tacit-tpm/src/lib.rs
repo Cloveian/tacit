@@ -127,15 +127,24 @@ impl Tpm {
         }
     }
 
+    // no noDA, every wrong PIN counts against the lockout
     pub fn seal(&mut self, secret: &[u8], pin: &[u8]) -> Result<Sealed> {
+        self.seal_with(secret, pin, false)
+    }
+
+    // bound to this TPM and nothing else. no PIN to guess, so noDA and a lockout doesn't stop it
+    pub fn seal_no_pin(&mut self, secret: &[u8]) -> Result<Sealed> {
+        self.seal_with(secret, b"", true)
+    }
+
+    fn seal_with(&mut self, secret: &[u8], pin: &[u8], no_da: bool) -> Result<Sealed> {
         let (primary, name) = self.primary()?;
         let out = self.salted(primary, |ctx| {
             let attrs = ObjectAttributesBuilder::new()
                 .with_fixed_tpm(true)
                 .with_fixed_parent(true)
                 .with_user_with_auth(true)
-                // no noDA, every wrong PIN counts against the lockout
-                .with_no_da(false)
+                .with_no_da(no_da)
                 .build()?;
             let public = PublicBuilder::new()
                 .with_public_algorithm(PublicAlgorithm::KeyedHash)

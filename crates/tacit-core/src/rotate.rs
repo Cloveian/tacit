@@ -193,6 +193,10 @@ mod tests {
 
     // a and b enrolled, and the printed keys
     fn two_with_keys() -> (SlotTable, [Secret<32>; 2]) {
+        two_with_index(None)
+    }
+
+    fn two_with_index(b_index: Option<crate::hpke::PublicKey>) -> (SlotTable, [Secret<32>; 2]) {
         let mut rng = Fixed(0x1234);
         let (_, slot_a) = PrivateKey::generate(&mut rng);
         let s = setup(
@@ -221,7 +225,7 @@ mod tests {
                 device: B,
                 device_sign: public_key(&Secret::new([0xb2; 32])),
                 device_slot: slot_b,
-                device_index: None,
+                device_index: b_index,
                 keys: &keys,
             },
             &mut rng,
@@ -326,6 +330,29 @@ mod tests {
             want.sort();
             assert_eq!(sealed_slots(&r), want);
         }
+    }
+
+    #[test]
+    fn an_index_slot_gets_the_new_index_and_goes_with_its_device() {
+        use crate::open::open_seals;
+        use crate::slot::SlotKind;
+        let (index_sk, index_pub) = PrivateKey::generate(&mut Fixed(0x55));
+        let (parent, _) = two_with_index(Some(index_pub));
+        let b = parent.devices.iter().find(|d| d.id == B).unwrap();
+        let slot = parent
+            .slots
+            .iter()
+            .find(|s| s.kind == SlotKind::Device && b.slots.contains(&s.id))
+            .unwrap()
+            .id;
+        let r = rotated(&parent, &[], Vv::default()).unwrap();
+        let got = open_seals(&r.table, &VAULT, &slot, &index_sk, &r.seals).unwrap();
+        assert_eq!(
+            got.keys().copied().collect::<Vec<_>>(),
+            [(r.table.epoch, KeyKind::Index)]
+        );
+        let r = rotated(&parent, &[B], Vv::default()).unwrap();
+        assert!(r.seals.iter().all(|s| s.slot != slot));
     }
 
     #[test]

@@ -41,6 +41,22 @@ mod swtpm {
     }
 
     #[test]
+    fn a_secret_with_no_pin_still_opens_in_a_lockout() {
+        let Some(s) = swtpm() else { return };
+        let mut tpm = open(&s);
+        let index = tpm.seal_no_pin(&[3; 32]).unwrap();
+        let guarded = tpm.seal(b"device key", b"2468").unwrap();
+        for _ in 0..tpm.lockout().unwrap().max_tries {
+            assert!(matches!(
+                tpm.unseal(&guarded, b"0000"),
+                Err(Error::WrongPin)
+            ));
+        }
+        assert!(tpm.lockout().unwrap().in_lockout);
+        assert_eq!(*tpm.unseal(&index, b"").unwrap(), vec![3; 32]);
+    }
+
+    #[test]
     fn a_different_primary_is_refused_before_the_pin_goes_anywhere() {
         let Some(s) = swtpm() else { return };
         let mut tpm = open(&s);

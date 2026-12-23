@@ -309,6 +309,7 @@ fn run(root: PathBuf) -> Res<()> {
     link(uhid_path(), jobs, cancel.clone());
     eprintln!("tacitd: serving {} on {}", root.display(), path.display());
     let mut d = Daemon::new(root, Pinentry::from_env(cancel.clone()));
+    d.index_from_device();
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(Job::Ctap(request, msg, reply)) => {

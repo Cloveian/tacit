@@ -110,7 +110,7 @@ fn warn(flags: &[Flag]) {
 }
 
 // the current table: every table on disk offered to a chain that starts at this device's anchor, until a pass adds nothing
-pub fn current_table(root: &Path, vault: &VaultId, start: &Start) -> Res<SlotTable> {
+fn current_table(root: &Path, vault: &VaultId, start: &Start) -> Res<SlotTable> {
     Ok(load_chain(root, vault, start)?.current().clone())
 }
 
@@ -129,7 +129,7 @@ fn latest_of<'a>(summaries: &'a [Summary], device: &DeviceId) -> Option<&'a Summ
 }
 
 // this device's latest ack, from the summaries it has written
-pub fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
+fn own_start(summaries: &[Summary], device: &DeviceId) -> Start {
     // the latest ack it published, a later summary without one (nothing was open) doesn't take it back
     let acked = summaries
         .iter()
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn a_summary_planted_under_this_devices_id_doesnt_move_its_ack() {
-        let root = std::env::temp_dir().join(format!("tacitctl-start-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("tacitd-start-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (vault, made) = crate::make_vault(&root, b"1234", b"password", None).unwrap();
         crate::write_vault(&root, &vault, &made).unwrap();

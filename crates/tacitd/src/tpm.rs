@@ -144,12 +144,12 @@ fn said(e: tacit_tpm::Error) -> Box<dyn std::error::Error> {
 
 #[cfg(not(feature = "tpm"))]
 pub fn seal(_: &str, _: &[u8; 32], _: &[u8]) -> Res<Sealed> {
-    Err("TACIT_TPM is set, but this tacitctl was built without `--features tpm`".into())
+    Err("TACIT_TPM is set, but this build has no TPM support (`--features tpm`)".into())
 }
 
 #[cfg(not(feature = "tpm"))]
 pub fn unseal(_: &str, _: &Sealed, _: &[u8]) -> Res<Secret<32>> {
-    Err("this device's key is sealed to a TPM, build tacitctl with `--features tpm`".into())
+    Err("this device's key is sealed to a TPM, and this build has no TPM support (`--features tpm`)".into())
 }
 
 #[cfg(all(test, feature = "tpm"))]

@@ -1,4 +1,4 @@
-// the admin ceremonies, signed with the password and both printed keys: recover, enrol, revoke, new password, checkpoint, commit
+// the admin ceremonies, signed with the password and both printed keys: recover, enrol, join, revoke, new password, checkpoint, commit
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -150,6 +150,8 @@ pub(crate) fn join(o: &Opts) -> Res<()> {
         pin: &pin,
         tcti: tcti.as_deref(),
     };
+    // fails for a second join at the same time, so the cleanup below only ever takes this one's files
+    fs::create_dir(root.join("local"))?;
     match make_device(&root, &new, &parent, &keys, &password, &printed) {
         Ok(id) => {
             println!("this folder is device {} now", &hex(&id)[..8]);

@@ -1,16 +1,13 @@
 // when tacitd is serving this folder, the everyday commands go through its socket (tacitd.md, Socket API) and it does the asking
-use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use ciborium::value::Value;
 use tacit_core::cbor;
+use tacitd::wire;
 
-use crate::{Opts, Res, code_line, device, given, hex};
-
-const ORDER: [&str; 10] = [
-    "title", "username", "url", "password", "totp", "notes", "rp", "display", "cred", "user",
-];
+use crate::login::FIELDS;
+use crate::{Given, Opts, Res, changes, code_line, device, given, hex};
 
 pub const THROUGH_TACITD: [&str; 6] = ["list", "get", "totp", "add", "edit", "rm"];
 
@@ -20,13 +17,8 @@ fn text(s: &str) -> Value {
 
 fn call(s: &mut UnixStream, op: &str, mut args: Vec<(Value, Value)>) -> Res<Vec<(Value, Value)>> {
     args.push((text("op"), text(op)));
-    let body = cbor::encode(&Value::Map(args))?;
-    s.write_all(&u32::try_from(body.len())?.to_be_bytes())?;
-    s.write_all(&body)?;
-    let mut len = [0u8; 4];
-    s.read_exact(&mut len)?;
-    let mut reply = vec![0u8; u32::from_be_bytes(len) as usize];
-    s.read_exact(&mut reply)?;
+    wire::write(s, &Value::Map(args))?;
+    let reply = wire::read(s)?.ok_or("tacitd hung up")?;
     let reply = cbor::decode(&reply)?
         .into_map()
         .map_err(|_| "tacitd answered something that isn't a map")?;
@@ -49,12 +41,20 @@ fn shown<'a>(m: &'a [(Value, Value)], name: &str) -> &'a str {
     field(m, name).and_then(Value::as_text).unwrap_or_default()
 }
 
+fn short(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
 // the socket, if a tacitd is up and serving this folder's vault as this device
 pub fn tacitd_for(root: &Path) -> Res<Option<UnixStream>> {
-    let Ok(mut s) = UnixStream::connect(tacitd::socket_path()?) else {
+    let Ok((vault, me)) = device::ids(root) else {
         return Ok(None);
     };
-    let Ok((vault, me)) = device::ids(root) else {
+    // no XDG_RUNTIME_DIR (ssh, a container) means no tacitd either
+    let Ok(path) = tacitd::socket_path() else {
+        return Ok(None);
+    };
+    let Ok(mut s) = UnixStream::connect(path) else {
         return Ok(None);
     };
     let st = call(&mut s, "status", vec![])?;
@@ -63,15 +63,10 @@ pub fn tacitd_for(root: &Path) -> Res<Option<UnixStream>> {
 }
 
 pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
-    let name = || -> Res<Vec<(Value, Value)>> {
-        Ok(vec![(
-            text("name"),
-            text(o.pos.get(1).ok_or("which one?")?),
-        )])
-    };
-    let fields = || -> Res<Value> {
+    let name = || -> Res<Vec<(Value, Value)>> { Ok(vec![(text("name"), text(o.name()?))]) };
+    let fields = |given: Vec<Given>| -> Res<Value> {
         let mut m = Vec::new();
-        for (n, _, v) in given(o)? {
+        for (n, _, v) in given {
             m.push((text(n), Value::Text(String::from_utf8(v.to_vec())?)));
         }
         Ok(Value::Map(m))
@@ -87,11 +82,10 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
                 .iter()
                 .filter_map(Value::as_map)
                 .map(|i| {
-                    let id = shown(i, "id");
                     (
                         shown(i, "title").to_string(),
                         shown(i, "username").to_string(),
-                        id.get(..8).unwrap_or(id).to_string(),
+                        short(shown(i, "id")).to_string(),
                         shown(i, "kind").to_string(),
                     )
                 })
@@ -115,8 +109,15 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
                 .flatten()
                 .filter_map(|(k, v)| Some((k.as_text()?.to_string(), v.as_text()?.to_string())))
                 .collect();
-            // a login's fields in the order part 2 lists them, as the direct path prints them
-            let rank = |k: &str| ORDER.iter().position(|o| *o == k).unwrap_or(ORDER.len());
+            // a login's in FIELDS order like the direct path, then a passkey's
+            let rank = |k: &str| {
+                FIELDS
+                    .iter()
+                    .map(|f| f.0)
+                    .chain(["rp", "display", "cred", "user"])
+                    .position(|n| n == k)
+                    .unwrap_or(usize::MAX)
+            };
             fields.sort_by_key(|(k, _)| rank(k));
             for (k, v) in &fields {
                 let (k, v) = (k.as_str(), v.as_str());
@@ -148,19 +149,20 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
             println!("{} ({left} s left)", shown(&r, "code"));
         }
         "add" => {
-            let r = call(&mut s, "add", vec![(text("fields"), fields()?)])?;
-            println!("added {}", shown(&r, "id").get(..8).unwrap_or_default());
+            let r = call(&mut s, "add", vec![(text("fields"), fields(given(o)?)?)])?;
+            println!("added {}", short(shown(&r, "id")));
         }
         "edit" => {
             let mut args = name()?;
-            args.push((text("fields"), fields()?));
+            args.push((text("fields"), fields(changes(o)?)?));
             call(&mut s, "edit", args)?;
             println!("changed");
         }
-        _ => {
+        "rm" => {
             call(&mut s, "rm", name()?)?;
             println!("removed");
         }
+        other => return Err(format!("{other} doesn't go through tacitd").into()),
     }
     Ok(())
 }

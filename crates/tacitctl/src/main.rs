@@ -1,4 +1,4 @@
-// tacitctl: a vault in a directory, from the terminal (the step 2 demo, one device, no deamon)
+// tacitctl: a vault in a directory, from the terminal (the step 2 demo), through tacitd when its serving the folder
 mod ceremony;
 mod client;
 mod demo;
@@ -139,6 +139,17 @@ fn given(o: &Opts) -> Res<Vec<Given>> {
         }
     }
     Ok(out)
+}
+
+fn changes(o: &Opts) -> Res<Vec<Given>> {
+    let fields = given(o)?;
+    if fields.is_empty() {
+        return Err(
+            "nothing to change, give some of --title --username --url --password --totp --notes"
+                .into(),
+        );
+    }
+    Ok(fields)
 }
 
 fn put(o: &mut Open, id: EntryId, fields: &[Given]) -> Res<()> {
@@ -307,14 +318,7 @@ fn add(o: &Opts) -> Res<()> {
 fn edit(o: &Opts) -> Res<()> {
     let mut open = open_device(&o.dir()?)?;
     let (id, _) = find(&open.vault, o.name()?)?;
-    let fields = given(o)?;
-    if fields.is_empty() {
-        return Err(
-            "nothing to change, give some of --title --username --url --password --totp --notes"
-                .into(),
-        );
-    }
-    put(&mut open, id, &fields)?;
+    put(&mut open, id, &changes(o)?)?;
     println!("changed {}", &hex(&id)[..8]);
     Ok(())
 }
@@ -451,14 +455,13 @@ fn main() {
                     return client::run(cmd, &o, s);
                 }
             }
-            // a carrier only adds object files, which a running tacitd reads like any sync
+            // init, demo and join make the device. a carrier only adds object files, which a running tacitd reads like any sync
             let _held = match cmd.as_str() {
                 "init" | "demo" | "sync" | "join" => None,
                 _ => Some(device::hold(&o.dir()?)?),
             };
             dispatch(cmd, &o)
         }),
-
         None => Err(
             "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|join|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or demo"
                 .into(),

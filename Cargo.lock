@@ -945,6 +945,7 @@ dependencies = [
 name = "tacitctl"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
  "rand_core",
  "serde_json",
  "tacit-core",

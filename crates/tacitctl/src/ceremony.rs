@@ -50,11 +50,12 @@ pub(crate) fn recovered_chain(
     printed: &[Secret<32>],
     newest: bool,
 ) -> Res<(Chain, Keys)> {
-    let (vault_id, device) = device::ids(root)?;
-    let start = if newest {
-        Start::Newest
+    let (vault_id, start) = if newest {
+        // a folder joining has no device yet, so the tables say which vault it is
+        (store::vault_of(root)?, Start::Newest)
     } else {
-        device_start(root, &vault_id, &device)?
+        let (vault_id, device) = device::ids(root)?;
+        (vault_id, device_start(root, &vault_id, &device)?)
     };
     let chain = load_chain(root, &vault_id, &start)?;
     let table = chain.current();
@@ -133,6 +134,35 @@ pub(crate) fn enroll_device(o: &Opts) -> Res<()> {
     }
 }
 
+// on the new computer, in the folder Syncthing filled: it has the vault's objects and no device yet, and becomes this
+// device's folder, sealed to this computer's TPM when TACIT_TPM is set. the new table syncs back to the others
+pub(crate) fn join(o: &Opts) -> Res<()> {
+    let root = o.dir()?;
+    if root.join("local").exists() {
+        return Err("this folder already has a device".into());
+    }
+    let (password, printed) = ask_password_and_keys()?;
+    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, true)?;
+    let pin = term::new_secret("PIN for this device", "TACIT_NEW_PIN")?;
+    let tcti = device::tpm_conf();
+    let new = NewDevice {
+        root: &root,
+        pin: &pin,
+        tcti: tcti.as_deref(),
+    };
+    match make_device(&root, &new, &parent, &keys, &password, &printed) {
+        Ok(id) => {
+            println!("this folder is device {} now", &hex(&id)[..8]);
+            Ok(())
+        }
+        Err(e) => {
+            // only the device's own files, the vault's objects stay as they were synced
+            let _ = fs::remove_dir_all(root.join("local"));
+            Err(e)
+        }
+    }
+}
+
 // the device being made: its directory, its PIN, and the TPM its key is sealed to, if any
 pub(crate) struct NewDevice<'a> {
     pub root: &'a Path,
@@ -149,7 +179,7 @@ pub(crate) fn make_device(
     printed: &[Secret<32>],
 ) -> Res<DeviceId> {
     let mut rng = SysRng;
-    let (vault, _) = device::ids(root)?;
+    let vault = store::vault_of(root)?;
     let (local, un) = Local::create(
         new.root,
         Some(vault),

@@ -74,3 +74,9 @@ pub fn write_vault(root: &Path, vault: &VaultId, made: &Setup) -> Res<()> {
     }
     Ok(())
 }
+
+// where tacitd listens (tacitd.md, Socket API)
+pub fn socket_path() -> Res<std::path::PathBuf> {
+    let run = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR isn't set")?;
+    Ok(Path::new(&run).join("tacit").join("tacitd.sock"))
+}

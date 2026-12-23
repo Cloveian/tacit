@@ -1,5 +1,6 @@
 // tacitctl: a vault in a directory, from the terminal (the step 2 demo, one device, no deamon)
 mod ceremony;
+mod client;
 mod demo;
 mod login;
 #[cfg(test)]
@@ -23,8 +24,8 @@ use tacit_core::words;
 use zeroize::Zeroizing;
 
 use crate::ceremony::{
-    ask_password_and_keys, change_password, commit_checkpoint, enroll_device, open_checkpoint,
-    open_recovered, revoke_device,
+    ask_password_and_keys, change_password, commit_checkpoint, enroll_device, join,
+    open_checkpoint, open_recovered, revoke_device,
 };
 use crate::login::FIELDS;
 use crate::opening::{Open, device_start, load_chain, open_pin, save};
@@ -418,30 +419,48 @@ fn sync_dirs(o: &Opts) -> Res<()> {
     Ok(())
 }
 
+fn dispatch(cmd: &str, o: &Opts) -> Res<()> {
+    match cmd {
+        "init" => init(o),
+        "add" => add(o),
+        "edit" => edit(o),
+        "rm" => remove(o),
+        "get" => show(o),
+        "totp" => code(o),
+        "list" => list(o),
+        "export" => export(o),
+        "recover" => recover(o),
+        "enroll" => enroll_device(o),
+        "join" => join(o),
+        "sync" => sync_dirs(o),
+        "revoke" => revoke_device(o),
+        "passwd" => change_password(o),
+        "checkpoint" => open_checkpoint(o),
+        "commit" => commit_checkpoint(o),
+        "demo" => demo::run(&o.switches),
+        other => Err(format!("unknown command {other}").into()),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
-        Some((cmd, rest)) => parse(rest).and_then(|o| match cmd.as_str() {
-            "init" => init(&o),
-            "add" => add(&o),
-            "edit" => edit(&o),
-            "rm" => remove(&o),
-            "get" => show(&o),
-            "totp" => code(&o),
-            "list" => list(&o),
-            "export" => export(&o),
-            "recover" => recover(&o),
-            "enroll" => enroll_device(&o),
-            "sync" => sync_dirs(&o),
-            "revoke" => revoke_device(&o),
-            "passwd" => change_password(&o),
-            "checkpoint" => open_checkpoint(&o),
-            "commit" => commit_checkpoint(&o),
-            "demo" => demo::run(&o.switches),
-            other => Err(format!("unknown command {other}").into()),
+        Some((cmd, rest)) => parse(rest).and_then(|o| {
+            if client::THROUGH_TACITD.contains(&cmd.as_str()) {
+                if let Some(s) = client::tacitd_for(&o.dir()?)? {
+                    return client::run(cmd, &o, s);
+                }
+            }
+            // a carrier only adds object files, which a running tacitd reads like any sync
+            let _held = match cmd.as_str() {
+                "init" | "demo" | "sync" | "join" => None,
+                _ => Some(device::hold(&o.dir()?)?),
+            };
+            dispatch(cmd, &o)
         }),
+
         None => Err(
-            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or demo"
+            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|join|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or demo"
                 .into(),
         ),
     };

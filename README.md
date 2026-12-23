@@ -43,10 +43,10 @@ It needs the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` at the 
 |---|---|---|
 | `tacit-core` | The shared Rust core: vault format, unlocking, sync and recovery | Works, unaudited. Sync is copying files for now, there's no relay yet |
 | `tacit-wasm` | `tacit-core` built for the browser, used by the demo site in `web/` | Works |
-| `tacit-tpm` | Seals a device's key to its TPM behind a PIN, on Linux | Works on swtpm and one firmware TPM, used by `tacitctl --features tpm` |
-| `tacitd` | Desktop daemon for Linux and Windows: the vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), and an NFC bridge for security keys on Linux | Planned |
-| `tacit-uhid` | A small root-owned Linux helper that only creates the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Planned |
-| `tacitctl` | Command-line client. Today it works on a vault directory directly. Later it talks to `tacitd` over the same socket API any other frontend can use | Works, no daemon yet |
+| `tacit-tpm` | Seals a device's key to its TPM behind a PIN, on Linux | Works on swtpm and one firmware TPM, used by `tacitd` and `tacitctl` with `--features tpm` |
+| `tacitd` | Desktop daemon for Linux and Windows: the vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), and an NFC bridge for security keys on Linux | Works on Linux, unaudited: the vault, its socket and the virtual key. [Setting it up](docs/linux-setup.md) |
+| `tacit-uhid` | A small root-owned Linux helper that only creates the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Works |
+| `tacitctl` | Command-line client. Everyday commands go through `tacitd` over the same socket API any other frontend can use, admin ceremonies still work on the vault folder directly | Works |
 | `tacit-relay` | An optional, self-hostable relay that stores and forwards ciphertext between devices | Planned |
 | Tacit for Android | TOTP, a passkey provider, managing your logins | Planned |
 | Tacit Key for Wear OS | Turns a watch into a FIDO2 security key over NFC and Bluetooth, based on [WearAuthn](https://github.com/fmeum/WearAuthn) | Works, being reworked |

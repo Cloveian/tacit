@@ -1,0 +1,11 @@
+# see docs/linux-setup.md. a user unit: ~/.config/systemd/user/tacitd.service, then `systemctl --user enable --now tacitd`
+# the vault folder is ~/.local/share/tacit/vault unless `systemctl --user edit tacitd` says otherwise
+[Unit]
+Description=Tacit, the vault and its virtual security key
+
+[Service]
+ExecStart=%h/.local/bin/tacitd %h/.local/share/tacit/vault
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

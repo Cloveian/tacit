@@ -1,0 +1,91 @@
+# Running Tacit on Linux
+
+How to set up `tacitd`, its virtual security key and `tacitctl` on a Linux desktop, and a second computer next to it. [The spec for `tacitd`](spec/tacitd.md) says exactly what each piece does.
+
+Tacit is unaudited. Add its passkeys next to the ways you already sign in to a site, never instead of them, and keep the vault's recovery keys and password somewhere safe before you put anything real in it.
+
+## What it needs
+
+- Rust, to build it.
+- A TPM 2.0 and the `tpm2-tss` library (`tpm2-tss` on Arch, `libtss2-dev` on Debian and Ubuntu). Without a TPM the device key is a file behind the PIN, which only costs a thief Argon2 work per guess, so that is for trying it out only.
+- systemd, for the two services and for `fido_id`, which hands the virtual key to you like a real one.
+- A graphical `pinentry` (`pinentry-qt`, `pinentry-gnome3` or `pinentry-gtk`), the same one GnuPG uses. `tacitd` asks for your PIN and for each click through it.
+
+## Build and install
+
+From the repository:
+
+```
+cargo install --locked --path crates/tacitd --features tpm --root ~/.local
+cargo install --locked --path crates/tacitctl --features tpm --root ~/.local
+cargo install --locked --path crates/tacit-uhid --root /tmp/tacit-uhid
+sudo install -m 755 /tmp/tacit-uhid/bin/tacit-uhid /usr/local/bin/
+```
+
+`tacitd` and `tacitctl` go in `~/.local/bin` and run as you. `tacit-uhid` runs as root, so it goes where only root can change it.
+
+## The system pieces
+
+```
+sudo install -m 644 dist/udev/70-tacit-tpm.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger
+sudo install -m 644 'dist/systemd/tacit-uhid@.service' /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now "tacit-uhid@$USER"
+```
+
+The udev rule gives `/dev/tpmrm0` to whoever is at the seat, so `tacitd` can use the TPM without being in the `tss` group. `tacit-uhid@you` waits on `/run/tacit-uhid/you.sock` for your `tacitd`, and makes the virtual key while it is connected.
+
+## Make the vault
+
+```
+mkdir -p ~/.local/share/tacit
+TACIT_TPM=device:/dev/tpmrm0 tacitctl init ~/.local/share/tacit/vault
+```
+
+It asks for a PIN for this computer and a vault password, then shows two recovery keys of 24 words each. Write them on paper, keep the two apart, and type them back when it asks. The password and both keys are the way back in if every device is lost, and what every admin change needs (adding a computer, revoking one).
+
+## Start `tacitd`
+
+```
+install -D -m 644 dist/systemd/tacitd.service ~/.config/systemd/user/tacitd.service
+systemctl --user daemon-reload
+systemctl --user enable --now tacitd
+journalctl --user -u tacitd -f
+```
+
+The journal should say "the virtual key is up". If the PIN prompt never shows, the user manager probably lacks your display: `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY` and restart it. To pick a pinentry other than the system's default, `systemctl --user edit tacitd` and add `Environment=TACIT_PINENTRY=/usr/bin/pinentry-qt` under `[Service]`. A vault folder somewhere else goes in the same place, as a new `ExecStart=` line after an empty one.
+
+## Use it
+
+- Passkeys: on a site's passkey settings, add a passkey, and when the browser asks where to keep it, pick a security key. Signing in goes through "security key" too, since browsers don't list a security key's passkeys in autofill. `tacitd` asks for your PIN each time, as a security key with a fingerprint reader asks for a finger.
+- Logins: `tacitctl add ~/.local/share/tacit/vault --title bank --username me --password ...` (or `--generate`), `tacitctl list DIR`, `tacitctl get DIR bank --show`, `tacitctl totp DIR bank`. While `tacitd` runs they go through it, and it asks for a click or the PIN.
+- The admin commands (`enroll`, `revoke`, `passwd`, `checkpoint`, `commit`) and `export` open the folder themselves, so stop `tacitd` for them: `systemctl --user stop tacitd`, then start it again after.
+
+## A second computer
+
+Share the vault folder with Syncthing, but never `local/`, which holds the device's own key and counters. In the shared folder's `.stignore` on both computers:
+
+```
+/local
+```
+
+On the second computer, once Syncthing has filled the folder (it needs at least `tables/` and `seals/`), do the same install and system steps, then, with no `tacitd` running there yet:
+
+```
+TACIT_TPM=device:/dev/tpmrm0 tacitctl join ~/.local/share/tacit/vault
+```
+
+It asks for the vault password and both recovery keys, and a PIN for this computer. The new slot table goes back to the first computer through Syncthing, and its `tacitd` picks it up on its next request. Then start `tacitd` on the second computer.
+
+## If every device is gone
+
+`tacitctl recover DIR` opens a copy of the folder with the password and both recovery keys, without any device, and lists or exports (`--export`) what is in it. A new computer then joins from that copy as above.
+
+## Not there yet
+
+- `tacitd` keeps the session key until 5 idle minutes or 1 hour, but doesn't drop it when the screen locks or the machine suspends.
+- The index (what's in the vault, not the secrets) opens with the first PIN after `tacitd` starts and stays open until it stops.
+- Export and the admin commands go around `tacitd`, not through it.
+- The virtual key has no extensions (no PRF or `hmac-secret`), uses an all-zero AAGUID and a product ID that isn't allocated.
+- No request log, rate limits or trusted display.

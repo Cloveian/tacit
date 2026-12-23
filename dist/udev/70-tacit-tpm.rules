@@ -1,0 +1,2 @@
+# the TPM for whoever is at the seat, so a per-user tacitd can seal and unseal with it (design.md, tacitd runs as you)
+KERNEL=="tpmrm0", SUBSYSTEM=="tpmrm", TAG+="uaccess"

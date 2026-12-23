@@ -1,0 +1,26 @@
+# see docs/linux-setup.md. a system unit, one instance per user: /etc/systemd/system/tacit-uhid@.service, then `systemctl enable --now tacit-uhid@USER`
+# it holds /dev/uhid and makes one socket for that user's tacitd, and nothing else
+[Unit]
+Description=Tacit's virtual security key for %i
+
+[Service]
+ExecStart=/usr/local/bin/tacit-uhid %i
+Restart=on-failure
+RuntimeDirectory=tacit-uhid
+RuntimeDirectoryPreserve=yes
+DevicePolicy=closed
+DeviceAllow=/dev/uhid rw
+CapabilityBoundingSet=CAP_CHOWN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

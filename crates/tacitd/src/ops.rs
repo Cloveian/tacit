@@ -12,10 +12,10 @@ use tacitd::{device, hex, now};
 use zeroize::Zeroizing;
 
 use crate::prompt::Prompter;
+use crate::session::{Daemon, Stop};
 
 // a login field from the socket: its name, the key it goes under, the value
 type Given = (&'static str, tacit_core::keys::KeyKind, Zeroizing<Vec<u8>>);
-use crate::session::{Daemon, Stop};
 
 fn text(s: &str) -> Value {
     Value::Text(s.into())
@@ -145,7 +145,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
         "list" => {
             let fresh =
                 d.for_index("Unlock Tacit to list what is in it.\n\nEnter your Tacit PIN.")?;
-            let o = d.open(fresh.as_ref())?;
+            let o = d.open_index(fresh.as_ref())?;
             let mut items = Vec::new();
             for id in o.vault.ids() {
                 let Some(r) = o.vault.get(&id)? else { continue };

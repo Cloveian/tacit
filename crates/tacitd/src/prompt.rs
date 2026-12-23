@@ -1,7 +1,7 @@
 // asking you: pinentry over Assuan (tacitd.md, Prompts), behind a trait so the tests answer for you
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
@@ -17,47 +17,60 @@ pub trait Prompter {
     fn confirm(&mut self, desc: &str) -> Said<()>;
 }
 
-// a CANCEL from the link thread kills the pinentry that is up, and makes the next prompt of that request not open
+// a CANCEL from the link thread, for one CTAP request: kills its pinentry if one is up and its later prompts don't open.
+// numbered so a cancel that comes late, or one for a request still queued behind a socket request, never hits anything else
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<Mutex<CancelState>>);
 
 #[derive(Default)]
 struct CancelState {
-    cancelled: bool,
+    // CTAP requests count from 1, 0 is none or a socket request
+    numbered: u64,
+    running: u64,
+    cancelled: u64,
     child: Option<Child>,
 }
 
 impl Cancel {
-    pub fn cancel(&self) {
-        let mut st = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        st.cancelled = true;
+    fn state(&self) -> MutexGuard<'_, CancelState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // a number for a CTAP request that just came in
+    pub fn number(&self) -> u64 {
+        let mut st = self.state();
+        st.numbered += 1;
+        st.numbered
+    }
+
+    // what the main thread is answering, 0 for a socket request
+    pub fn running(&self, request: u64) {
+        self.state().running = request;
+    }
+
+    pub fn cancel(&self, request: u64) {
+        let mut st = self.state();
+        st.cancelled = request;
+        if st.running != request {
+            return;
+        }
         if let Some(c) = st.child.as_mut() {
             let _ = c.kill();
         }
     }
 
-    pub fn reset(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .cancelled = false;
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .cancelled
+    fn is_cancelled(&self) -> bool {
+        let st = self.state();
+        st.running != 0 && st.running == st.cancelled
     }
 
     fn hold(&self, child: Child) -> bool {
-        let mut st = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        st.child = Some(child);
-        st.cancelled
+        self.state().child = Some(child);
+        self.is_cancelled()
     }
 
     fn release(&self) {
-        let mut st = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut st = self.state();
         if let Some(mut c) = st.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -276,10 +289,30 @@ mod tests {
             program: fake(&d, "1", true),
             cancel: cancel.clone(),
         };
-        cancel.cancel();
+        let first = cancel.number();
+        cancel.cancel(first);
+        cancel.running(first);
         assert!(matches!(p.confirm("Sign in?"), Said::Cancelled));
-        cancel.reset();
+        cancel.running(cancel.number());
         assert!(matches!(p.confirm("Sign in?"), Said::Yes(())));
+    }
+
+    #[test]
+    fn a_browser_cancel_never_stops_a_socket_prompt() {
+        let d = dir();
+        let cancel = Cancel::default();
+        let mut p = Pinentry {
+            program: fake(&d, "1", true),
+            cancel: cancel.clone(),
+        };
+        // the cancel came after its request was answered
+        let late = cancel.number();
+        cancel.cancel(late);
+        cancel.running(0);
+        assert!(matches!(p.confirm("Show bank?"), Said::Yes(())));
+        // and one for a request still waiting behind this one
+        cancel.cancel(cancel.number());
+        assert!(matches!(p.confirm("Show bank?"), Said::Yes(())));
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub type Report = [u8; 64];
 
 const INIT_DATA: usize = 57;
 const CONT_DATA: usize = 59;
-// an init packet and 128 continuations
+// an init packet and 128 continations
 const MAX_MSG: usize = INIT_DATA + 128 * CONT_DATA;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,6 +66,9 @@ impl Assembler {
             // INIT on the same channel starts over, anything else from another channel waits its turn
             if self.partial.as_ref().is_some_and(|p| p.cid != cid) && b & 0x7f != INIT {
                 return Got::Error(cid, ERR_CHANNEL_BUSY);
+            }
+            if self.partial.as_ref().is_some_and(|p| p.cid == cid) {
+                self.partial = None;
             }
             let len = usize::from(u16::from_be_bytes([*l0, *l1]));
             if len > MAX_MSG {
@@ -190,6 +193,10 @@ mod tests {
         let mut wrong = reports[1];
         wrong[4] = 3;
         assert_eq!(a.take(&wrong), Got::Error(1, ERR_INVALID_SEQ));
+        assert_eq!(a.take(&reports[1]), Got::Nothing);
+        // a new message on the channel drops the half one, even one that fits a report
+        assert_eq!(a.take(&reports[0]), Got::Nothing);
+        assert!(matches!(a.take(&frames(1, PING, &[1])[0]), Got::Message(_)));
         assert_eq!(a.take(&reports[1]), Got::Nothing);
     }
 

@@ -260,6 +260,11 @@ fn two_passkeys_come_one_after_the_other_and_only_straight_after() {
     answer(&d.ctap(&get("example.com", &[], true, true)));
     answer(&d.ctap(&[0x04]));
     assert_eq!(d.ctap(&[0x08]), [ctap::NOT_ALLOWED]);
+    // a command that doesn't parse too
+    d.prompt.pins.push_back(PIN);
+    answer(&d.ctap(&get("example.com", &[], true, true)));
+    assert_eq!(d.ctap(&[0x02, 0xff]), [ctap::INVALID_CBOR]);
+    assert_eq!(d.ctap(&[0x08]), [ctap::NOT_ALLOWED]);
     // and so does the time running out
     d.prompt.pins.push_back(PIN);
     answer(&d.ctap(&get("example.com", &[], true, true)));
@@ -364,5 +369,26 @@ fn the_socket_adds_lists_gets_and_removes_a_login_with_a_pin_then_clicks() {
     ));
     let list = ops::handle(&mut d, &req("list", vec![]));
     assert!(field(ok(&list), "items").as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn a_list_doesnt_keep_the_session_open() {
+    let mut d = daemon("idle");
+    d.prompt.pins.push_back(PIN);
+    let fields = Value::Map(vec![(text("title"), text("bank"))]);
+    ok(&ops::handle(
+        &mut d,
+        &req("add", vec![(text("fields"), fields)]),
+    ));
+    d.age(Duration::from_secs(4 * 60));
+    ok(&ops::handle(&mut d, &req("list", vec![])));
+    d.age(Duration::from_secs(2 * 60));
+    d.prompt.pins.push_back(PIN);
+    ok(&ops::handle(
+        &mut d,
+        &req("get", vec![(text("name"), text("bank"))]),
+    ));
+    assert!(d.prompt.asked.last().unwrap().starts_with("pin: "));
     let _ = std::fs::remove_dir_all(&d.root);
 }

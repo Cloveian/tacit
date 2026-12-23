@@ -138,7 +138,7 @@ fn backed_up(o: &Open, kind: KeyKind) -> u8 {
     if elsewhere { BS } else { 0 }
 }
 
-// what a silent check gets for a passkey whose key isn't open: random bytes shaped as a DER signature
+// what a silent check gets for a passkey whose key isn't open: random bytes shapeed as a DER signature
 fn junk_signature() -> Vec<u8> {
     let mut r = [0u8; 32];
     let mut s = [0u8; 32];
@@ -230,13 +230,23 @@ impl<P: Prompter> Daemon<P> {
         Err(Stop::Said(error.unwrap_or_default()))
     }
 
-    // the folder as it is now, with what this request may use
+    // the folder as it is now, with what this request may use. this counts as using the session
     pub fn open(&mut self, fresh: Option<&Fresh>) -> Result<Open, Stop> {
+        self.open_for(fresh, true)
+    }
+
+    // held keys stop at the index, so the session's 5 minutes keep running
+    pub fn open_index(&mut self, fresh: Option<&Fresh>) -> Result<Open, Stop> {
+        self.open_for(fresh, false)
+    }
+
+    fn open_for(&mut self, fresh: Option<&Fresh>, session: bool) -> Result<Open, Stop> {
         let (keys, sign) = match fresh {
             Some(f) => (copy_keys(&f.keys), Some(f.sign.copied())),
             None => {
                 let mut keys = copy_keys(&self.index);
-                let sign = self.session.as_mut().map(|s| {
+                let held = self.session.as_mut().filter(|_| session);
+                let sign = held.map(|s| {
                     keys.extend(copy_keys(&s.keys));
                     s.used = Instant::now();
                     s.sign.copied()
@@ -247,7 +257,7 @@ impl<P: Prompter> Daemon<P> {
         Ok(opening::open_with(&self.root, keys, sign)?)
     }
 
-    // index first, then the session: the PIN when what's needed isn't open, a click when it is
+    // the PIN when the session's gone, a click when its open
     pub fn for_session(&mut self, desc: &str) -> Result<Option<Fresh>, Stop> {
         if self.session.is_some() {
             self.confirm(desc)?;
@@ -266,13 +276,15 @@ impl<P: Prompter> Daemon<P> {
     }
 
     pub fn ctap(&mut self, msg: &[u8]) -> Vec<u8> {
-        let req = match ctap::parse(msg) {
+        self.expire();
+        let req = ctap::parse(msg);
+        if req != Ok(Request::GetNextAssertion) {
+            self.next.clear();
+        }
+        let req = match req {
             Ok(r) => r,
             Err(code) => return vec![code],
         };
-        if req != Request::GetNextAssertion {
-            self.next.clear();
-        }
         let got = match req {
             Request::GetInfo => Ok(ctap::info(&passkey::AAGUID)),
             Request::MakeCredential(m) => self.make_credential(&m),
@@ -305,7 +317,7 @@ impl<P: Prompter> Daemon<P> {
                 .any(|f| m.exclude.contains(&f.passkey.cred.to_vec())))
         };
         if self.index_open() && !m.exclude.is_empty() {
-            let o = self.open(None)?;
+            let o = self.open_index(None)?;
             if excluded(&o)? {
                 self.confirm(&format!(
                     "{} already has a passkey in Tacit for this account. Tell the site so?",

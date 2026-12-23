@@ -30,7 +30,8 @@ const MAX_MESSAGE: usize = 1 << 20;
 const KEEPALIVE_EVERY: Duration = Duration::from_millis(100);
 
 enum Job {
-    Ctap(Vec<u8>, Sender<Vec<u8>>),
+    // numbered by Cancel
+    Ctap(u64, Vec<u8>, Sender<Vec<u8>>),
     Api(Value, Sender<Value>),
 }
 
@@ -141,25 +142,25 @@ fn send(link: &mut UnixStream, cid: u32, cmd: u8, data: &[u8]) -> io::Result<()>
 fn relay(link: &mut UnixStream, jobs: &Sender<Job>, cancel: &Cancel) -> Res<()> {
     link.set_read_timeout(Some(KEEPALIVE_EVERY))?;
     let mut asm = Assembler::default();
-    let mut open: Option<(u32, Receiver<Vec<u8>>)> = None;
+    let mut open: Option<Open> = None;
     let mut inbox = Vec::new();
     let mut last_keepalive = Instant::now();
     loop {
-        if let Some((cid, rx)) = &open {
-            match rx.try_recv() {
+        if let Some(o) = &open {
+            match o.reply.try_recv() {
                 Ok(reply) => {
-                    send(link, *cid, hid::CBOR, &reply)?;
+                    send(link, o.cid, hid::CBOR, &reply)?;
                     open = None;
                 }
                 Err(mpsc::TryRecvError::Empty) if last_keepalive.elapsed() >= KEEPALIVE_EVERY => {
-                    send(link, *cid, hid::KEEPALIVE, &[hid::STATUS_UPNEEDED])?;
+                    send(link, o.cid, hid::KEEPALIVE, &[hid::STATUS_UPNEEDED])?;
                     last_keepalive = Instant::now();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => open = None,
             }
         }
-        // a read can stop partway through a report, so they are cut from what has come in
+        // a read can stop patrway through a report, so they are cut from what has come in
         let mut chunk = [0u8; 256];
         match link.read(&mut chunk) {
             Ok(0) => return Ok(()),
@@ -186,6 +187,13 @@ fn relay(link: &mut UnixStream, jobs: &Sender<Job>, cancel: &Cancel) -> Res<()> 
     }
 }
 
+// the transaction a channel has open
+struct Open {
+    cid: u32,
+    request: u64,
+    reply: Receiver<Vec<u8>>,
+}
+
 // a report from the browser. Some(now) when it opened a transaction
 fn handle_report(
     r: &Report,
@@ -193,54 +201,59 @@ fn handle_report(
     jobs: &Sender<Job>,
     cancel: &Cancel,
     asm: &mut Assembler,
-    open: &mut Option<(u32, Receiver<Vec<u8>>)>,
+    open: &mut Option<Open>,
 ) -> Res<Option<Instant>> {
-    {
-        let busy = open.as_ref().map(|(c, _)| *c);
-        let m = match asm.take(r) {
-            Got::Message(m) => m,
-            Got::Error(cid, code) => {
-                send(link, cid, hid::ERROR, &[code])?;
-                return Ok(None);
-            }
-            Got::Nothing => return Ok(None),
-        };
-        match m.cmd {
-            hid::INIT => {
-                let Some(nonce) = m.data.get(..8) else {
-                    send(link, m.cid, hid::ERROR, &[hid::ERR_INVALID_LEN])?;
-                    return Ok(None);
-                };
-                if busy == Some(m.cid) {
-                    cancel.cancel();
-                }
-                let new = if m.cid == hid::BROADCAST {
-                    SysRng.next_u32()
-                } else {
-                    m.cid
-                };
-                let mut reply = nonce.to_vec();
-                reply.extend_from_slice(&new.to_be_bytes());
-                reply.extend_from_slice(&[2, 0, 1, 0, hid::CAPABILITIES]);
-                send(link, m.cid, hid::INIT, &reply)?;
-            }
-            hid::CANCEL => {
-                if busy == Some(m.cid) {
-                    cancel.cancel();
-                }
-            }
-            _ if busy.is_some() => send(link, m.cid, hid::ERROR, &[hid::ERR_CHANNEL_BUSY])?,
-            hid::PING => send(link, m.cid, hid::PING, &m.data)?,
-            hid::WINK => send(link, m.cid, hid::WINK, &[])?,
-            hid::CBOR => {
-                cancel.reset();
-                let (tx, rx) = mpsc::channel();
-                jobs.send(Job::Ctap(m.data, tx))?;
-                *open = Some((m.cid, rx));
-                return Ok(Some(Instant::now()));
-            }
-            _ => send(link, m.cid, hid::ERROR, &[hid::ERR_INVALID_CMD])?,
+    let busy = open.as_ref().map(|o| (o.cid, o.request));
+    let m = match asm.take(r) {
+        Got::Message(m) => m,
+        Got::Error(cid, code) => {
+            send(link, cid, hid::ERROR, &[code])?;
+            return Ok(None);
         }
+        Got::Nothing => return Ok(None),
+    };
+    let mine = busy.filter(|(cid, _)| *cid == m.cid).map(|(_, r)| r);
+    match m.cmd {
+        hid::INIT => {
+            let Some(nonce) = m.data.get(..8) else {
+                send(link, m.cid, hid::ERROR, &[hid::ERR_INVALID_LEN])?;
+                return Ok(None);
+            };
+            // a resync drops the transaction, its answer included
+            if let Some(request) = mine {
+                cancel.cancel(request);
+                *open = None;
+            }
+            let new = if m.cid == hid::BROADCAST {
+                SysRng.next_u32()
+            } else {
+                m.cid
+            };
+            let mut reply = nonce.to_vec();
+            reply.extend_from_slice(&new.to_be_bytes());
+            reply.extend_from_slice(&[2, 0, 1, 0, hid::CAPABILITIES]);
+            send(link, m.cid, hid::INIT, &reply)?;
+        }
+        hid::CANCEL => {
+            if let Some(request) = mine {
+                cancel.cancel(request);
+            }
+        }
+        _ if busy.is_some() => send(link, m.cid, hid::ERROR, &[hid::ERR_CHANNEL_BUSY])?,
+        hid::PING => send(link, m.cid, hid::PING, &m.data)?,
+        hid::WINK => send(link, m.cid, hid::WINK, &[])?,
+        hid::CBOR => {
+            let request = cancel.number();
+            let (tx, rx) = mpsc::channel();
+            jobs.send(Job::Ctap(request, m.data, tx))?;
+            *open = Some(Open {
+                cid: m.cid,
+                request,
+                reply: rx,
+            });
+            return Ok(Some(Instant::now()));
+        }
+        _ => send(link, m.cid, hid::ERROR, &[hid::ERR_INVALID_CMD])?,
     }
     Ok(None)
 }
@@ -293,12 +306,13 @@ fn run(root: PathBuf) -> Res<()> {
     let cancel = Cancel::default();
     link(uhid_path(), jobs, cancel.clone());
     eprintln!("tacitd: serving {} on {}", root.display(), path.display());
-    let mut d = Daemon::new(root, Pinentry::from_env(cancel));
+    let mut d = Daemon::new(root, Pinentry::from_env(cancel.clone()));
     loop {
         match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(Job::Ctap(msg, reply)) => {
-                d.expire();
+            Ok(Job::Ctap(request, msg, reply)) => {
+                cancel.running(request);
                 let _ = reply.send(d.ctap(&msg));
+                cancel.running(0);
             }
             Ok(Job::Api(req, reply)) => {
                 let _ = reply.send(ops::handle(&mut d, &req));

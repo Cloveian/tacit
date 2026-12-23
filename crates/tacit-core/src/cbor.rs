@@ -1,4 +1,4 @@
-// deterministic CBOR (RFC 8949 4.2.1), the only place bytes get read or made
+// deterministic CBOR (RFC 8949 4.2.1), the only place vault objects get read or made
 use ciborium::value::Value;
 
 use crate::error::{Error, Result};

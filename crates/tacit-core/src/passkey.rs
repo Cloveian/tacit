@@ -1,4 +1,4 @@
-// vault passkeys (spec part 2, What an entry holds): the fields, a P-256 key pair per passkey, and the bytes a security key signs
+// vault passkeys (vault-format-2.md "What an entry holds"): the fields, a P-256 key pair per passkey, and the bytes a security key signs
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use rand_core::CryptoRng;
@@ -15,7 +15,7 @@ pub const BE: u8 = 0x08;
 pub const BS: u8 = 0x10;
 pub const AT: u8 = 0x40;
 
-// all zeros until Tacit has its own (tacitd.md, authenticatorGetInfo)
+// zeros till Tacit has its own (todo)
 pub const AAGUID: [u8; 16] = [0; 16];
 const MAX_USER: usize = 64;
 
@@ -51,7 +51,8 @@ impl Passkey {
         })
     }
 
-    // None for an entry that isn't a passkey, or one whose index fields don't fit the spec
+    // None for an entry that isn't a passkey, or one whose index fields don't fit the spec. two values of rp, cred or user
+    // (a conflict) can't be signed for, two of a name only change what a picker shows, so the first is taken
     pub fn from_fields(fields: &[Field]) -> Option<Passkey> {
         let one = |name: &str| {
             let mut found = fields.iter().filter(|f| f.name == name);
@@ -60,21 +61,25 @@ impl Passkey {
                 _ => None,
             }
         };
-        let text = |name: &str| one(name).map(|b| String::from_utf8(b.to_vec()).ok());
+        let shown = |name: &str| match fields.iter().find(|f| f.name == name) {
+            Some(f) => String::from_utf8(f.plain.to_vec()).ok(),
+            None => Some(String::new()),
+        };
+        let rp = String::from_utf8(one("rp")?.to_vec()).ok()?;
         let user = one("user")?.to_vec();
-        if user.is_empty() || user.len() > MAX_USER {
+        if rp.is_empty() || user.is_empty() || user.len() > MAX_USER {
             return None;
         }
         Some(Passkey {
-            rp: text("rp")??,
+            rp,
             cred: one("cred")?.try_into().ok()?,
             user,
-            username: text("username").unwrap_or(Some(String::new()))?,
-            display: text("display").unwrap_or(Some(String::new()))?,
+            username: shown("username")?,
+            display: shown("display")?,
         })
     }
 
-    // the fields of a new passkey, `key` under the UV key when it is marked UV
+    // `key` under the UV key when marked UV
     pub fn fields<'a>(
         &'a self,
         key: &'a Secret<32>,
@@ -95,7 +100,7 @@ impl Passkey {
     }
 }
 
-// a scalar in [1, n), drawn again in the rare case it isn't
+// a scalar in [1, n), redrawn on the ~2^-32 chance it isn't
 pub fn new_key(rng: &mut impl CryptoRng) -> Secret<32> {
     loop {
         let key = Secret::random(rng);
@@ -109,7 +114,7 @@ fn signing_key(key: &Secret<32>) -> Result<SigningKey> {
     SigningKey::from_slice(key.expose()).map_err(|_| Error::Malformed("P-256 private key"))
 }
 
-// the COSE_Key of the public half, {1: 2, 3: -7, -1: 1, -2: x, -3: y} in CTAP's canonical order
+// the COSE_Key of the public half, {1: 2, 3: -7, -1: 1, -2: x, -3: y} in CTAP canonical order. by hand cuz cbor.rs only takes text keys
 pub fn cose_public(key: &Secret<32>) -> Result<Vec<u8>> {
     let point = signing_key(key)?.verifying_key().to_sec1_point(false);
     let xy = point
@@ -138,7 +143,7 @@ pub fn auth_data(rp: &str, flags: u8, attested: Option<(&[u8; 16], &[u8])>) -> V
     out
 }
 
-// ES256 over authenticator data and the client data hash, DER as WebAuthn wants it. RFC 6979, so no randomness
+// ES256 in DER, RFC 6979 so no randomness
 pub fn sign(key: &Secret<32>, auth_data: &[u8], client_data_hash: &[u8; 32]) -> Result<Vec<u8>> {
     let msg = [auth_data, &client_data_hash[..]].concat();
     let sig: Signature = signing_key(key)?.sign(&msg);
@@ -262,6 +267,16 @@ mod tests {
         let mut twice = with(&[1; 16], b"u1");
         twice.push(field("rp", b"other.example"));
         assert_eq!(Passkey::from_fields(&twice), None);
+        let mut names = with(&[1; 16], b"u1");
+        names.push(field("username", b"alice"));
+        names.push(field("username", b"alice2"));
+        assert_eq!(
+            Passkey::from_fields(&names).map(|p| p.username),
+            Some("alice".into())
+        );
+        let mut empty = with(&[1; 16], b"u1");
+        empty[0] = field("rp", b"");
+        assert_eq!(Passkey::from_fields(&empty), None);
         assert!(
             Passkey::new(
                 "example.com",

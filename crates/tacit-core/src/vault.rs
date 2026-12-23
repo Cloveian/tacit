@@ -758,28 +758,12 @@ mod tests {
             crate::passkey::Passkey::new("example.com", b"u1", "alice", "Alice", &mut rng).unwrap();
         let key = crate::passkey::new_key(&mut rng);
         v.put([3; 16], &p.fields(&key, true), &mut rng).unwrap();
-        // what a device with only the index open sees
-        let (table, keys) = base();
-        let index = [((1, KeyKind::Index), Secret::new(keys[0]))].into();
-        let mut reader = Vault::new(
-            VAULT,
-            table.clone(),
-            index,
-            OBSERVER,
-            Secret::new([1; 32]),
-            0,
-        );
-        for e in v.entries() {
-            reader.accept(e.clone()).unwrap();
-        }
-        let r = reader.get(&[3; 16]).unwrap().unwrap();
+        // only the index open
+        v.keys.retain(|k, _| k.1 == KeyKind::Index);
+        let r = v.get(&[3; 16]).unwrap().unwrap();
         assert_eq!(crate::passkey::Passkey::from_fields(&r.fields), Some(p));
         assert_eq!(r.unreadable, ["key"]);
-        assert!(
-            reader
-                .kinds(&[3; 16])
-                .contains(&("key".into(), KeyKind::Uv))
-        );
+        assert!(v.kinds(&[3; 16]).contains(&("key".into(), KeyKind::Uv)));
     }
 
     #[test]

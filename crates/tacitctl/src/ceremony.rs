@@ -214,17 +214,16 @@ pub(crate) fn make_device(
         Offer::Accepted(_) => {}
         _ => return Err("the password and keys don't satisfy the admin rule".into()),
     }
-    // the table goes into the shared folder last: until then a failure leaves seals and signatures nobody refers to,
-    // never a table naming a device whose key the error path then deletes
     for seal in &made.seals {
         store::write_seal(root, &vault, seal)?;
     }
     for s in &sigs {
         store::write_sig(root, &vault, s)?;
     }
-    store::write_table(new.root, &vault, &made.table)?;
     store::sync(root, new.root)?;
     device::write_anchor(new.root, &made.hash)?;
+    // table last, after the sync (it carries tables too) and the anchor. a failure before here leaves seals and sigs nobody refers to, never a table naming a device whose key the error path deletes
+    store::write_table(new.root, &vault, &made.table)?;
     store::write_table(root, &vault, &made.table)?;
     Ok(local.device)
 }

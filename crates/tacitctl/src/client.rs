@@ -177,7 +177,9 @@ pub fn control(cmd: &str) -> Res<()> {
     }
     let left = field(&r, "session_left")
         .and_then(Value::as_integer)
-        .map(i128::from);
+        .map(i128::from)
+        // run out, but not cleared by tacitd yet
+        .filter(|&s| s > 0);
     let locked = field(&r, "locked") == Some(&Value::Bool(true));
     println!("vault   {}", shown(&r, "vault"));
     println!("device  {}", shown(&r, "device"));

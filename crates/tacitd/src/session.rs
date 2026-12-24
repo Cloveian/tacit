@@ -143,7 +143,7 @@ pub struct Found {
     pub uv: bool,
 }
 
-// the passkeys for a relying party, from whatever the index says
+// the passkeys for a relying party, from whatever the index says. from_fields over is_passkey, one with a conflicted rp can't sign in
 pub fn passkeys(o: &Open, rp: &str) -> Result<Vec<Found>, Stop> {
     let mut out = Vec::new();
     for id in o.vault.ids() {

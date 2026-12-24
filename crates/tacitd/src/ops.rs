@@ -10,7 +10,7 @@ use tacit_core::vault::Record;
 use tacitd::opening::{Open, recovered_chain, save};
 use tacitd::rng::SysRng;
 use tacitd::wire;
-use tacitd::{device, hex, is_passkey, label, now, shown};
+use tacitd::{PASSKEY_EDIT, device, field_text, hex, is_passkey, label, now, shown};
 use zeroize::Zeroizing;
 
 use crate::prompt::Prompter;
@@ -233,7 +233,6 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
             match op {
                 "get" => {
                     let mut fields = Vec::new();
-                    let passkey = is_passkey(&r);
                     for f in &r.fields {
                         if !shown(&r, &f.name)
                             || fields
@@ -242,12 +241,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
                         {
                             continue;
                         }
-                        let shown = if passkey && (f.name == "cred" || f.name == "user") {
-                            hex(&f.plain)
-                        } else {
-                            String::from_utf8_lossy(&f.plain).into_owned()
-                        };
-                        fields.push((Value::Text(f.name.clone()), Value::Text(shown)));
+                        fields.push((Value::Text(f.name.clone()), Value::Text(field_text(&r, f))));
                     }
                     let conflicts = r.conflicts.iter().map(|c| Value::Text(c.clone())).collect();
                     Ok(ok(vec![
@@ -276,9 +270,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
                 }
                 "edit" => {
                     if is_passkey(&r) {
-                        return Err(Stop::Said(
-                            "passkeys are only changed through the browser".into(),
-                        ));
+                        return Err(Stop::Said(PASSKEY_EDIT.into()));
                     }
                     put(&mut o, id, &edits)?;
                     Ok(ok(vec![]))

@@ -278,6 +278,56 @@ mod demo {
     }
 
     #[test]
+    fn with_tacitd_stopped_a_passkey_lists_by_its_site_shows_its_fields_and_cant_be_edited() {
+        use tacit_core::keys::KeyKind;
+        let d = dir("passkey");
+        let dd = d.to_str().unwrap();
+        let both = [("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)];
+        assert!(run(&["init", dd, "--no-confirm"], &both).ok);
+        {
+            let _held = tacitd::device::hold(&d).unwrap();
+            let mut o = tacitd::opening::open_pin(&d, PIN.as_bytes()).unwrap();
+            let fields: [(&str, KeyKind, &[u8]); 5] = [
+                ("rp", KeyKind::Index, b"example.com"),
+                ("cred", KeyKind::Index, &[0xab; 16]),
+                ("user", KeyKind::Index, b"u1"),
+                ("username", KeyKind::Index, b"alice"),
+                ("key", KeyKind::Uv, &[1; 32]),
+            ];
+            let e = o
+                .vault
+                .put([5; 16], &fields, &mut tacitd::rng::SysRng)
+                .unwrap();
+            tacitd::opening::save(&o, &e).unwrap();
+        }
+        let pin = [("TACIT_PIN", PIN)];
+        let list = run(&["list", dd], &pin);
+        assert!(
+            list.out.contains("example.com (passkey)") && list.out.contains("alice"),
+            "{}",
+            list.out
+        );
+        let got = run(&["get", dd, "example.com"], &pin);
+        assert!(
+            got.out.contains(&format!("cred      {}", "ab".repeat(16))),
+            "{}",
+            got.out
+        );
+        assert!(
+            !got.out.lines().any(|l| l.starts_with("key")),
+            "{}",
+            got.out
+        );
+        let edit = run(&["edit", dd, "example.com", "--title", "x"], &pin);
+        assert!(
+            !edit.ok && edit.err.contains("only changed through the browser"),
+            "{}",
+            edit.err
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_recovery_key_not_typed_back_leaves_no_vault() {
         let d = dir("confirm");
         let mut child = Command::new(env!("CARGO_BIN_EXE_tacitctl"))

@@ -8,8 +8,8 @@ mod sim;
 mod term;
 
 pub use tacitd::{
-    Res, device, first, hex, is_passkey, label, make_vault, now, opening, rng, store, unhex,
-    write_vault,
+    PASSKEY_EDIT, Res, device, field_text, first, hex, is_passkey, label, make_vault, now, opening,
+    rng, shown_fields, store, unhex, write_vault,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -539,7 +539,10 @@ fn add(o: &Opts) -> Res<()> {
 
 fn edit(o: &Opts) -> Res<()> {
     let mut open = open_device(&o.dir()?)?;
-    let (id, _) = find(&open.vault, o.name()?)?;
+    let (id, r) = find(&open.vault, o.name()?)?;
+    if is_passkey(&r) {
+        return Err(PASSKEY_EDIT.into());
+    }
     put(&mut open, id, &changes(o)?)?;
     println!("changed {}", &hex(&id)[..8]);
     Ok(())
@@ -554,25 +557,12 @@ fn remove(o: &Opts) -> Res<()> {
     Ok(())
 }
 
-// what get shows, in order: a login's fields, then a passkey's, its key never
-pub(crate) fn shown_fields() -> impl Iterator<Item = &'static str> {
-    FIELDS
-        .iter()
-        .map(|f| f.0)
-        .chain(["rp", "display", "cred", "user"])
-}
-
 // the lines get prints for an item
 fn field_lines(r: &Record, show_password: bool) -> Res<Vec<Zeroizing<String>>> {
-    let passkey = is_passkey(r);
     let mut out = Vec::new();
     for name in shown_fields().filter(|n| tacitd::shown(r, n)) {
         for f in r.fields.iter().filter(|f| f.name == name) {
-            let text = Zeroizing::new(if passkey && (name == "cred" || name == "user") {
-                hex(&f.plain)
-            } else {
-                String::from_utf8_lossy(&f.plain).into_owned()
-            });
+            let text = Zeroizing::new(field_text(r, f));
             let shown = Zeroizing::new(match name {
                 "password" if !show_password => "********  (--show to print)".into(),
                 "totp" => code_line(&text)?,

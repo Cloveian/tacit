@@ -16,7 +16,7 @@ use tacit_core::login::FIELDS;
 use tacit_core::object::VaultId;
 use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::tablesig::public_key;
-use tacit_core::vault::Record;
+use tacit_core::vault::{Field, Record};
 
 use crate::device::Local;
 use crate::rng::SysRng;
@@ -59,12 +59,32 @@ pub fn label(r: &Record) -> (bool, String, String) {
     (passkey, title, first(r, "username").unwrap_or_default())
 }
 
+// edit's answer for a passkey, with tacitd or without
+pub const PASSKEY_EDIT: &str = "passkeys are only changed through the browser";
+
+// besides username, which a login has too
+const PASSKEY_SHOWN: [&str; 4] = ["rp", "display", "cred", "user"];
+
 // only the fields its kind has, never a passkey's key or one only a newer version knows
 pub fn shown(r: &Record, name: &str) -> bool {
     if is_passkey(r) {
-        ["rp", "cred", "user", "username", "display"].contains(&name)
+        name == "username" || PASSKEY_SHOWN.contains(&name)
     } else {
         FIELDS.iter().any(|(n, _)| *n == name)
+    }
+}
+
+// the order get shows them in: a login's fields, then a passkey's
+pub fn shown_fields() -> impl Iterator<Item = &'static str> {
+    FIELDS.iter().map(|f| f.0).chain(PASSKEY_SHOWN)
+}
+
+// a field as get shows it, a passkey's cred and user as hex since they're bytes
+pub fn field_text(r: &Record, f: &Field) -> String {
+    if is_passkey(r) && (f.name == "cred" || f.name == "user") {
+        hex(&f.plain)
+    } else {
+        String::from_utf8_lossy(&f.plain).into_owned()
     }
 }
 

@@ -737,5 +737,11 @@ fn an_export_needs_the_password_and_both_keys_then_a_fresh_pin() {
         text("password"),
         Value::Bytes(b"hunter2".to_vec())
     ])));
+    // with the socket's budget used up, refused before the password check
+    while d.within_limit(crate::session::Origin::Socket) {}
+    handle(&mut d, &export("wrong", 2));
+    let log = handle(&mut d, &req("log", vec![]));
+    let last = field(ok(&log), "lines").as_array().unwrap().last().unwrap();
+    assert_eq!(field(last.as_map().unwrap(), "outcome"), &text("limited"));
     let _ = std::fs::remove_dir_all(&d.root);
 }

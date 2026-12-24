@@ -267,8 +267,8 @@ impl<P: Prompter> Daemon<P> {
         self.said(s)
     }
 
-    // right before any prompt, counted against its origin's budget and refused once that's full
-    fn may_prompt(&mut self) -> Result<(), Stop> {
+    // right before any prompt (and an export's password check), counted against its origin's budget and refused once that's full
+    pub fn may_prompt(&mut self) -> Result<(), Stop> {
         if self.within_limit(self.origin) {
             Ok(())
         } else {

@@ -335,13 +335,8 @@ fn export<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<V
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| Stop::Said("a recovery key is 32 bytes".into()))?;
-    // each try costs an Argon2 run that holds up every other request, so they count against the socket's prompts
-    if !d.within_limit(crate::session::Origin::Socket) {
-        return Err(Stop::Limited(
-            "too many requests from programs on the socket in the last minute, try again in a minute (the rate limit)"
-                .into(),
-        ));
-    }
+    // each try is an Argon2 run that holds up every other request, counted like a prompt
+    d.may_prompt()?;
     // before any prompt, so a program without them can't make one appear
     recovered_chain(&d.root, password.as_bytes(), &printed, false).map_err(|_| {
         Stop::Said(

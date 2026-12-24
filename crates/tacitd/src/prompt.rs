@@ -109,12 +109,15 @@ impl Pinentry {
                 .stderr(Stdio::null())
                 .spawn()
         };
-        // "text file busy": another thread forked while the program file was open for writing, which passes. tried again
+        // text file busy = program open for writing somewhere (in the tests, a fork from another thread while a fake is written). gone in a moment, so ~100 ms of tries
         let mut got = spawn();
         for _ in 0..5 {
             match &got {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
+                    if self.cancel.is_cancelled() {
+                        return Said::Cancelled;
+                    }
                     got = spawn();
                 }
                 _ => break,

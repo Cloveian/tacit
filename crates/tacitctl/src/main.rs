@@ -33,8 +33,9 @@ use crate::login::FIELDS;
 use crate::opening::{Open, device_start, load_chain, open_pin, save};
 use crate::rng::SysRng;
 
-const SWITCHES: [&str; 7] = [
+const SWITCHES: [&str; 8] = [
     "show",
+    "plain",
     "no-confirm",
     "export",
     "generate",
@@ -43,8 +44,8 @@ const SWITCHES: [&str; 7] = [
     "keep",
 ];
 // --password and --totp land in ps and shell history, fine for the demo
-const VALUES: [&str; 7] = [
-    "title", "username", "url", "password", "totp", "notes", "length",
+const VALUES: [&str; 8] = [
+    "title", "username", "url", "password", "totp", "notes", "length", "to",
 ];
 
 #[derive(Default)]
@@ -200,14 +201,61 @@ fn print_list(v: &Vault) -> Res<()> {
     Ok(())
 }
 
-fn print_export(v: &Vault) -> Res<()> {
+enum To {
+    Passphrase(Zeroizing<String>),
+    // an age1... public key
+    Recipient(String),
+}
+
+fn age_armored(plain: &[u8], to: &To) -> Res<Vec<u8>> {
+    let encryptor = match to {
+        To::Recipient(to) => {
+            // deprecated for new keys in favour of pq, but most age keys out there are X25519 and age keeps existing ones working
+            #[allow(deprecated)]
+            let x25519 = to.parse::<age::x25519::Recipient>();
+            let pq = to.parse::<age::pq::Recipient>();
+            let r: &dyn age::Recipient = match (&x25519, &pq) {
+                (Ok(r), _) => r,
+                (_, Ok(r)) => r,
+                _ => return Err("--to takes an age recipient (age1...)".into()),
+            };
+            age::Encryptor::with_recipients(std::iter::once(r))?
+        }
+        To::Passphrase(p) => {
+            age::Encryptor::with_user_passphrase(age::secrecy::SecretString::from(p.to_string()))
+        }
+    };
+    let armor = age::armor::ArmoredWriter::wrap_output(Vec::new(), age::armor::Format::AsciiArmor)?;
+    let mut w = encryptor.wrap_output(armor)?;
+    std::io::Write::write_all(&mut w, plain)?;
+    Ok(w.finish()?.finish()?)
+}
+
+// armored age on stdout, --plain is the labelled choice (design.md, Export)
+fn print_export(v: &Vault, o: &Opts) -> Res<()> {
     let mut all = Vec::new();
     for id in v.ids() {
         if let Some(r) = v.get(&id)? {
             all.push(export_item(&id, &r));
         }
     }
-    println!("{}", serde_json::to_string_pretty(&all)?);
+    let json = Zeroizing::new(serde_json::to_string_pretty(&all)?);
+    if o.switches.contains("plain") {
+        eprintln!(
+            "!! a plaintext export: everything in it, passwords and passkey keys included, is readable by anyone with the file"
+        );
+        println!("{}", *json);
+        return Ok(());
+    }
+    let to = match o.values.get("to") {
+        Some(to) => To::Recipient(to.clone()),
+        None => To::Passphrase(term::new_secret(
+            "export passphrase",
+            "TACIT_EXPORT_PASSPHRASE",
+        )?),
+    };
+    std::io::Write::write_all(&mut std::io::stdout(), &age_armored(json.as_bytes(), &to)?)?;
+    eprintln!("the export is age-encrypted, `age -d` opens it");
     Ok(())
 }
 
@@ -440,7 +488,7 @@ fn checkpoint_due(root: &Path, vault: &Vault) -> Res<bool> {
 }
 
 fn export(o: &Opts) -> Res<()> {
-    print_export(&open_device(&o.dir()?)?.vault)
+    print_export(&open_device(&o.dir()?)?.vault, o)
 }
 
 // no device key at all: the password and two printed keys
@@ -452,7 +500,7 @@ fn recover(o: &Opts) -> Res<()> {
     let vault = open_recovered(&root, password.as_bytes(), &printed)?;
     eprintln!("opened with the password and two printed keys, no device key used\n");
     if o.switches.contains("export") {
-        print_export(&vault)
+        print_export(&vault, o)
     } else {
         print_list(&vault)
     }
@@ -523,6 +571,41 @@ fn main() {
 mod tests {
     use super::*;
     use tacit_core::vault::Field;
+
+    fn opened(armored: &[u8], id: &dyn age::Identity) -> Vec<u8> {
+        use std::io::Read;
+        let d = age::Decryptor::new(age::armor::ArmoredReader::new(armored)).unwrap();
+        let mut out = Vec::new();
+        d.decrypt(std::iter::once(id))
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn an_export_opens_with_its_passphrase_or_its_recipient_and_nothing_is_in_the_clear() {
+        let json = br#"[{"type":"login","password":"hunter2"}]"#;
+        let by_pass = age_armored(
+            json,
+            &To::Passphrase(Zeroizing::new("long passphrase".into())),
+        )
+        .unwrap();
+        assert!(by_pass.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----"));
+        assert!(!by_pass.windows(7).any(|w| w == b"hunter2"));
+        let pass = age::scrypt::Identity::new(age::secrecy::SecretString::from(
+            "long passphrase".to_string(),
+        ));
+        assert_eq!(opened(&by_pass, &pass), json);
+        let key = age::x25519::Identity::generate();
+        let to = To::Recipient(key.to_public().to_string());
+        assert_eq!(opened(&age_armored(json, &to).unwrap(), &key), json);
+        let pq = age::pq::Identity::generate();
+        let to = To::Recipient(pq.to_public().to_string());
+        assert_eq!(opened(&age_armored(json, &to).unwrap(), &pq), json);
+        assert!(age_armored(json, &To::Recipient("not a key".into())).is_err());
+    }
 
     fn record(fields: &[(&str, &[u8])], conflicts: &[&str]) -> Record {
         Record {

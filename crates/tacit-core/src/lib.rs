@@ -44,6 +44,8 @@ mod signed;
 #[cfg(test)]
 mod chain_vector;
 #[cfg(test)]
+mod fido_vector;
+#[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
 mod testutil;

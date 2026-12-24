@@ -16,3 +16,4 @@ cargo check --quiet --manifest-path fuzz/Cargo.toml
 python3 tools/check_deps.py
 python3 -I docs/spec/vectors/check_composite.py
 python3 -I docs/spec/vectors/check_chain.py
+python3 -I docs/spec/vectors/check_fido.py

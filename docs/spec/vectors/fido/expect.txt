@@ -1,0 +1,13 @@
+vault 52525252525252525252525252525252
+table 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a
+rp tacit.example
+signer es256 07070707070707070707070707070707 alg -7 cred e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5 pub 0217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794
+case es256-good accept
+case es256-uv-clear reject flags
+case es256-wrong-challenge reject challenge
+case es256-wrong-rp reject rp
+signer eddsa 08080808080808080808080808080808 alg -8 cred edededededededededededededededed pub a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0
+case eddsa-good accept
+case eddsa-uv-clear reject flags
+case eddsa-wrong-challenge reject challenge
+case eddsa-wrong-rp reject rp

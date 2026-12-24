@@ -34,6 +34,7 @@ fi
 if printf '%s\n' "$changed" | grep -q '^docs/spec/vectors/\|^crates/tacit-core/'; then
     python3 -I docs/spec/vectors/check_composite.py
     python3 -I docs/spec/vectors/check_chain.py
+    python3 -I docs/spec/vectors/check_fido.py
 fi
 if printf '%s\n' "$crates" | grep -qx 'tacit-core'; then
     python3 tools/check_deps.py

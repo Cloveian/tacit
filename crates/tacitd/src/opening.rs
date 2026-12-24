@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tacit_core::chain::{Chain, Offer};
 use tacit_core::entry::Entry;
 use tacit_core::object::{ObjectId, VaultId};
-use tacit_core::open::{Keys, open_seals};
+use tacit_core::open::{Keys, open_seals, recovery_slot_key};
 use tacit_core::peers::Peers;
 use tacit_core::secret::Secret;
 use tacit_core::slot::{SlotId, SlotKind};
@@ -162,6 +162,40 @@ fn anchor_key(root: &Path, vault: &VaultId, device: &DeviceId) -> Res<[u8; 32]> 
         .find(|d| d.id == *device)
         .map(|d| d.sign)
         .ok_or_else(|| "this device isn't in the table it started from".into())
+}
+
+// the chain and every key the recovery slot holds, from the password and the printed keys. `newest` for a folder
+// with no device of its own yet (joining, a copy being recoverd), where the tables say which vault it is
+pub fn recovered_chain(
+    root: &Path,
+    password: &[u8],
+    printed: &[Secret<32>],
+    newest: bool,
+) -> Res<(Chain, Keys)> {
+    let (vault_id, start) = if newest {
+        (store::vault_of(root)?, Start::Newest)
+    } else {
+        let (vault_id, device) = device::ids(root)?;
+        (vault_id, device_start(root, &vault_id, &device)?)
+    };
+    let chain = load_chain(root, &vault_id, &start)?;
+    let table = chain.current();
+    let sk = recovery_slot_key(table, &vault_id, printed, password)
+        .map_err(|_| "the password and keys don't open this vault")?;
+    let slot = table
+        .slots
+        .iter()
+        .find(|s| s.kind == SlotKind::Recovery)
+        .map(|s| s.id)
+        .ok_or("no recovery slot")?;
+    let keys = open_seals(
+        table,
+        &vault_id,
+        &slot,
+        &sk,
+        &store::read_seals(root, &vault_id)?,
+    )?;
+    Ok((chain, keys))
 }
 
 pub fn load_chain(root: &Path, vault: &VaultId, start: &Start) -> Res<Chain> {

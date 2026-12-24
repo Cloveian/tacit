@@ -13,8 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tacit_core::argon2::FLOOR;
 use tacit_core::object::VaultId;
+use tacit_core::passkey::Passkey;
 use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::tablesig::public_key;
+use tacit_core::vault::Record;
 
 use crate::device::Local;
 use crate::rng::SysRng;
@@ -35,6 +37,26 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
         })
         .collect()
+}
+
+// a field's first value as text
+pub fn first(r: &Record, name: &str) -> Option<String> {
+    r.fields
+        .iter()
+        .find(|f| f.name == name)
+        .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
+}
+
+// what a list shows for an item: whether it's a passkey, its title (a passkey's relying party) and its user name
+pub fn label(r: &Record) -> (bool, String, String) {
+    match Passkey::from_fields(&r.fields) {
+        Some(p) => (true, p.rp, p.username),
+        None => (
+            false,
+            first(r, "title").unwrap_or_default(),
+            first(r, "username").unwrap_or_default(),
+        ),
+    }
 }
 
 pub fn now() -> u64 {
@@ -114,4 +136,45 @@ pub fn peer(s: &std::os::unix::net::UnixStream) -> Option<libc::ucred> {
 pub fn my_uid() -> u32 {
     // SAFETY: getuid has no preconditions
     unsafe { libc::getuid() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tacit_core::vault::Field;
+    use zeroize::Zeroizing;
+
+    fn record(fields: &[(&str, &[u8])]) -> Record {
+        Record {
+            fields: fields
+                .iter()
+                .map(|(n, v)| Field {
+                    name: (*n).into(),
+                    plain: Zeroizing::new(v.to_vec()),
+                })
+                .collect(),
+            conflicts: vec![],
+            delete_vs_edit: false,
+            unreadable: vec![],
+            reused: vec![],
+        }
+    }
+
+    #[test]
+    fn a_passkey_is_labelled_by_its_site_and_a_login_by_its_title() {
+        let key = [1u8; 32];
+        let passkey = record(&[
+            ("rp", b"example.com"),
+            ("cred", &[7; 16]),
+            ("user", b"u1"),
+            ("username", b"alice"),
+            ("key", &key),
+        ]);
+        assert_eq!(
+            label(&passkey),
+            (true, "example.com".into(), "alice".into())
+        );
+        let login = record(&[("title", b"bank"), ("username", b"me")]);
+        assert_eq!(label(&login), (false, "bank".into(), "me".into()));
+    }
 }

@@ -7,10 +7,13 @@ use tacit_core::cbor;
 use tacitd::wire;
 use zeroize::Zeroizing;
 
-use crate::login::FIELDS;
-use crate::{Given, Opts, Res, changes, code_line, device, given, hex};
+use crate::ceremony::ask_password_and_keys;
+use crate::{
+    Given, Opts, Res, changes, code_line, device, export_flags, given, hex, print_export,
+    shown_fields,
+};
 
-pub const THROUGH_TACITD: [&str; 6] = ["list", "get", "totp", "add", "edit", "rm"];
+pub const THROUGH_TACITD: [&str; 7] = ["list", "get", "totp", "add", "edit", "rm", "export"];
 
 fn text(s: &str) -> Value {
     Value::Text(s.into())
@@ -69,7 +72,7 @@ fn shown<'a>(m: &'a [(Value, Value)], name: &str) -> &'a str {
 
 // site or program text made safe for a terminal: a control char (an escape that rewrites the screen or sets the clipbaord) or bidi override shows as its code
 // sized up front, it can be a password
-fn safe(s: &str) -> String {
+pub(crate) fn safe(s: &str) -> String {
     let hidden = |c: char| c.is_control() || tacitd::bidi(c);
     // an escape is at most 10 bytes, \u{10ffff}
     let mut out = String::with_capacity(s.len() + 10 * s.chars().filter(|&c| hidden(c)).count());
@@ -165,15 +168,8 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
                 .flatten()
                 .filter_map(|(k, v)| Some((k.as_text()?, v.as_text()?)))
                 .collect();
-            // a login's in FIELDS order like the direct path, then a passkey's
-            let rank = |k: &str| {
-                FIELDS
-                    .iter()
-                    .map(|f| f.0)
-                    .chain(["rp", "display", "cred", "user"])
-                    .position(|n| n == k)
-                    .unwrap_or(usize::MAX)
-            };
+            // like the direct path
+            let rank = |k: &str| shown_fields().position(|n| n == k).unwrap_or(usize::MAX);
             fields.sort_by_key(|(k, _)| rank(k));
             for &(k, v) in &fields {
                 let line = Zeroizing::new(match k {
@@ -216,6 +212,31 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
         "rm" => {
             call(&mut s, "rm", name()?)?;
             println!("removed");
+        }
+        "export" => {
+            export_flags(o)?;
+            // typed here, tacitd checks them before it asks for the PIN
+            let (password, printed) = ask_password_and_keys()?;
+            let keys = printed
+                .iter()
+                .map(|k| Value::Bytes(k.expose().to_vec()))
+                .collect();
+            let r = call(
+                &mut s,
+                "export",
+                vec![
+                    (text("password"), Value::Text(password.to_string())),
+                    (text("printed"), Value::Array(keys)),
+                ],
+            )?;
+            let vault = wire::sized::<16>(field(&r, "vault"))?;
+            let records = field(&r, "items")
+                .and_then(Value::as_array)
+                .ok_or("tacitd sent no items")?
+                .iter()
+                .map(wire::item_in)
+                .collect::<Res<Vec<_>>>()?;
+            print_export(&vault, &records, o)?;
         }
         other => return Err(format!("{other} doesn't go through tacitd").into()),
     }

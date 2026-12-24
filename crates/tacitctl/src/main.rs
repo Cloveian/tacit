@@ -7,7 +7,9 @@ mod login;
 mod sim;
 mod term;
 
-pub use tacitd::{Res, device, hex, make_vault, now, opening, rng, store, unhex, write_vault};
+pub use tacitd::{
+    Res, device, first, hex, label, make_vault, now, opening, rng, store, unhex, write_vault,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -17,6 +19,7 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use rand_core::Rng;
 use tacit_core::entry::EntryId;
 use tacit_core::keys::KeyKind;
+use tacit_core::object::VaultId;
 use tacit_core::passkey::{self, Passkey};
 use tacit_core::secret::Secret;
 use tacit_core::totp;
@@ -91,29 +94,21 @@ impl Opts {
     }
 }
 
-fn first(r: &Record, name: &str) -> Option<String> {
-    r.fields
-        .iter()
-        .find(|f| f.name == name)
-        .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
-}
-
 fn find(v: &Vault, name: &str) -> Res<(EntryId, Record)> {
     let mut hits = Vec::new();
     let lower = name.to_lowercase();
     for id in v.ids() {
         if let Some(r) = v.get(&id)? {
-            let title = first(&r, "title").unwrap_or_default();
             let by_id = name.len() >= 4 && hex(&id).starts_with(&lower);
-            if title.eq_ignore_ascii_case(name) || by_id {
+            if label(&r).1.eq_ignore_ascii_case(name) || by_id {
                 hits.push((id, r));
             }
         }
     }
     match hits.len() {
-        0 => Err(format!("no login called {name}").into()),
-        1 => hits.pop().ok_or_else(|| "no login".into()),
-        _ => Err("several logins match, use the id from `list`".into()),
+        0 => Err(format!("nothing called {name}").into()),
+        1 => hits.pop().ok_or_else(|| "nothing found".into()),
+        _ => Err("several items match, use the id from `list`".into()),
     }
 }
 
@@ -188,19 +183,22 @@ fn print_list(v: &Vault) -> Res<()> {
     let mut rows = Vec::new();
     for id in v.ids() {
         if let Some(r) = v.get(&id)? {
-            rows.push((
-                first(&r, "title").unwrap_or_default(),
-                first(&r, "username").unwrap_or_default(),
-                id,
-            ));
+            let (passkey, title, user) = label(&r);
+            rows.push((title, user, id, passkey));
         }
     }
     rows.sort();
-    for (title, user, id) in &rows {
-        println!("{}  {title:<24} {user}", &hex(id)[..8]);
+    for (title, user, id, passkey) in &rows {
+        let mark = if *passkey { " (passkey)" } else { "" };
+        println!(
+            "{}  {:<24} {}",
+            &hex(id)[..8],
+            client::safe(&format!("{title}{mark}")),
+            client::safe(user)
+        );
     }
     println!(
-        "{} login{}",
+        "{} item{}",
         rows.len(),
         if rows.len() == 1 { "" } else { "s" }
     );
@@ -262,14 +260,28 @@ fn age_armored(plain: &[u8], to: &To) -> Res<Vec<u8>> {
     Ok(w.finish()?.finish()?)
 }
 
-// armored age on stdout, --plain is the labelled choice (design.md, Export)
-fn print_export(v: &Vault, o: &Opts) -> Res<()> {
-    let mut items = Vec::new();
+// before anything is asked for
+pub(crate) fn export_flags(o: &Opts) -> Res<()> {
+    if o.switches.contains("plain") && o.values.contains_key("to") {
+        return Err("--plain and --to say opposite things, give one".into());
+    }
+    Ok(())
+}
+
+// every item a vault opened here holds
+fn records(v: &Vault) -> Res<Vec<(EntryId, Record)>> {
+    let mut out = Vec::new();
     for id in v.ids() {
         if let Some(r) = v.get(&id)? {
-            items.push(export_item(&id, &r));
+            out.push((id, r));
         }
     }
+    Ok(out)
+}
+
+// armored age on stdout, --plain is the labelled choice (design.md, Export)
+pub(crate) fn print_export(vault: &VaultId, records: &[(EntryId, Record)], o: &Opts) -> Res<()> {
+    let items: Vec<_> = records.iter().map(|(id, r)| export_item(id, r)).collect();
     // exporterRpId is tacit's relying party id, not picked yet (todo)
     let header = serde_json::json!({
         "version": { "major": 1, "minor": 0 },
@@ -277,7 +289,7 @@ fn print_export(v: &Vault, o: &Opts) -> Res<()> {
         "exporterDisplayName": "Tacit",
         "timestamp": now(),
         "accounts": [{
-            "id": Base64UrlUnpadded::encode_string(&v.id()),
+            "id": Base64UrlUnpadded::encode_string(vault),
             "username": "",
             "email": "",
             "collections": [],
@@ -286,9 +298,6 @@ fn print_export(v: &Vault, o: &Opts) -> Res<()> {
     });
     let json = Zeroizing::new(serde_json::to_string_pretty(&header)?);
     if o.switches.contains("plain") {
-        if o.values.contains_key("to") {
-            return Err("--plain and --to say opposite things, give one".into());
-        }
         eprintln!(
             "!! a plaintext export: everything in it, passwords and passkey keys included, is readable by anyone with the file"
         );
@@ -544,19 +553,33 @@ fn remove(o: &Opts) -> Res<()> {
     Ok(())
 }
 
+// what get shows, in order: a login's fields, then a passkey's, its key never
+pub(crate) fn shown_fields() -> impl Iterator<Item = &'static str> {
+    FIELDS
+        .iter()
+        .map(|f| f.0)
+        .chain(["rp", "display", "cred", "user"])
+}
+
 fn show(o: &Opts) -> Res<()> {
     let open = open_device(&o.dir()?)?;
     let (id, r) = find(&open.vault, o.name()?)?;
     println!("id:       {}", hex(&id));
-    for (name, _) in FIELDS {
+    let passkey = Passkey::from_fields(&r.fields).is_some();
+    for name in shown_fields() {
         for f in r.fields.iter().filter(|f| f.name == name) {
-            let text = Zeroizing::new(String::from_utf8_lossy(&f.plain).into_owned());
-            let shown = match name {
-                "password" if !o.switches.contains("show") => "********  (--show to print)",
-                "totp" => &code_line(&text)?,
-                _ => text.as_str(),
-            };
-            println!("{name:<9} {shown}");
+            let text = Zeroizing::new(if passkey && (name == "cred" || name == "user") {
+                hex(&f.plain)
+            } else {
+                String::from_utf8_lossy(&f.plain).into_owned()
+            });
+            let shown = Zeroizing::new(match name {
+                "password" if !o.switches.contains("show") => "********  (--show to print)".into(),
+                "totp" => code_line(&text)?,
+                // a passkey's names come from the site
+                _ => client::safe(&text),
+            });
+            println!("{name:<9} {}", *shown);
         }
     }
     for c in &r.conflicts {
@@ -608,13 +631,14 @@ fn checkpoint_due(root: &Path, vault: &Vault) -> Res<bool> {
 
 // admin action (design.md, Export): password and both printed keys till security keys work, recovery path 1. only a gate, the PIN already opens every key it reads
 fn export(o: &Opts) -> Res<()> {
+    export_flags(o)?;
     let root = o.dir()?;
     let open = open_device(&root)?;
     let (password, printed) = ask_password_and_keys()?;
     recovered_keys(&root, password.as_bytes(), &printed, false).map_err(
         |_| "exporting needs the vault password and both recovery keys, and these don't open it",
     )?;
-    print_export(&open.vault, o)
+    print_export(&open.vault.id(), &records(&open.vault)?, o)
 }
 
 // no device key at all: the password and two printed keys
@@ -622,11 +646,14 @@ fn recover(o: &Opts) -> Res<()> {
     let root = o.dir()?;
     // a copy of the folder with no device in it will do
     store::vault_of(&root)?;
+    if o.switches.contains("export") {
+        export_flags(o)?;
+    }
     let (password, printed) = ask_password_and_keys()?;
     let vault = open_recovered(&root, password.as_bytes(), &printed)?;
     eprintln!("opened with the password and two printed keys, no device key used\n");
     if o.switches.contains("export") {
-        print_export(&vault, o)
+        print_export(&vault.id(), &records(&vault)?, o)
     } else {
         print_list(&vault)
     }

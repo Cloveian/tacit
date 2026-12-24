@@ -677,3 +677,65 @@ fn mutated_requests_to_the_daemon_get_an_answer_and_change_nothing() {
     assert_eq!(items(&mut d), 1);
     let _ = std::fs::remove_dir_all(&d.root);
 }
+
+// export is an admin action: the password and both recovery keys checked before anything is asked, then a fresh
+// PIN even with the session open, and every item comes back with its fields as bytes
+#[test]
+fn an_export_needs_the_password_and_both_keys_then_a_fresh_pin() {
+    let root = std::env::temp_dir().join(format!("tacitd-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (vault, made) = tacitd::make_vault(&root, PIN.as_bytes(), b"password", None).unwrap();
+    tacitd::write_vault(&root, &vault, &made).unwrap();
+    let mut d = Daemon::new(root, Script::default());
+    d.prompt.pins.push_back(PIN);
+    let fields = Value::Map(vec![
+        (text("title"), text("bank")),
+        (text("password"), text("hunter2")),
+    ]);
+    ok(&handle(&mut d, &req("add", vec![(text("fields"), fields)])));
+    let keys = |n: usize| {
+        Value::Array(
+            made.printed
+                .iter()
+                .take(n)
+                .map(|k| Value::Bytes(k.expose().to_vec()))
+                .collect(),
+        )
+    };
+    let export = |password: &str, n: usize| {
+        req(
+            "export",
+            vec![
+                (text("password"), text(password)),
+                (text("printed"), keys(n)),
+            ],
+        )
+    };
+    let asked = d.prompt.asked.len();
+    for wrong in [export("wrong", 2), export("password", 1)] {
+        let got = handle(&mut d, &wrong);
+        assert_eq!(field(got.as_map().unwrap(), "ok"), &Value::Bool(false));
+    }
+    assert_eq!(d.prompt.asked.len(), asked);
+    // the session is open, and still it's the PIN
+    d.prompt.pins.push_back(PIN);
+    let got = handle(&mut d, &export("password", 2));
+    let m = ok(&got);
+    assert!(
+        d.prompt
+            .asked
+            .last()
+            .unwrap()
+            .starts_with("pin: Export everything")
+    );
+    assert_eq!(field(m, "vault"), &Value::Bytes(vault.to_vec()));
+    let items = field(m, "items").as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let item = items[0].as_map().unwrap();
+    let fields = field(item, "fields").as_array().unwrap();
+    assert!(fields.contains(&Value::Array(vec![
+        text("password"),
+        Value::Bytes(b"hunter2".to_vec())
+    ])));
+    let _ = std::fs::remove_dir_all(&d.root);
+}

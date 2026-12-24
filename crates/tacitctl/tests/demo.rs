@@ -18,16 +18,19 @@ mod demo {
         err: String,
     }
 
-    fn run(args: &[&str], env: &[(&str, &str)]) -> Out {
-        let o = Command::new(env!("CARGO_BIN_EXE_tacitctl"))
-            .args(args)
+    fn tacitctl(args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tacitctl"));
+        c.args(args)
             .env_remove("TACIT_PIN")
             .env_remove("TACIT_PASSWORD")
             .env_remove("TACIT_TPM")
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .stdin(Stdio::null());
+        c
+    }
+
+    fn run(args: &[&str], env: &[(&str, &str)]) -> Out {
+        let o = tacitctl(args, env).output().unwrap();
         Out {
             ok: o.status.success(),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -99,7 +102,7 @@ mod demo {
 
         let list = run(&["list", dir], &pin);
         assert!(
-            list.out.contains("bank") && list.out.contains("mail") && list.out.contains("2 logins")
+            list.out.contains("bank") && list.out.contains("mail") && list.out.contains("2 items")
         );
 
         // a secret isn't printed unless asked
@@ -125,7 +128,7 @@ mod demo {
                 .contains("hunter3")
         );
         assert!(run(&["rm", dir, "mail"], &pin).ok);
-        assert!(run(&["list", dir], &pin).out.contains("1 login"));
+        assert!(run(&["list", dir], &pin).out.contains("1 item"));
 
         // nothing readable on disk
         let mut all = Vec::new();
@@ -153,7 +156,7 @@ mod demo {
         assert!(run(&["add", dir, "--title", "dup"], &pin).ok);
         assert!(run(&["add", dir, "--title", "dup"], &pin).ok);
         let ambiguous = run(&["get", dir, "dup"], &pin);
-        assert!(!ambiguous.ok && ambiguous.err.contains("several logins"));
+        assert!(!ambiguous.ok && ambiguous.err.contains("several items"));
         let listed = run(&["list", dir], &pin).out;
         let id = listed.lines().find(|l| l.contains("dup")).unwrap();
         assert!(run(&["get", dir, &id[..8]], &pin).ok);
@@ -196,7 +199,7 @@ mod demo {
         };
         let ok = rec(PASSWORD, &k1, &k2);
         assert!(ok.ok, "{}", ok.err);
-        assert!(ok.out.contains("bank") && ok.out.contains("1 login"));
+        assert!(ok.out.contains("bank") && ok.out.contains("1 item"));
         assert!(rec(PASSWORD, &k2, &k1).ok);
         assert!(!rec("wrong horse", &k1, &k2).ok);
         assert!(!rec(PASSWORD, &k1, &k1).ok);
@@ -231,18 +234,20 @@ mod demo {
         let dd = d.to_str().unwrap();
         let both = [("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)];
         assert!(run(&["init", dd, "--no-confirm"], &both).ok);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tacitctl"))
-            .args([
+        let add = |title| {
+            let args = [
                 "add",
                 dd,
                 "--title",
-                "bank",
+                title,
                 "--password",
                 "-",
                 "--totp",
                 "-",
-            ])
-            .env("TACIT_PIN", PIN)
+            ];
+            tacitctl(&args, &[("TACIT_PIN", PIN)])
+        };
+        let mut child = add("bank")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -258,6 +263,17 @@ mod demo {
         let got = run(&["get", dd, "bank", "--show"], &both);
         assert!(got.out.contains("password  hunter2 two\n"), "{}", got.out);
         assert!(got.out.contains("totp"), "{}", got.out);
+        // a `< file` too, the seed read on from where the password ended
+        let input = dir("dash-in");
+        std::fs::write(&input, b"pw1!\nGEZDGNBVGY3TQOJQ\n").unwrap();
+        let o = add("shop")
+            .stdin(std::fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let got = run(&["get", dd, "shop", "--show"], &both);
+        assert!(got.out.contains("password  pw1!\n"), "{}", got.out);
+        let _ = std::fs::remove_file(&input);
         let _ = std::fs::remove_dir_all(&d);
     }
 

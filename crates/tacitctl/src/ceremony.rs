@@ -7,11 +7,10 @@ use tacit_core::admin::sign_with_secrets;
 use tacit_core::chain::{Chain, Offer};
 use tacit_core::checkpoint;
 use tacit_core::enroll::{EnrollIn, enroll};
-use tacit_core::open::{Keys, copy_keys, open_seals, recovery_slot_key};
+use tacit_core::open::{Keys, copy_keys};
 use tacit_core::peers::{Peers, Progress};
 use tacit_core::rotate::{RotateIn, rotate};
 use tacit_core::secret::Secret;
-use tacit_core::slot::SlotKind;
 use tacit_core::table::{DeviceState, Next, SlotTable};
 use tacit_core::tablesig::TableSig;
 use tacit_core::tablesig::public_key;
@@ -20,7 +19,9 @@ use tacit_core::vv::DeviceId;
 use tacit_core::words;
 use zeroize::Zeroizing;
 
-use crate::opening::{Open, Start, device_start, freeze_to_floor, load_chain, load_entries, save};
+use crate::opening::{
+    Open, Start, device_start, freeze_to_floor, load_entries, recovered_chain, save,
+};
 use crate::{Opts, Res, device, hex, is_free, open_device, store, term};
 
 use crate::device::Local;
@@ -41,40 +42,6 @@ pub(crate) fn ask_password_and_keys() -> Res<(Zeroizing<String>, Vec<Secret<32>>
         printed.push(words::from_words(&typed)?);
     }
     Ok((password, printed))
-}
-
-// the chain and every key the recovery slot holds, from the password and the printed keys
-pub(crate) fn recovered_chain(
-    root: &Path,
-    password: &[u8],
-    printed: &[Secret<32>],
-    newest: bool,
-) -> Res<(Chain, Keys)> {
-    let (vault_id, start) = if newest {
-        // a folder joining has no device yet, so the tables say which vault it is
-        (store::vault_of(root)?, Start::Newest)
-    } else {
-        let (vault_id, device) = device::ids(root)?;
-        (vault_id, device_start(root, &vault_id, &device)?)
-    };
-    let chain = load_chain(root, &vault_id, &start)?;
-    let table = chain.current();
-    let sk = recovery_slot_key(table, &vault_id, printed, password)
-        .map_err(|_| "the password and keys don't open this vault")?;
-    let slot = table
-        .slots
-        .iter()
-        .find(|s| s.kind == SlotKind::Recovery)
-        .map(|s| s.id)
-        .ok_or("no recovery slot")?;
-    let keys = open_seals(
-        table,
-        &vault_id,
-        &slot,
-        &sk,
-        &store::read_seals(root, &vault_id)?,
-    )?;
-    Ok((chain, keys))
 }
 
 pub(crate) fn recovered_keys(

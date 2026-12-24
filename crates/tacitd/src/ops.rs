@@ -1,14 +1,17 @@
 // the socket's requests (tacitd.md, Socket API), each a map with "op", each answered with "ok"
 use ciborium::value::Value;
 use rand_core::Rng;
+use tacit_core::cbor;
 use tacit_core::entry::EntryId;
 use tacit_core::login::FIELDS;
 use tacit_core::passkey::Passkey;
+use tacit_core::secret::Secret;
 use tacit_core::totp;
 use tacit_core::vault::Record;
-use tacitd::opening::{Open, save};
+use tacitd::opening::{Open, recovered_chain, save};
 use tacitd::rng::SysRng;
-use tacitd::{device, hex, now};
+use tacitd::wire;
+use tacitd::{device, hex, label, now};
 use zeroize::Zeroizing;
 
 use crate::prompt::Prompter;
@@ -46,32 +49,13 @@ fn arg_text<'a>(req: &'a Value, name: &str) -> Result<&'a str, Stop> {
         .ok_or_else(|| Stop::Said(format!("no {name}")))
 }
 
-fn first(r: &Record, name: &str) -> Option<String> {
-    r.fields
-        .iter()
-        .find(|f| f.name == name)
-        .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
-}
-
-// what a list shows: a login's title, a passkey's relying party
-fn title(r: &Record) -> (bool, String, String) {
-    match Passkey::from_fields(&r.fields) {
-        Some(p) => (true, p.rp, p.username),
-        None => (
-            false,
-            first(r, "title").unwrap_or_default(),
-            first(r, "username").unwrap_or_default(),
-        ),
-    }
-}
-
 fn find(o: &Open, name: &str) -> Result<(EntryId, Record), Stop> {
     let lower = name.to_lowercase();
     let mut hits = Vec::new();
     for id in o.vault.ids() {
         let Some(r) = o.vault.get(&id)? else { continue };
         let by_id = name.len() >= 4 && hex(&id).starts_with(&lower);
-        if by_id || title(&r).1.eq_ignore_ascii_case(name) {
+        if by_id || label(&r).1.eq_ignore_ascii_case(name) {
             hits.push((id, r));
         }
     }
@@ -183,7 +167,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
             let mut items = Vec::new();
             for id in o.vault.ids() {
                 let Some(r) = o.vault.get(&id)? else { continue };
-                let (is_passkey, title, username) = title(&r);
+                let (is_passkey, title, username) = label(&r);
                 items.push(Value::Map(vec![
                     (text("id"), Value::Text(hex(&id))),
                     (
@@ -216,7 +200,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
             let (id, title_line) = {
                 let o = d.open_index(by_pin.as_ref())?;
                 let (id, r) = find(&o, name)?;
-                let (_, title, user) = title(&r);
+                let (_, title, user) = label(&r);
                 let user = if user.is_empty() {
                     String::new()
                 } else {
@@ -331,6 +315,66 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
             put(&mut o, id, &fields)?;
             Ok(ok(vec![(text("id"), Value::Text(hex(&id)))]))
         }
+        "export" => export(d, req, client),
         _ => Err(Stop::Said(format!("no op {op}"))),
     }
+}
+
+// an admin action like `tacitctl export`: the password and both recovery keys (from the terminal, tacitd can't ask
+// for 48 words) have to open the recovery slot, then a fresh PIN even with the session open. tacitctl writes the file
+fn export<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Value, Stop> {
+    let password = arg_text(req, "password")?;
+    let printed = arg(req, "printed")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Stop::Said("no recovery keys".into()))?
+        .iter()
+        .map(|k| {
+            k.as_bytes()
+                .filter(|b| b.len() == 32)
+                .map(|b| Secret::<32>::build(|s| s.copy_from_slice(b)))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Stop::Said("a recovery key is 32 bytes".into()))?;
+    // each try costs an Argon2 run that holds up every other request, so they count against the socket's prompts
+    if !d.within_limit(crate::session::Origin::Socket) {
+        return Err(Stop::Limited(
+            "too many requests from programs on the socket in the last minute, try again in a minute (the rate limit)"
+                .into(),
+        ));
+    }
+    // before any prompt, so a program without them can't make one appear
+    recovered_chain(&d.root, password.as_bytes(), &printed, false).map_err(|_| {
+        Stop::Said(
+            "exporting needs the vault password and both recovery keys, and these don't open it"
+                .into(),
+        )
+    })?;
+    let fresh = d.ask_pin(&format!(
+        "Export everything in Tacit, passwords and passkey keys included?\n\n{} asked tacitd to, with the vault password and both recovery keys. Enter your Tacit PIN.",
+        clean(client, 32)
+    ))?;
+    let o = d.open(Some(&fresh))?;
+    let mut items = Vec::new();
+    for id in o.vault.ids() {
+        match o.vault.get(&id) {
+            Ok(Some(r)) => items.push(wire::item_out(&id, &r)),
+            Ok(None) => {}
+            Err(e) => {
+                items.iter_mut().for_each(cbor::wipe);
+                return Err(e.into());
+            }
+        }
+    }
+    let mut reply = ok(vec![
+        (text("vault"), Value::Bytes(o.vault.id().to_vec())),
+        (text("items"), Value::Array(items)),
+    ]);
+    // the socket's 1 MiB, said here rather than as a hang-up. in parts later (todo)
+    if let Err(e) = cbor::encode(&reply).map(Zeroizing::new) {
+        cbor::wipe(&mut reply);
+        return Err(Stop::Said(format!(
+            "the export doesn't fit in one socket message ({e}), stop tacitd and run tacitctl export"
+        )));
+    }
+    Ok(reply)
 }

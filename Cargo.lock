@@ -1661,6 +1661,7 @@ name = "tacitctl"
 version = "0.1.0"
 dependencies = [
  "age",
+ "base32ct",
  "base64ct",
  "ciborium",
  "rand_core",

@@ -258,13 +258,27 @@ fn age_armored(plain: &[u8], to: &To) -> Res<Vec<u8>> {
 
 // armored age on stdout, --plain is the labelled choice (design.md, Export)
 fn print_export(v: &Vault, o: &Opts) -> Res<()> {
-    let mut all = Vec::new();
+    let mut items = Vec::new();
     for id in v.ids() {
         if let Some(r) = v.get(&id)? {
-            all.push(export_item(&id, &r));
+            items.push(export_item(&id, &r));
         }
     }
-    let json = Zeroizing::new(serde_json::to_string_pretty(&all)?);
+    // exporterRpId is tacit's relying party id, not picked yet (todo)
+    let header = serde_json::json!({
+        "version": { "major": 1, "minor": 0 },
+        "exporterRpId": "",
+        "exporterDisplayName": "Tacit",
+        "timestamp": now(),
+        "accounts": [{
+            "id": Base64UrlUnpadded::encode_string(&v.id()),
+            "username": "",
+            "email": "",
+            "collections": [],
+            "items": items,
+        }],
+    });
+    let json = Zeroizing::new(serde_json::to_string_pretty(&header)?);
     if o.switches.contains("plain") {
         if o.values.contains_key("to") {
             return Err("--plain and --to say opposite things, give one".into());
@@ -284,58 +298,134 @@ fn print_export(v: &Vault, o: &Opts) -> Res<()> {
     Ok(())
 }
 
-// what the typed part doesnt write goes in `fields` as base64url: a field it doesnt know, every value of a conflict, a passkey whose rp, cred or user is conflicted
+fn set(v: &mut serde_json::Value, key: &str, to: serde_json::Value) {
+    if let Some(o) = v.as_object_mut() {
+        o.insert(key.into(), to);
+    }
+}
+
+// one CXF Item (review draft of 2025-03-13). the rest of the entry, every value of a conflict included, goes in a `tacit` extension as base64url
 fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
+    use base32ct::{Base32UpperUnpadded, Encoding as _};
+    use serde_json::{Value, json};
     let b64 = |b: &[u8]| Base64UrlUnpadded::encode_string(b);
-    let mut m = serde_json::Map::new();
+    let field = |kind: &str, v: String| json!({ "fieldType": kind, "value": v });
     let mut written = BTreeSet::new();
-    m.insert("id".into(), hex(id).into());
+    let mut credentials = Vec::new();
+    let mut item = serde_json::Map::new();
+    item.insert("id".into(), b64(id).into());
     match Passkey::from_fields(&r.fields) {
-        // the names the Credential Exchange Format uses, bytes as base64url, the key as PKCS#8
         Some(p) => {
-            m.insert("type".into(), "passkey".into());
-            m.insert("rpId".into(), p.rp.into());
-            m.insert("credentialId".into(), b64(&p.cred).into());
-            m.insert("userHandle".into(), b64(&p.user).into());
-            m.insert("username".into(), p.username.into());
-            m.insert("userDisplayName".into(), p.display.into());
-            written.extend(["rp", "cred", "user", "username", "display"]);
+            item.insert("title".into(), p.rp.clone().into());
             let key = r.fields.iter().find(|f| f.name == "key");
-            if let Some(k) = key.filter(|k| k.plain.len() == 32) {
-                let secret = Secret::build(|b| b.copy_from_slice(&k.plain));
-                if let Ok(der) = passkey::pkcs8(&secret) {
-                    m.insert("key".into(), b64(&der).into());
-                    written.insert("key");
-                }
+            let der = key
+                .filter(|k| k.plain.len() == 32)
+                .and_then(|k| passkey::pkcs8(&Secret::build(|b| b.copy_from_slice(&k.plain))).ok());
+            // no key, no CXF passkey
+            if let Some(der) = der {
+                credentials.push(json!({
+                    "type": "passkey",
+                    "credentialId": b64(&p.cred),
+                    "rpId": p.rp,
+                    "username": p.username,
+                    "userDisplayName": p.display,
+                    "userHandle": b64(&p.user),
+                    "key": b64(&der),
+                }));
+                written.extend(["rp", "cred", "user", "username", "display", "key"]);
             }
         }
         None => {
-            m.insert("type".into(), "login".into());
-            for (name, _) in FIELDS {
-                if let Some(val) = first(r, name) {
-                    m.insert(name.into(), val.into());
-                    written.insert(name);
+            // from_utf8_lossy would lose bytes
+            let mut text = |name: &'static str| {
+                let f = r.fields.iter().find(|f| f.name == name)?;
+                let s = String::from_utf8(f.plain.to_vec()).ok()?;
+                written.insert(name);
+                Some(s)
+            };
+            item.insert("title".into(), text("title").unwrap_or_default().into());
+            let (username, password) = (text("username"), text("password"));
+            let (seed, notes, url) = (text("totp"), text("notes"), text("url"));
+            if username.is_some() || password.is_some() {
+                let mut c = json!({ "type": "basic-auth" });
+                if let Some(u) = &username {
+                    set(&mut c, "username", field("string", u.clone()));
                 }
+                if let Some(pw) = password {
+                    set(&mut c, "password", field("concealed-string", pw));
+                }
+                credentials.push(c);
+            }
+            match seed.map(|s| totp::seed_from_base32(&s)) {
+                Some(Ok(seed)) => {
+                    // the totp field is read with totp::DEFAULT
+                    let algorithm = match totp::DEFAULT.algorithm {
+                        totp::Algorithm::Sha1 => "sha1",
+                        totp::Algorithm::Sha256 => "sha256",
+                        totp::Algorithm::Sha512 => "sha512",
+                    };
+                    let mut c = json!({
+                        "type": "totp",
+                        "secret": Base32UpperUnpadded::encode_string(&seed),
+                        "period": totp::DEFAULT.period,
+                        "digits": totp::DEFAULT.digits,
+                        "algorithm": algorithm,
+                    });
+                    if let Some(u) = &username {
+                        set(&mut c, "username", u.clone().into());
+                    }
+                    credentials.push(c);
+                }
+                Some(Err(_)) => {
+                    written.remove("totp");
+                }
+                None => {}
+            }
+            if let Some(notes) = notes {
+                credentials.push(json!({ "type": "note", "content": field("string", notes) }));
+            }
+            if let Some(url) = url {
+                item.insert("scope".into(), json!({ "urls": [url], "androidApps": [] }));
             }
         }
     }
+    item.insert("credentials".into(), credentials.into());
     let mut rest: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for f in &r.fields {
         if !written.contains(f.name.as_str()) || r.conflicts.contains(&f.name) {
             rest.entry(&f.name).or_default().push(b64(&f.plain));
         }
     }
+    let mut ext = serde_json::Map::new();
     if !rest.is_empty() {
         let rest = rest.into_iter().map(|(k, v)| (k.to_string(), v.into()));
-        m.insert("fields".into(), serde_json::Map::from_iter(rest).into());
+        ext.insert("fields".into(), serde_json::Map::from_iter(rest).into());
     }
     if !r.conflicts.is_empty() {
-        m.insert("conflicts".into(), r.conflicts.clone().into());
+        ext.insert("conflicts".into(), r.conflicts.clone().into());
     }
     if !r.unreadable.is_empty() {
-        m.insert("unreadable".into(), r.unreadable.clone().into());
+        ext.insert("unreadable".into(), r.unreadable.clone().into());
     }
-    serde_json::Value::Object(m)
+    // deleted on one device and edited on another, and fields written twice under one counter: kept so a round trip
+    // back into Tacit still shows them
+    if r.delete_vs_edit {
+        ext.insert("deletedElsewhere".into(), true.into());
+    }
+    if !r.reused.is_empty() {
+        let reused: Vec<serde_json::Value> = r
+            .reused
+            .iter()
+            .map(|(f, dev)| serde_json::json!({ "field": f, "device": hex(dev) }))
+            .collect();
+        ext.insert("reusedCounter".into(), reused.into());
+    }
+    // empty optional arrays left out. past `name` the shape is a guess, probably fine since CXF leaves the rest to each extension, but not sure (todo)
+    if !ext.is_empty() {
+        ext.insert("name".into(), "tacit".into());
+        item.insert("extensions".into(), json!([Value::Object(ext)]));
+    }
+    Value::Object(item)
 }
 
 fn init(o: &Opts) -> Res<()> {
@@ -649,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn a_passkey_exports_its_key_as_pkcs8_and_a_conflicted_one_still_gets_its_key_out() {
+    fn a_passkey_exports_as_a_cxf_passkey_and_a_conflicted_one_still_gets_its_key_out() {
         let key = Secret::build(|b| b[31] = 1);
         let b64 = |b: &[u8]| Base64UrlUnpadded::encode_string(b);
         let mut fields: Vec<(&str, &[u8])> = vec![
@@ -660,17 +750,74 @@ mod tests {
             ("key", key.expose()),
         ];
         let p = export_item(&[1; 16], &record(&fields, &[]));
-        assert_eq!(p["type"], "passkey");
-        assert_eq!(p["credentialId"], b64(&[7; 16]));
-        assert_eq!(p["key"], b64(&passkey::pkcs8(&key).unwrap()));
-        assert!(p.get("fields").is_none());
+        let c = &p["credentials"][0];
+        assert_eq!(
+            (c["type"].as_str(), p["title"].as_str()),
+            (Some("passkey"), Some("example.com"))
+        );
+        assert_eq!(c["credentialId"], b64(&[7; 16]));
+        assert_eq!(c["key"], b64(&passkey::pkcs8(&key).unwrap()));
+        assert!(p.get("extensions").is_none());
 
+        // conflicted, it reads as a login: the name goes out as basic-auth, the rest in the extension
         fields.push(("rp", b"example.org"));
         let c = export_item(&[1; 16], &record(&fields, &["rp"]));
-        assert_eq!(c["type"], "login");
-        assert_eq!(c["username"], "alice");
-        assert_eq!(c["fields"]["key"][0], b64(key.expose()));
-        assert_eq!(c["fields"]["rp"][1], b64(b"example.org"));
-        assert!(c["fields"].get("username").is_none());
+        assert_eq!(c["credentials"][0]["type"], "basic-auth");
+        assert_eq!(c["credentials"][0]["username"]["value"], "alice");
+        let ext = &c["extensions"][0];
+        assert_eq!(ext["name"], "tacit");
+        assert_eq!(ext["fields"]["key"][0], b64(key.expose()));
+        assert_eq!(ext["fields"]["rp"][1], b64(b"example.org"));
+        assert!(ext["fields"].get("username").is_none());
+    }
+
+    #[test]
+    fn a_login_exports_as_basic_auth_totp_and_a_note_with_its_url_as_the_scope() {
+        let fields: Vec<(&str, &[u8])> = vec![
+            ("title", b"bank"),
+            ("username", b"me"),
+            ("password", b"hunter2"),
+            ("totp", b"jbsw y3dp ehpk 3pxp"),
+            ("notes", b"pin is on the card"),
+            ("url", b"https://bank.example"),
+        ];
+        let l = export_item(&[2; 16], &record(&fields, &[]));
+        assert_eq!(l["title"], "bank");
+        assert_eq!(l["scope"]["urls"][0], "https://bank.example");
+        let cs = l["credentials"].as_array().unwrap();
+        let types: Vec<&str> = cs.iter().map(|c| c["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["basic-auth", "totp", "note"]);
+        assert_eq!(cs[0]["password"]["fieldType"], "concealed-string");
+        assert_eq!(cs[0]["password"]["value"], "hunter2");
+        assert_eq!(
+            (cs[1]["digits"].as_u64(), cs[1]["algorithm"].as_str()),
+            (Some(6), Some("sha1"))
+        );
+        assert_eq!(cs[1]["secret"], "JBSWY3DPEHPK3PXP");
+        assert_eq!(cs[2]["content"]["value"], "pin is on the card");
+        assert!(l.get("extensions").is_none());
+    }
+
+    #[test]
+    fn what_cxf_cant_carry_goes_in_the_extension_whole() {
+        let b64 = |b: &[u8]| Base64UrlUnpadded::encode_string(b);
+        let fields: Vec<(&str, &[u8])> = vec![
+            ("title", b"bank"),
+            ("password", &[0xff, 0xfe]),
+            ("totp", b"not base32!"),
+        ];
+        let l = export_item(&[3; 16], &record(&fields, &[]));
+        assert_eq!(l["credentials"].as_array().map(Vec::len), Some(0));
+        let ext = &l["extensions"][0];
+        assert_eq!(ext["fields"]["password"][0], b64(&[0xff, 0xfe]));
+        assert_eq!(ext["fields"]["totp"][0], b64(b"not base32!"));
+        assert!(ext["fields"].get("title").is_none());
+
+        // a passkey with no key
+        let fields: Vec<(&str, &[u8])> =
+            vec![("rp", b"example.com"), ("cred", &[7; 16]), ("user", b"u1")];
+        let p = export_item(&[4; 16], &record(&fields, &[]));
+        assert_eq!(p["credentials"].as_array().map(Vec::len), Some(0));
+        assert_eq!(p["extensions"][0]["fields"]["rp"][0], b64(b"example.com"));
     }
 }

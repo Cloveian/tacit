@@ -1,4 +1,4 @@
-# fails when tacit-core has a normal dependency that isn't in crates/tacit-core/deps.allow, or anything it pulls in has a licence that isn't GPL-3.0 compatible
+# fails when tacit-core has a normal dependency that isn't in crates/tacit-core/deps.allow, or anything the workspace pulls in has a licence that isn't GPL-3.0 compatible
 # usage: python3 tools/check_deps.py   (tools/check.sh runs it)
 import json, os, re, subprocess, sys
 
@@ -9,7 +9,8 @@ os.chdir(ROOT)
 OK_LICENCES = {"MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC",
                "Unicode-3.0", "Unicode-DFS-2016", "Zlib", "CC0-1.0", "Unlicense", "MPL-2.0", "GPL-3.0-or-later"}
 
-meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1"],
+# --all-features or tacit-tpm (tacitd under tpm) and its deps aren't in the resolve
+meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features"],
                                  capture_output=True, text=True, check=True).stdout)
 pkgs = {p["id"]: p for p in meta["packages"]}
 nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
@@ -29,7 +30,8 @@ def normal(node):
 direct = {pkgs[i]["name"] for i in normal(nodes[core_id])}
 bad = [f"tacit-core depends on {n}, which isn't in deps.allow" for n in sorted(direct - allowed)]
 
-seen, todo = set(), normal(nodes[core_id])
+# every workspace crate ships in something, the binaries and the browser core
+seen, todo = set(), [d for i in meta["workspace_members"] for d in normal(nodes[i])]
 while todo:
     i = todo.pop()
     if i in seen:

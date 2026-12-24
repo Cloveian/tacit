@@ -12,6 +12,21 @@ use crate::secret::Secret;
 static LIST: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| include_str!("words.txt").lines().collect());
 
+// `n` words drawn uniformly from the list, 11 bits each, for a passphrase someone has to type (an export's)
+pub fn passphrase(n: usize, rng: &mut impl rand_core::CryptoRng) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::new());
+    for i in 0..n {
+        let mut b = Zeroizing::new([0u8; 2]);
+        rng.fill_bytes(&mut *b);
+        let at = usize::from(u16::from_le_bytes(*b) & 0x7ff);
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(LIST.get(at).copied().unwrap_or_default());
+    }
+    out
+}
+
 // 256 bits and the first byte of their SHA-256 are 264 bits, which is 24 words of 11
 pub fn to_words(secret: &Secret<32>) -> Zeroizing<String> {
     let words = &*LIST;
@@ -170,5 +185,14 @@ mod tests {
             let k = Secret::<32>::random(&mut rng);
             assert!(from_words(&to_words(&k)).unwrap().ct_eq(&k));
         }
+    }
+
+    #[test]
+    fn a_passphrase_is_that_many_listed_words() {
+        let p = passphrase(8, &mut crate::testutil::Fixed(5));
+        let words: Vec<&str> = p.split(' ').collect();
+        assert_eq!(words.len(), 8);
+        assert!(words.iter().all(|w| LIST.contains(w)));
+        assert_ne!(*p, *passphrase(8, &mut crate::testutil::Fixed(6)));
     }
 }

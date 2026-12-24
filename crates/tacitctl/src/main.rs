@@ -201,6 +201,31 @@ fn print_list(v: &Vault) -> Res<()> {
     Ok(())
 }
 
+// typed twice, or left empty for eight BIP-39 words (88 bits) like age -p does. the file can be guessed at offline, about a second a guess
+fn export_passphrase() -> Res<Zeroizing<String>> {
+    let first = term::secret(
+        "export passphrase (empty for one made up for you): ",
+        Some("TACIT_EXPORT_PASSPHRASE"),
+    )?;
+    if first.is_empty() {
+        // stderr into a log, or into the export file itself (&>), keeps it next to the ciphertext
+        if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            return Err("a made-up passphrase is only shown on a terminal, give one".into());
+        }
+        let made = words::passphrase(8, &mut SysRng);
+        eprintln!(
+            "the export's passphrase, write it down, it is shown once:\n  {}",
+            *made
+        );
+        return Ok(made);
+    }
+    let again = term::secret("export passphrase again: ", Some("TACIT_EXPORT_PASSPHRASE"))?;
+    if *first != *again {
+        return Err("the two typings of the export passphrase differ".into());
+    }
+    Ok(first)
+}
+
 enum To {
     Passphrase(Zeroizing<String>),
     // an age1... public key
@@ -241,6 +266,9 @@ fn print_export(v: &Vault, o: &Opts) -> Res<()> {
     }
     let json = Zeroizing::new(serde_json::to_string_pretty(&all)?);
     if o.switches.contains("plain") {
+        if o.values.contains_key("to") {
+            return Err("--plain and --to say opposite things, give one".into());
+        }
         eprintln!(
             "!! a plaintext export: everything in it, passwords and passkey keys included, is readable by anyone with the file"
         );
@@ -249,10 +277,7 @@ fn print_export(v: &Vault, o: &Opts) -> Res<()> {
     }
     let to = match o.values.get("to") {
         Some(to) => To::Recipient(to.clone()),
-        None => To::Passphrase(term::new_secret(
-            "export passphrase",
-            "TACIT_EXPORT_PASSPHRASE",
-        )?),
+        None => To::Passphrase(export_passphrase()?),
     };
     std::io::Write::write_all(&mut std::io::stdout(), &age_armored(json.as_bytes(), &to)?)?;
     eprintln!("the export is age-encrypted, `age -d` opens it");

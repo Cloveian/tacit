@@ -36,7 +36,8 @@ if printf '%s\n' "$changed" | grep -q '^docs/spec/vectors/\|^crates/tacit-core/'
     python3 -I docs/spec/vectors/check_chain.py
     python3 -I docs/spec/vectors/check_fido.py
 fi
-if printf '%s\n' "$crates" | grep -qx 'tacit-core'; then
+# the licence rule covers every crate's tree, so any crate or the lockfile can change it
+if [ -n "$crates" ] || printf '%s\n' "$changed" | grep -qx 'Cargo.lock'; then
     python3 tools/check_deps.py
 fi
 if printf '%s\n' "$crates" | grep -qx 'tacit-core' || printf '%s\n' "$changed" | grep -q '^fuzz/'; then

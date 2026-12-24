@@ -53,6 +53,8 @@ fn start() -> Option<Swtpm> {
         .args(["socket", "--tpm2", "--flags", "not-need-init,startup-clear"])
         .arg("--tpmstate")
         .arg(format!("dir={}", dir.display()))
+        .arg("--pid")
+        .arg(format!("file={}", dir.join("pid").display()))
         .arg("--server")
         .arg(format!("type=tcp,port={port},bindaddr=127.0.0.1"))
         .arg("--ctrl")
@@ -72,14 +74,14 @@ fn start() -> Option<Swtpm> {
 }
 
 impl Swtpm {
-    // both chanels up, and still running (it exits when a port was taken)
+    // its pid file, written once both chanels listen. a port answering can be someone else's while swtpm is on its way out
     fn listening(&mut self) -> bool {
+        let pid = self.child.id().to_string();
         for _ in 0..50 {
             if !matches!(self.child.try_wait(), Ok(None)) {
                 return false;
             }
-            let up = |p: u16| std::net::TcpStream::connect(("127.0.0.1", p)).is_ok();
-            if up(self.port) && up(self.port + 1) {
+            if std::fs::read_to_string(self.dir.join("pid")).is_ok_and(|s| s.trim() == pid) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(20));

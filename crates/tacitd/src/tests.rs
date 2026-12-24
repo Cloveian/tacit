@@ -494,3 +494,26 @@ fn requests_are_logged_with_the_item_sealed_and_secrets_are_rate_limited() {
     assert_eq!(field(last, "detail"), &text("bank"));
     let _ = std::fs::remove_dir_all(&d.root);
 }
+
+#[test]
+fn a_browser_sign_in_over_the_limit_is_refused_before_any_prompt_and_logged() {
+    let mut d = daemon("ctap-limit");
+    d.prompt.pins.push_back(PIN);
+    let (cred, _) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    while d.within_limit() {}
+    // the script panics on a prompt nobody expected, so none comes
+    assert_eq!(
+        d.ctap(&get("example.com", std::slice::from_ref(&cred), true, false)),
+        [0x7f]
+    );
+    // a silent check signs nothing and isn't limited
+    answer(&d.ctap(&get("example.com", &[cred], false, false)));
+    let log = handle(&mut d, &req("log", vec![]));
+    let lines = field(ok(&log), "lines").as_array().unwrap();
+    let outcomes: Vec<&str> = lines
+        .iter()
+        .map(|l| field(l.as_map().unwrap(), "outcome").as_text().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["ok", "limited", "ok"]);
+    let _ = std::fs::remove_dir_all(&d.root);
+}

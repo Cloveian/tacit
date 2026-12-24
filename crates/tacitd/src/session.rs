@@ -19,7 +19,8 @@ const CAP: Duration = Duration::from_secs(60 * 60);
 // CTAP 2.1, 6.3
 const NEXT_WITHIN: Duration = Duration::from_secs(30);
 const TRIES: usize = 3;
-// get, totp, add, edit and rm on the socket in any minute. probably enough for a person, but not sure (todo)
+// get, totp, add, edit and rm on the socket, and sign-ins and new passkeys from the browsers, in any minute together.
+// probably enough for a person, but not sure (todo)
 pub const LIMIT: usize = 20;
 const LIMIT_WINDOW: Duration = Duration::from_secs(60);
 // CTAP1_ERR_OTHER, for a vault that couldn't be read or written
@@ -370,7 +371,16 @@ impl<P: Prompter> Daemon<P> {
             Request::Reset => Some(("reset", String::new())),
             _ => None,
         };
+        // the same limit as the socket's secrets: a program running as you can talk to the virtual key directly
+        let limited = match &req {
+            Request::MakeCredential(m) => m.rp != ".dummy",
+            Request::GetAssertion(g) => g.up,
+            _ => false,
+        };
         let got = match req {
+            _ if limited && !self.within_limit() => Err(Stop::Limited(
+                "over the rate limit for sign-ins and new passkeys".into(),
+            )),
             Request::GetInfo => Ok(ctap::info(&passkey::AAGUID)),
             Request::MakeCredential(m) => self.make_credential(&m),
             Request::GetAssertion(g) => self.get_assertion(&g),
@@ -378,10 +388,13 @@ impl<P: Prompter> Daemon<P> {
             Request::Reset => Err(Stop::Status(ctap::OPERATION_DENIED)),
             Request::Other => Err(Stop::Status(ctap::INVALID_COMMAND)),
         };
+        let said = match &got {
+            Ok(_) => "ok",
+            Err(s) => s.outcome(),
+        };
         let out = got.unwrap_or_else(|s| vec![s.status()]);
         if let Some((request, detail)) = noted {
-            let status = out.first().copied().unwrap_or(OTHER);
-            self.note(request, "virtual-key", outcome(status), &detail);
+            self.note(request, "virtual-key", said, &detail);
         }
         out
     }

@@ -49,6 +49,9 @@ pub struct Dropped {
     pub applied: bool,
 }
 
+// the commits a device took, each with its table's ver (vault-format-2.md, rule 8)
+pub type Taken = BTreeMap<ObjectId, u64>;
+
 pub struct Chain {
     vault: VaultId,
     // every held table except the current one
@@ -60,7 +63,7 @@ pub struct Chain {
     // this device's latest ack, which a commit has to match
     ack: Option<Ack>,
     // commits this device took (rule 8 held then), from its own local state. a later ack doesn't undo them
-    taken: BTreeSet<ObjectId>,
+    taken: Taken,
     // the prune point. nothing older is held, and it never moves back
     pruned: Option<ObjectId>,
     // branches recognised as forking off below it, kept with the signatures that verify now until *dih*smissed
@@ -87,7 +90,7 @@ impl Chain {
             },
             early: BTreeSet::new(),
             ack: None,
-            taken: BTreeSet::new(),
+            taken: Taken::new(),
             pruned: None,
             dropped: BTreeMap::new(),
             dropped_more: 0,
@@ -100,22 +103,26 @@ impl Chain {
     }
 
     // rule 8 isn't asked again for these
-    pub fn set_taken(&mut self, taken: BTreeSet<ObjectId>) {
+    pub fn set_taken(&mut self, taken: Taken) {
         self.taken = taken;
     }
 
     // all of them, held now or not: one a carrier held back for a while is still taken when it shows up again
-    pub fn taken(&self) -> BTreeSet<ObjectId> {
+    pub fn taken(&self) -> Taken {
         self.taken.clone()
     }
 
-    // the held ones not below `point`, to keep once the anchor moves up to it. one on a branch that went away drops off too
-    pub fn taken_above(&self, point: &ObjectId) -> BTreeSet<ObjectId> {
-        let below = self.ancestors(&[*point]);
+    // the ones above the point's ver, to keep once the anchor moves up to it. one a carrier holds back right then stays,
+    // a dead branch's go once the prune point passes them. ver 0 (a list from before vers) goes unless offer gave it one
+    pub fn taken_above(&self, point: &ObjectId) -> Taken {
+        // a point that isn't held tirms nothing
+        let Some(at) = self.held(point).map(|h| h.table.ver) else {
+            return self.taken.clone();
+        };
         self.taken
             .iter()
-            .filter(|h| self.held(h).is_some() && !below.contains(*h))
-            .copied()
+            .filter(|(_, ver)| **ver > at)
+            .map(|(h, v)| (*h, *v))
             .collect()
     }
 
@@ -226,10 +233,10 @@ impl Chain {
         // rule 8, when the commit is first taken
         if let Some(next) = acked {
             let matches = |a: &Ack| a.next == next && a.live == t.floor.live;
-            if !self.taken.contains(&hash) && !self.ack.as_ref().is_some_and(matches) {
+            if !self.taken.contains_key(&hash) && !self.ack.as_ref().is_some_and(matches) {
                 return Ok(Offer::Waiting(Wait::Ack));
             }
-            self.taken.insert(hash);
+            self.taken.insert(hash, t.ver);
         }
 
         let from: Vec<ObjectId> = [Some(parent_hash), t.merged]
@@ -1325,33 +1332,51 @@ mod tests {
             Ok(Offer::Accepted(Placement::Current))
         );
         let taken = c.taken();
-        assert!(taken.contains(&commit.hash(&VAULT).unwrap()));
+        assert_eq!(taken.get(&commit.hash(&VAULT).unwrap()), Some(&commit.ver));
 
         // the device then acks a later checkpoint, and reads the chain again from its anchor
         let later = ack_of(&opened(&commit, Vv::new(vec![([1; 16], 9)])), vec![]);
-        let again = |taken: BTreeSet<ObjectId>| {
+        let again = |taken: Taken| {
             let mut c = chain();
             c.set_ack(Some(later.clone()));
             c.set_taken(taken);
             offer(&mut c, &open, &[33, 31]).unwrap();
             offer(&mut c, &commit, &[33, 31])
         };
-        assert_eq!(again(BTreeSet::new()), Ok(Offer::Waiting(Wait::Ack)));
+        assert_eq!(again(Taken::new()), Ok(Offer::Waiting(Wait::Ack)));
         assert_eq!(
             again(taken.clone()),
             Ok(Offer::Accepted(Placement::Current))
         );
 
-        // held back from one read, it stays on the list; once the anchor moves past it, it goes
+        // held back from one read, it stays on the list, even when the anchor moves up right then; once the anchor's ver
+        // passes it, it goes
         let mut c = chain();
         c.set_taken(taken.clone());
         assert_eq!(c.taken(), taken);
-        assert!(c.taken_above(&c.current().hash(&VAULT).unwrap()).is_empty());
+        assert_eq!(c.taken_above(&c.current().hash(&VAULT).unwrap()), taken);
         offer(&mut c, &open, &[33, 31]).unwrap();
         c.set_ack(Some(ack_of(&open, vec![])));
         offer(&mut c, &commit, &[33, 31]).unwrap();
         assert_eq!(c.taken_above(&open.hash(&VAULT).unwrap()), taken);
         assert!(c.taken_above(&commit.hash(&VAULT).unwrap()).is_empty());
+
+        // a list from before vers (ver 0): one not read again drops at the next trim, one read again gets its ver back
+        let old: Taken = taken.keys().map(|h| (*h, 0)).collect();
+        let mut fresh = chain();
+        fresh.set_ack(Some(later.clone()));
+        fresh.set_taken(old);
+        assert!(
+            fresh
+                .taken_above(&fresh.current().hash(&VAULT).unwrap())
+                .is_empty()
+        );
+        offer(&mut fresh, &open, &[33, 31]).unwrap();
+        assert_eq!(
+            offer(&mut fresh, &commit, &[33, 31]),
+            Ok(Offer::Accepted(Placement::Current))
+        );
+        assert_eq!(fresh.taken(), taken);
     }
 
     #[test]

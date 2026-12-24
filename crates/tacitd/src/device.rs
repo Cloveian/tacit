@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rand_core::CryptoRng;
 use tacit_core::argon2::{self, FLOOR};
+use tacit_core::chain::Taken;
 use tacit_core::hpke::{PrivateKey, PublicKey};
 use tacit_core::kdf::hkdf;
 use tacit_core::object::{ObjectId, VaultId};
@@ -246,13 +247,35 @@ pub fn write_merged<'a>(root: &Path, hashes: impl Iterator<Item = &'a ObjectId>)
     write_hashes(root, "merged", hashes)
 }
 
-// the commits this device took, for Chain::set_taken
-pub fn read_taken(root: &Path) -> Res<BTreeSet<ObjectId>> {
-    read_hashes(root, "commits")
+// the commits this device took and their vers, for Chain::set_taken: local/taken, 32-byte hash then 8-byte big-endian ver.
+// a device from before vers has local/commits, bare hashes, read as ver 0 (unknown) and replaced on the next write
+pub fn read_taken(root: &Path) -> Res<Taken> {
+    match fs::read(dir(root).join("taken")) {
+        Ok(b) => Ok(b
+            .chunks_exact(40)
+            .filter_map(|c| {
+                let (h, v) = c.split_at(32);
+                Some((h.try_into().ok()?, u64::from_be_bytes(v.try_into().ok()?)))
+            })
+            .collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(read_hashes(root, "commits")?
+            .into_iter()
+            .map(|h| (h, 0))
+            .collect()),
+        Err(e) => Err(e.into()),
+    }
 }
 
-pub fn write_taken(root: &Path, hashes: &BTreeSet<ObjectId>) -> Res<()> {
-    write_hashes(root, "commits", hashes.iter())
+pub fn write_taken(root: &Path, taken: &Taken) -> Res<()> {
+    let bytes: Vec<u8> = taken
+        .iter()
+        .flat_map(|(h, v)| h.iter().copied().chain(v.to_be_bytes()))
+        .collect();
+    crate::store::write_atomic(&dir(root).join("taken"), &bytes)?;
+    match fs::remove_file(dir(root).join("commits")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 fn read_hashes(root: &Path, file: &str) -> Res<BTreeSet<ObjectId>> {
@@ -317,4 +340,25 @@ pub fn hold(root: &Path) -> Res<fs::File> {
         );
     }
     Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_taken_list_keeps_its_vers_and_an_old_one_reads_as_ver_0() {
+        let root = std::env::temp_dir().join(format!("tacitd-taken-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(dir(&root)).unwrap();
+        // a device from before vers: bare hashes in local/commits
+        fs::write(dir(&root).join("commits"), [[1u8; 32], [2; 32]].concat()).unwrap();
+        let old = read_taken(&root).unwrap();
+        assert_eq!(old, [([1; 32], 0), ([2; 32], 0)].into());
+        let new: Taken = [([1; 32], 4), ([3; 32], 9)].into();
+        write_taken(&root, &new).unwrap();
+        assert!(!dir(&root).join("commits").exists());
+        assert_eq!(read_taken(&root).unwrap(), new);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

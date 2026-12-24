@@ -7,6 +7,7 @@ use tacit_core::keys::KeyKind;
 use tacit_core::open::{Keys, copy_keys};
 use tacit_core::passkey::{self, AT, BE, BS, Passkey, UP, UV};
 use tacit_core::secret::Secret;
+use tacit_core::table::DeviceState;
 use tacitd::opening::{self, Open};
 use tacitd::rng::SysRng;
 
@@ -41,8 +42,8 @@ pub struct Daemon<P> {
     session: Option<Held>,
     next: Vec<Vec<u8>>,
     next_until: Option<Instant>,
-    // the index slot didn't open, not tried or logged again till a restart
-    index_slot_broken: bool,
+    // the index slot didn't open, or only at an older epoch (revoked): not tried or logged again till a restart
+    skip_index_slot: bool,
 }
 
 // a request that stops: the CTAP status, or the socket's error text
@@ -162,7 +163,7 @@ impl<P: Prompter> Daemon<P> {
             session: None,
             next: Vec::new(),
             next_until: None,
-            index_slot_broken: false,
+            skip_index_slot: false,
         }
     }
 
@@ -270,6 +271,18 @@ impl<P: Prompter> Daemon<P> {
             if self.index.keys().any(|(e, _)| *e == ep) {
                 return self.open_for(None, session);
             }
+            // a revoked or suspended device: its slot still opens, just never at the new epoch. an active one is only
+            // waiting for the new seals to sync, so it tries again
+            let me = o.vault.device();
+            let active = o
+                .vault
+                .table()
+                .devices
+                .iter()
+                .any(|d| d.id == me && d.state == DeviceState::Active);
+            if !active {
+                self.skip_index_slot = true;
+            }
         }
         Ok(o)
     }
@@ -285,7 +298,7 @@ impl<P: Prompter> Daemon<P> {
     }
 
     pub fn index_from_device(&mut self) {
-        if self.index_slot_broken {
+        if self.skip_index_slot {
             return;
         }
         match opening::open_index_slot(&self.root) {
@@ -293,8 +306,10 @@ impl<P: Prompter> Daemon<P> {
             Ok(Some(keys)) => self.index = kinds(&keys, KeyKind::Index),
             Ok(None) => {}
             Err(e) => {
-                eprintln!("tacitd: the index slot didn't open ({e}), the index waits for the PIN");
-                self.index_slot_broken = true;
+                eprintln!(
+                    "tacitd: the index slot didn't open ({e}), it isn't tried again till a restart"
+                );
+                self.skip_index_slot = true;
             }
         }
     }

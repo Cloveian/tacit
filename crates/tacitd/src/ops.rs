@@ -12,7 +12,7 @@ use tacitd::{device, hex, now};
 use zeroize::Zeroizing;
 
 use crate::prompt::Prompter;
-use crate::session::{Daemon, LIMIT, Stop};
+use crate::session::{Daemon, Stop, clean};
 
 // a login field from the socket: its name, the key it goes under, the value
 type Given = (&'static str, tacit_core::keys::KeyKind, Zeroizing<Vec<u8>>);
@@ -128,7 +128,8 @@ pub fn handle<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Valu
                 .unwrap_or_default()
                 .to_string()
         });
-    let got = run(d, req);
+    d.set_origin(crate::session::Origin::Socket);
+    let got = run(d, req, client);
     // status and log are asked all the time and open nothing
     if !matches!(op.as_str(), "status" | "log") {
         let outcome = got.as_ref().map_or_else(Stop::outcome, |_| "ok");
@@ -140,7 +141,7 @@ pub fn handle<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Valu
     }
 }
 
-fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
+fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Value, Stop> {
     let op = arg_text(req, "op")?;
     match op {
         "status" => {
@@ -195,9 +196,6 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
             }
             Ok(ok(vec![(text("items"), Value::Array(items))]))
         }
-        "get" | "totp" | "edit" | "rm" | "add" if !d.within_limit() => Err(Stop::Limited(format!(
-            "already {LIMIT} requests for secrets, sign-ins and new passkeys in the last minute, try again in a minute (the rate limit)"
-        ))),
         "get" | "totp" | "edit" | "rm" => {
             let name = arg_text(req, "name")?;
             let what = match op {
@@ -211,10 +209,44 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
             if op == "edit" && edits.is_empty() {
                 return Err(Stop::Said("nothing to change".into()));
             }
-            let desc = format!("{what} {name}? A program asked tacitd for it.");
+            // item found from the index first, so the prompt names what it gives away
+            let by_pin = d.for_index(
+                "Unlock Tacit to look an item up for a program.\n\nEnter your Tacit PIN.",
+            )?;
+            let (id, title_line) = {
+                let o = d.open_index(by_pin.as_ref())?;
+                let (id, r) = find(&o, name)?;
+                let (_, title, user) = title(&r);
+                let user = if user.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", clean(&user, 64))
+                };
+                (id, format!("{}{user}", clean(&title, 64)))
+            };
+            let changes = edits
+                .iter()
+                .map(|(n, _, _)| *n)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let desc = match op {
+                "edit" => format!(
+                    "{what} {title_line}: {changes}?\n\n{} asked tacitd to.",
+                    clean(client, 32)
+                ),
+                _ => format!(
+                    "{what} {title_line}?\n\n{} asked tacitd for it.",
+                    clean(client, 32)
+                ),
+            };
+            // a PIN just for the lookup isn't consent to what follows, that still gets its own prompt naming the item
+            drop(by_pin);
             let fresh = d.for_session(&desc)?;
             let mut o = d.open(fresh.as_ref())?;
-            let (id, r) = find(&o, name)?;
+            let r = o
+                .vault
+                .get(&id)?
+                .ok_or_else(|| Stop::Said(format!("{name} went away")))?;
             match op {
                 "get" => {
                     let mut fields = Vec::new();
@@ -277,7 +309,16 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
             {
                 return Err(Stop::Said("a login needs a title".into()));
             }
-            let fresh = d.for_session("Add a login? A program asked tacitd to.")?;
+            let title_of = fields
+                .iter()
+                .find(|(n, _, _)| *n == "title")
+                .map(|(_, _, v)| String::from_utf8_lossy(v).into_owned())
+                .unwrap_or_default();
+            let fresh = d.for_session(&format!(
+                "Add the login {}?\n\n{} asked tacitd to.",
+                clean(&title_of, 64),
+                clean(client, 32)
+            ))?;
             let mut o = d.open(fresh.as_ref())?;
             let mut id = [0u8; 16];
             SysRng.fill_bytes(&mut id);

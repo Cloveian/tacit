@@ -15,7 +15,7 @@ pub fn locks(line: &str) -> bool {
 }
 
 // `gdbus monitor` subscribes like any client, monitoring with busctl or dbus-monitor needs root. without gdbus, or when it dies, the session is dropped
-pub fn watch(jobs: Sender<Job>) {
+pub fn watch(jobs: Sender<Job>, cancel: crate::prompt::Cancel) {
     thread::spawn(move || {
         // said once till gdbus is back, every 5 s would fill the journal
         let mut said = false;
@@ -30,8 +30,12 @@ pub fn watch(jobs: Sender<Job>) {
                     if let Some(out) = c.stdout.take() {
                         for line in BufReader::new(out).lines().map_while(Result::ok) {
                             said = false;
-                            if locks(&line) && jobs.send(Job::Lock).is_err() {
-                                return;
+                            if locks(&line) {
+                                // the main thread may be inside a prompt, so that goes first, then the keys
+                                cancel.close_prompt();
+                                if jobs.send(Job::Lock).is_err() {
+                                    return;
+                                }
                             }
                         }
                     }

@@ -336,7 +336,7 @@ fn run(root: PathBuf) -> Res<()> {
     let path = socket_path()?;
     listen(&path, jobs.clone())?;
     let cancel = Cancel::default();
-    logind::watch(jobs.clone());
+    logind::watch(jobs.clone(), cancel.clone());
     link(uhid_path(), jobs, cancel.clone());
     eprintln!("tacitd: serving {} on {}", root.display(), path.display());
     let mut d = Daemon::new(root, Pinentry::from_env(cancel.clone()));
@@ -351,7 +351,10 @@ fn run(root: PathBuf) -> Res<()> {
             Ok(Job::Api(req, client, reply)) => {
                 let _ = reply.send(ops::handle(&mut d, &req, &client));
             }
-            Ok(Job::Lock) => d.drop_session(),
+            Ok(Job::Lock) => {
+                d.drop_session();
+                cancel.lock_done();
+            }
             Err(RecvTimeoutError::Timeout) => d.expire(),
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }

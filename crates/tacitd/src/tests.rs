@@ -500,7 +500,7 @@ fn a_browser_sign_in_over_the_limit_is_refused_before_any_prompt_and_logged() {
     let mut d = daemon("ctap-limit");
     d.prompt.pins.push_back(PIN);
     let (cred, _) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
-    while d.within_limit() {}
+    while d.within_limit(crate::session::Origin::Browser) {}
     // the script panics on a prompt nobody expected, so none comes
     assert_eq!(
         d.ctap(&get(
@@ -521,4 +521,38 @@ fn a_browser_sign_in_over_the_limit_is_refused_before_any_prompt_and_logged() {
         .collect();
     assert_eq!(outcomes, ["ok", "limited", "ok"]);
     let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn the_prompt_names_the_item_found_and_a_full_browser_budget_leaves_the_socket_alone() {
+    let mut d = daemon("named");
+    d.prompt.pins.push_back(PIN);
+    let fields = Value::Map(vec![
+        (text("title"), text("bank")),
+        (text("username"), text("me")),
+        (text("password"), text("hunter2")),
+    ]);
+    let added = handle(&mut d, &req("add", vec![(text("fields"), fields)]));
+    let id = field(ok(&added), "id").as_text().unwrap().to_string();
+    // the browsers used up theirs
+    while d.within_limit(crate::session::Origin::Browser) {}
+    // asked for by an ID prefix, the click still says which login it is and who asked
+    d.prompt.confirms.push_back(true);
+    ok(&handle(
+        &mut d,
+        &req("get", vec![(text("name"), text(&id[..6]))]),
+    ));
+    let asked = d.prompt.asked.last().unwrap();
+    assert!(
+        asked.contains("bank (me)") && asked.contains("test asked"),
+        "{asked}"
+    );
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn site_text_loses_its_control_characters_and_bidi_overrides_before_it_is_shown() {
+    use crate::session::clean;
+    assert_eq!(clean("a\u{1b}[2Jb\nc\u{202e}d", 64), "a[2Jbcd");
+    assert_eq!(clean("abcdef", 3), "abc…");
 }

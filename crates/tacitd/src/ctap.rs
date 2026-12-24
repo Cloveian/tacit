@@ -125,7 +125,15 @@ pub fn parse(msg: &[u8]) -> Result<Request, u8> {
             let user = get(&m, 3)
                 .and_then(Value::as_map)
                 .ok_or(MISSING_PARAMETER)?;
-            let s = |v: Option<&Value>| v.and_then(Value::as_text).unwrap_or_default().to_string();
+            // name and display name cut to 64 bytes like CTAP allows, so a site can't store pages of text
+            let s = |v: Option<&Value>| {
+                let t = v.and_then(Value::as_text).unwrap_or_default();
+                let mut end = t.len().min(64);
+                while !t.is_char_boundary(end) {
+                    end -= 1;
+                }
+                t.get(..end).unwrap_or_default().to_string()
+            };
             let params = get(&m, 4)
                 .and_then(Value::as_array)
                 .ok_or(MISSING_PARAMETER)?;
@@ -320,7 +328,7 @@ mod tests {
                     .collect(),
             )
         };
-        let req = |algs: &[i64]| {
+        let req = |algs: &[i64], name: &str| {
             let body = cbor(Value::Map(vec![
                 (int(1), Value::Bytes(vec![3; 32])),
                 (int(2), Value::Map(vec![(text("id"), text("example.com"))])),
@@ -328,7 +336,7 @@ mod tests {
                     int(3),
                     Value::Map(vec![
                         (text("id"), Value::Bytes(b"u1".to_vec())),
-                        (text("name"), text("alice")),
+                        (text("name"), text(name)),
                     ]),
                 ),
                 (int(4), params(algs)),
@@ -336,15 +344,20 @@ mod tests {
             ]));
             parse(&[&[0x01][..], &body].concat()).unwrap()
         };
-        let Request::MakeCredential(m) = req(&[-8, -7, -257]) else {
+        let Request::MakeCredential(m) = req(&[-8, -7, -257], "alice") else {
             panic!()
         };
         assert!(m.es256 && m.pin_probe);
         assert_eq!((m.username.as_str(), m.display.as_str()), ("alice", ""));
-        let Request::MakeCredential(m) = req(&[-8]) else {
+        let Request::MakeCredential(m) = req(&[-8], "alice") else {
             panic!()
         };
         assert!(!m.es256);
+        // 81 bytes, the 64-byte cut lands inside a 2-byte char and backs up to before it
+        let Request::MakeCredential(m) = req(&[-7], &format!("a{}", "é".repeat(40))) else {
+            panic!()
+        };
+        assert_eq!(m.username, format!("a{}", "é".repeat(31)));
     }
 
     #[test]

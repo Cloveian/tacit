@@ -327,6 +327,26 @@ pub fn hold(root: &Path) -> Res<fs::File> {
     if !dir(root).is_dir() {
         return Err("not a vault folder with a device in it (no local/)".into());
     }
+    // the device's own files, the request log and the counters are nobody else's to read, checked on every open
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let local = dir(root);
+        let m = fs::metadata(&local)?;
+        if m.permissions().mode() & 0o077 != 0 {
+            if let Err(e) = fs::set_permissions(&local, fs::Permissions::from_mode(0o700)) {
+                // SAFETY: geteuid has no preconditions
+                if m.uid() != unsafe { libc::geteuid() } {
+                    return Err(format!(
+                        "{} belongs to another user, who can change this device's files",
+                        local.display()
+                    )
+                    .into());
+                }
+                // a filesystem with no modes (FAT, some FUSE mounts), nothing on it is private anyway
+                eprintln!("!! couldn't make {} private: {e}", local.display());
+            }
+        }
+    }
     let f = fs::OpenOptions::new()
         .create(true)
         .truncate(false)

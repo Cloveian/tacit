@@ -19,8 +19,8 @@ const CAP: Duration = Duration::from_secs(60 * 60);
 // CTAP 2.1, 6.3
 const NEXT_WITHIN: Duration = Duration::from_secs(30);
 const TRIES: usize = 3;
-// get, totp, add, edit and rm on the socket plus browser sign-ins and new passkeys, together in any minute. probably enough for a person, but not sure (todo)
-pub const LIMIT: usize = 20;
+// prompts in any minute, the socket and the browsers each their own. probably enough for a person, but not sure (todo)
+const LIMIT: usize = 20;
 const LIMIT_WINDOW: Duration = Duration::from_secs(60);
 // chromium's relying party when all it wants is a touch
 const DUMMY: &str = ".dummy";
@@ -40,6 +40,13 @@ pub struct Fresh {
     sign: Secret<32>,
 }
 
+// where a request came from: a browser through the virtual key, or a program on the socket
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Browser,
+    Socket,
+}
+
 pub struct Daemon<P> {
     pub root: PathBuf,
     pub prompt: P,
@@ -47,8 +54,10 @@ pub struct Daemon<P> {
     session: Option<Held>,
     next: Vec<Vec<u8>>,
     next_until: Option<Instant>,
-    // when the last LIMIT of those came in
-    recent: std::collections::VecDeque<Instant>,
+    // which budget a prompt counts against, and when each one's prompts opened (the rate limit)
+    origin: Origin,
+    recent_browser: std::collections::VecDeque<Instant>,
+    recent_socket: std::collections::VecDeque<Instant>,
     // the index slot didn't open, or only at an older epoch (revoked): not tried or logged again till a restart
     skip_index_slot: bool,
 }
@@ -109,6 +118,16 @@ impl Stop {
             Stop::Status(s) => format!("stopped ({s:#04x})"),
         }
     }
+}
+
+// site or program text for a prompt or the log, minus control chars (a newline faking a second line, a terminal escape) and bidi overrides
+pub fn clean(s: &str, max: usize) -> String {
+    let mut kept = s.chars().filter(|c| !c.is_control() && !tacitd::bidi(*c));
+    let mut out: String = kept.by_ref().take(max).collect();
+    if kept.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 fn kinds(keys: &Keys, kind: KeyKind) -> Keys {
@@ -193,7 +212,9 @@ impl<P: Prompter> Daemon<P> {
             next: Vec::new(),
             next_until: None,
             skip_index_slot: false,
-            recent: std::collections::VecDeque::new(),
+            origin: Origin::Socket,
+            recent_browser: std::collections::VecDeque::new(),
+            recent_socket: std::collections::VecDeque::new(),
         }
     }
 
@@ -241,12 +262,29 @@ impl<P: Prompter> Daemon<P> {
     }
 
     pub fn confirm(&mut self, desc: &str) -> Result<(), Stop> {
+        self.may_prompt()?;
         let s = self.prompt.confirm(desc);
         self.said(s)
     }
 
+    // right before any prompt, counted against its origin's budget and refused once that's full
+    fn may_prompt(&mut self) -> Result<(), Stop> {
+        if self.within_limit(self.origin) {
+            Ok(())
+        } else {
+            Err(Stop::Limited(format!(
+                "already {LIMIT} prompts in the last minute from {}, try again in a minute (the rate limit)",
+                match self.origin {
+                    Origin::Browser => "the browsers",
+                    Origin::Socket => "programs on the socket",
+                }
+            )))
+        }
+    }
+
     // the PIN, up to three tries. it opens the slot again, so it is an unlock too and restarts both timeouts
     pub fn ask_pin(&mut self, desc: &str) -> Result<Fresh, Stop> {
+        self.may_prompt()?;
         let mut error: Option<String> = None;
         for _ in 0..TRIES {
             let pin = self.prompt.pin(desc, error.as_deref());
@@ -372,16 +410,9 @@ impl<P: Prompter> Daemon<P> {
             Request::Reset => Some(("reset", String::new())),
             _ => None,
         };
-        // same limit as secrets on the socket, any program running as you can talk to the virtual key too
-        let limited = match &req {
-            Request::MakeCredential(m) => m.rp != DUMMY,
-            Request::GetAssertion(g) => g.up,
-            _ => false,
-        };
+        // any program running as you can talk to the virtual key too, so its prompts are limited like the socket's
+        self.origin = Origin::Browser;
         let got = match req {
-            _ if limited && !self.within_limit() => Err(Stop::Limited(
-                "over the rate limit for sign-ins and new passkeys".into(),
-            )),
             Request::GetInfo => Ok(ctap::info(&passkey::AAGUID)),
             Request::MakeCredential(m) => self.make_credential(&m),
             Request::GetAssertion(g) => self.get_assertion(&g),
@@ -425,21 +456,28 @@ impl<P: Prompter> Daemon<P> {
         }
     }
 
-    // counts the request when it's under LIMIT in the last minute, a refused one doesn't count
-    pub fn within_limit(&mut self) -> bool {
+    // counts one when it's under LIMIT in the last minute, a refused one doesn't count
+    pub fn within_limit(&mut self, from: Origin) -> bool {
         let now = Instant::now();
-        while self
-            .recent
+        let recent = match from {
+            Origin::Browser => &mut self.recent_browser,
+            Origin::Socket => &mut self.recent_socket,
+        };
+        while recent
             .front()
             .is_some_and(|t| now.duration_since(*t) >= LIMIT_WINDOW)
         {
-            self.recent.pop_front();
+            recent.pop_front();
         }
-        if self.recent.len() >= LIMIT {
+        if recent.len() >= LIMIT {
             return false;
         }
-        self.recent.push_back(now);
+        recent.push_back(now);
         true
+    }
+
+    pub fn set_origin(&mut self, from: Origin) {
+        self.origin = from;
     }
 
     fn make_credential(&mut self, m: &ctap::MakeCredential) -> Result<Vec<u8>, Stop> {
@@ -470,15 +508,15 @@ impl<P: Prompter> Daemon<P> {
             if excluded(&o)? {
                 self.confirm(&format!(
                     "{} already has a passkey in Tacit for this account. Tell the site so?",
-                    m.rp
+                    clean(&m.rp, 253)
                 ))?;
                 return Err(Stop::Status(ctap::CREDENTIAL_EXCLUDED));
             }
         }
         let fresh = self.ask_pin(&format!(
             "Make a passkey for {} as {}?\n\nThe site's name comes from the browser's request. Enter your Tacit PIN.",
-            m.rp,
-            if m.username.is_empty() { "(no name)" } else { &m.username }
+            clean(&m.rp, 253),
+            if m.username.is_empty() { "(no name)".into() } else { clean(&m.username, 64) }
         ))?;
         let mut o = self.open(Some(&fresh))?;
         if excluded(&o)? {
@@ -505,7 +543,7 @@ impl<P: Prompter> Daemon<P> {
         }
         let mut fresh = self.for_index(&format!(
             "Unlock Tacit to sign in to {}.\n\nThe site's name comes from the browser's request. Enter your Tacit PIN.",
-            g.rp
+            clean(&g.rp, 253)
         ))?;
         // a silent check only reads the index, so it never keeps the session going
         let o = if g.up {
@@ -539,16 +577,16 @@ impl<P: Prompter> Daemon<P> {
         let what = match found.as_slice() {
             [one] => format!(
                 "Sign in to {} as {}?",
-                g.rp,
+                clean(&g.rp, 253),
                 if one.passkey.username.is_empty() {
-                    "(no name)"
+                    "(no name)".into()
                 } else {
-                    &one.passkey.username
+                    clean(&one.passkey.username, 64)
                 }
             ),
             many => format!(
                 "Sign in to {}? The browser asks which of {} passkeys next.",
-                g.rp,
+                clean(&g.rp, 253),
                 many.len()
             ),
         };

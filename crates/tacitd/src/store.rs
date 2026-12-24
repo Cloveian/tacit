@@ -70,15 +70,13 @@ fn files(dir: &Path) -> Res<Vec<PathBuf>> {
         .collect())
 }
 
-// a file is named by the hash of its bytes, so a different one under that name is damage
-// a synced file, read the way a carrier can't abuse: not through a link (one to /dev/zero would never end) and never past
-// the 1 MiB an object can be, so a planted huge file costs one bounded read
+// a synced file, read so a carrier can't wedge tacitd: no links (one to /dev/zero never ends), nonblocking (a fifo hangs the open), at most 1 MiB
 pub fn read_synced(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !f.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
@@ -92,6 +90,7 @@ pub fn read_synced(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// a file is named by the hash of its bytes, so a *dih*ferent one under that name is damage
 fn read_named(path: &Path, hash_in_name: &str) -> Res<Vec<u8>> {
     let bytes = read_synced(path)?;
     if hex(&name(&bytes)) != hash_in_name {
@@ -100,8 +99,7 @@ fn read_named(path: &Path, hash_in_name: &str) -> Res<Vec<u8>> {
     Ok(bytes)
 }
 
-// a warning once per process for each key. grows with the distinct problems seen (a long-lived daemon would want a bound)
-// bounded, so a carrier planting new junk names can't grow it for as long as tacitd runs
+// a warning once per process for each key. capped, or a carrier planting new junk names grows it for as long as tacitd runs
 pub fn say_once(key: &str, msg: &str) {
     const MAX: usize = 1000;
     static SAID: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
@@ -127,10 +125,10 @@ fn read_object<T>(
         Ok(b) => b,
         // gone between the listing and the read
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        // a link (ELOOP under O_NOFOLLOW), a directory, a device or a file too big to be an object: the carrier's, skipped
-        // like any damaged one. anything else (permission denied) still surfaces
+        // a link (ELOOP), a socket (ENXIO), a directory, fifo, device or file over 1 MiB is the carrier's, skipped like a damaged one
         Err(e)
-            if e.raw_os_error() == Some(libc::ELOOP) || e.kind() == std::io::ErrorKind::Other =>
+            if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENXIO))
+                || e.kind() == std::io::ErrorKind::Other =>
         {
             say_once(
                 &path.display().to_string(),
@@ -466,8 +464,13 @@ pub fn drop_manifests_except(root: &Path, keep: &[ObjectId]) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use tacit_core::secret::Secret;
+    use tacit_core::table::{Device, DeviceState};
+    use tacit_core::tablesig::public_key;
+
     #[test]
-    fn a_link_or_a_file_too_big_is_never_read_through() {
+    fn a_link_a_fifo_a_socket_or_a_file_too_big_is_never_read_through() {
         let d = std::env::temp_dir().join(format!("tacitd-synced-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
@@ -480,15 +483,23 @@ mod tests {
         big.set_len(tacit_core::cbor::MAX_OBJECT as u64 + 1)
             .unwrap();
         assert!(read_synced(&d.join("big")).is_err());
+        let fifo =
+            std::ffi::CString::new(d.join("fifo").into_os_string().into_encoded_bytes()).unwrap();
+        // SAFETY: a valid C string and a mode
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            read_synced(&d.join("fifo")).unwrap_err().kind(),
+            std::io::ErrorKind::Other
+        );
+        let _sock = std::os::unix::net::UnixListener::bind(d.join("sock")).unwrap();
+        assert_eq!(
+            read_synced(&d.join("sock")).unwrap_err().raw_os_error(),
+            Some(libc::ENXIO)
+        );
         fs::write(d.join("small"), b"ok").unwrap();
         assert_eq!(read_synced(&d.join("small")).unwrap(), b"ok");
         let _ = fs::remove_dir_all(&d);
     }
-
-    use super::*;
-    use tacit_core::secret::Secret;
-    use tacit_core::table::{Device, DeviceState};
-    use tacit_core::tablesig::public_key;
 
     #[test]
     fn a_copy_of_one_devices_summary_in_anothers_folder_costs_neither_its_newest() {

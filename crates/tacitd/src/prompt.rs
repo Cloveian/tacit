@@ -29,6 +29,8 @@ struct CancelState {
     running: u64,
     cancelled: u64,
     child: Option<Child>,
+    // between close_prompt and lock_done
+    locked: bool,
 }
 
 impl Cancel {
@@ -57,6 +59,24 @@ impl Cancel {
         if let Some(c) = st.child.as_mut() {
             let _ = c.kill();
         }
+    }
+
+    // screen lock or sleep. the pinentry that's up goes and none opens till lock_done, so a click can't be answered after the lock with the old session. its request ends as a no
+    pub fn close_prompt(&self) {
+        let mut st = self.state();
+        st.locked = true;
+        if let Some(c) = st.child.as_mut() {
+            let _ = c.kill();
+        }
+    }
+
+    // the session is gone for that lock, prompts open again
+    pub fn lock_done(&self) {
+        self.state().locked = false;
+    }
+
+    fn is_locked(&self) -> bool {
+        self.state().locked
     }
 
     // a pinentry is up for this request, and not for one it waits behind
@@ -102,6 +122,9 @@ impl Pinentry {
         if self.cancel.is_cancelled() {
             return Said::Cancelled;
         }
+        if self.cancel.is_locked() {
+            return Said::No;
+        }
         let spawn = || {
             let mut cmd = Command::new(&self.program);
             cmd.stdin(Stdio::piped())
@@ -133,6 +156,11 @@ impl Pinentry {
         if self.cancel.hold(child) {
             self.cancel.release();
             return Said::Cancelled;
+        }
+        // a lock between the check above and the hold, close_prompt had nothing to kill
+        if self.cancel.is_locked() {
+            self.cancel.release();
+            return Said::No;
         }
         let got = talk(input, output, setup, command);
         self.cancel.release();
@@ -351,6 +379,21 @@ mod tests {
         assert!(!cancel.prompting(browser));
         cancel.release();
         assert!(!cancel.prompting(socket));
+    }
+
+    #[test]
+    fn a_lock_stops_prompts_till_the_main_thread_has_dropped_the_session() {
+        let d = dir();
+        let cancel = Cancel::default();
+        let mut p = Pinentry {
+            program: fake(&d, "1", true),
+            cancel: cancel.clone(),
+        };
+        cancel.close_prompt();
+        assert!(matches!(p.confirm("Show bank?"), Said::No));
+        assert!(matches!(p.pin("Show bank?", None), Said::No));
+        cancel.lock_done();
+        assert!(matches!(p.confirm("Show bank?"), Said::Yes(())));
     }
 
     #[test]

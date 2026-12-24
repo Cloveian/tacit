@@ -21,7 +21,11 @@ fn path(root: &Path) -> std::path::PathBuf {
 
 // a client name or an outcome never has a space, so a line always splits into six
 fn word(s: &str) -> String {
-    let w: String = s.chars().filter(|c| !c.is_whitespace()).take(32).collect();
+    let w: String = s
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .take(32)
+        .collect();
     if w.is_empty() { "-".into() } else { w }
 }
 
@@ -35,6 +39,8 @@ pub fn note(
     detail: &str,
 ) -> Res<()> {
     let (request, client, outcome) = (word(request), word(client), word(outcome));
+    // a program can name an item anything, this caps what one line adds to the file
+    let detail = crate::session::clean(detail, 256);
     let said = reqlog::Line {
         time: now(),
         request: &request,
@@ -48,7 +54,7 @@ pub fn note(
     let (epoch, sealed) = match newest {
         Some(((ep, _), key)) if !detail.is_empty() => (
             *ep,
-            hex(&reqlog::seal(vault, *ep, key, &said, detail, &mut SysRng)?),
+            hex(&reqlog::seal(vault, *ep, key, &said, &detail, &mut SysRng)?),
         ),
         _ => (0, "-".into()),
     };

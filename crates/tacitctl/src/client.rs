@@ -41,6 +41,19 @@ fn shown<'a>(m: &'a [(Value, Value)], name: &str) -> &'a str {
     field(m, name).and_then(Value::as_text).unwrap_or_default()
 }
 
+// site or program text made safe for a terminal: a control char (an escape that rewrites the screen or sets the clipbaord) or bidi override shows as its code
+fn safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || tacitd::bidi(c) {
+                format!("\\u{{{:x}}}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
@@ -93,7 +106,11 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
             rows.sort();
             for (title, user, id, kind) in &rows {
                 let mark = if kind == "passkey" { " (passkey)" } else { "" };
-                println!("{id}  {:<24} {user}", format!("{title}{mark}"));
+                println!(
+                    "{id}  {:<24} {}",
+                    safe(&format!("{title}{mark}")),
+                    safe(user)
+                );
             }
             println!(
                 "{} item{}",
@@ -128,7 +145,7 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
                     "totp" => code_line(v)?,
                     _ => v.to_string(),
                 };
-                println!("{k:<9} {v}");
+                println!("{k:<9} {}", safe(&v));
             }
             for c in field(&r, "conflicts")
                 .and_then(Value::as_array)
@@ -190,14 +207,14 @@ pub fn control(cmd: &str) -> Res<()> {
                 _ => format!("{} days ago", ago / 86400),
             };
             let detail = match field(l, "detail") {
-                Some(Value::Text(d)) => d.clone(),
+                Some(Value::Text(d)) => safe(d),
                 _ => "(sealed, can't open it)".into(),
             };
             println!(
                 "{when:<12} {:<8} {:<14} {:<9} {detail}",
-                shown(l, "request"),
-                shown(l, "client"),
-                shown(l, "outcome")
+                safe(shown(l, "request")),
+                safe(shown(l, "client")),
+                safe(shown(l, "outcome"))
             );
         }
         return Ok(());

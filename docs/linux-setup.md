@@ -2,7 +2,7 @@
 
 How to set up `tacitd`, its virtual security key and `tacitctl` on a Linux desktop, and a second computer next to it. [The spec for `tacitd`](spec/tacitd.md) says exactly what each piece does.
 
-Tacit is unaudited. Add its passkeys next to the ways you already sign in to a site, never instead of them, and keep the vault's recovery keys and password somewhere safe before you put anything real in it.
+Tacit is unaudited, and for now it's for a computer one person logs in to: another user at the same seat (fast user switching) would get the virtual key and the TPM while their session is the active one. Add its passkeys next to the ways you already sign in to a site, never instead of them, and keep the vault's recovery keys and password somewhere safe before you put anything real in it.
 
 ## What it needs
 

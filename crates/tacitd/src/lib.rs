@@ -43,6 +43,11 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+// a bidi override, isolate or mark, which reorders how the text around it shows
+pub fn bidi(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}')
+}
+
 // the device files are written, the vault objects wait for write_vault (a key not confirmed keeps nothing)
 pub fn make_vault(
     root: &Path,

@@ -326,6 +326,63 @@ mod demo {
     }
 
     #[test]
+    fn a_new_computer_joins_in_the_synced_folder_and_both_see_each_others_logins() {
+        let (a, b) = (dir("join-a"), dir("join-b"));
+        let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
+        let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(init.ok, "{}", init.err);
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        assert!(run(&["add", da, "--title", "wifi", "--password", "one"], &pa).ok);
+
+        // what Syncthing would bring over: the objects, never local/
+        std::fs::create_dir_all(&b).unwrap();
+        assert!(run(&["sync", da, db], &[]).ok);
+        assert!(!b.join("local").exists());
+        let join = |password: &str| {
+            run(
+                &["join", db],
+                &[
+                    ("TACIT_PASSWORD", password),
+                    ("TACIT_RECOVERY_1", &k1),
+                    ("TACIT_RECOVERY_2", &k2),
+                    ("TACIT_NEW_PIN", "1357"),
+                ],
+            )
+        };
+        let wrong = join("wrong horse");
+        assert!(
+            wrong.err.contains("don't open this vault") && !b.join("local").exists(),
+            "{}",
+            wrong.err
+        );
+        let done = join(PASSWORD);
+        assert!(done.ok, "{}", done.err);
+        assert!(b.join("local/index.key").exists());
+        // a second join on the same folder is refused, the device it has stays
+        let key = std::fs::read(b.join("local/device.key")).unwrap();
+        let again = join(PASSWORD);
+        assert!(
+            !again.ok && again.err.contains("already has a device"),
+            "{}",
+            again.err
+        );
+        assert_eq!(std::fs::read(b.join("local/device.key")).unwrap(), key);
+
+        // the joined folder is a device: its own PIN opens it, and writes go both ways through a sync
+        assert!(run(&["list", db], &pb).out.contains("wifi"));
+        assert!(run(&["add", db, "--title", "mail"], &pb).ok);
+        assert!(run(&["sync", da, db], &[]).ok);
+        assert!(run(&["list", da], &pa).out.contains("mail"));
+        for d in [&a, &b] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
     fn a_revoked_device_reads_what_it_had_and_nothing_after_and_a_commit_retires_it() {
         let (a, b) = (dir("rev-a"), dir("rev-b"));
         let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());

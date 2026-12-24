@@ -41,7 +41,7 @@ A socket request names in its prompt the item it resolved from the index (its ti
 
 ## Socket API
 
-`$XDG_RUNTIME_DIR/tacit/tacitd.sock`, in a directory made with mode `0700`. A client whose `SO_PEERCRED` user isn't the one `tacitd` runs as is closed straight away.
+`$XDG_RUNTIME_DIR/tacit/tacitd.sock`, in a directory made with mode `0700`. A client whose `SO_PEERCRED` user isn't the one `tacitd` runs as is closed straight away. `tacitctl` checks the other way too, and won't send anything to a socket whose `SO_PEERCRED` user isn't you.
 
 Each message is a 4-byte big-endian length, then that many bytes of CBOR (part 1's encoding): a request map, then the reply map. A connection can carry several in turn. A message over 1 MiB closes the connection.
 

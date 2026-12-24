@@ -58,6 +58,15 @@ fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
+// logins only go to a tacitd running as you, whatever a wrongly set XDG_RUNTIME_DIR points at
+fn mine(s: &UnixStream) -> Res<()> {
+    if tacitd::peer(s).is_some_and(|c| c.uid == tacitd::my_uid()) {
+        Ok(())
+    } else {
+        Err("what answers on the tacitd socket isn't running as you".into())
+    }
+}
+
 // the socket, if a tacitd is up and serving this folder's vault as this device
 pub fn tacitd_for(root: &Path) -> Res<Option<UnixStream>> {
     let Ok((vault, me)) = device::ids(root) else {
@@ -70,6 +79,7 @@ pub fn tacitd_for(root: &Path) -> Res<Option<UnixStream>> {
     let Ok(mut s) = UnixStream::connect(path) else {
         return Ok(None);
     };
+    mine(&s)?;
     let st = call(&mut s, "status", vec![])?;
     let same = shown(&st, "vault") == hex(&vault) && shown(&st, "device") == hex(&me);
     Ok(same.then_some(s))
@@ -187,6 +197,7 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
 // `tacitctl status`, `lock` and `log`: about the running tacitd, whatever folder it serves
 pub fn control(cmd: &str) -> Res<()> {
     let mut s = UnixStream::connect(tacitd::socket_path()?).map_err(|_| "tacitd isn't running")?;
+    mine(&s)?;
     let r = call(&mut s, cmd, vec![])?;
     if cmd == "log" {
         let now = crate::now();

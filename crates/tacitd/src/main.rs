@@ -10,7 +10,6 @@ mod session;
 mod tests;
 
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -37,26 +36,6 @@ enum Job {
     Api(Value, String, Sender<Value>),
     // the screen locked or the machine is going to sleep
     Lock,
-}
-
-fn peer(s: &UnixStream) -> Option<libc::ucred> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: cred and len are valid for the call and sized for SO_PEERCRED
-    let r = unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &raw mut len,
-        )
-    };
-    (r == 0).then_some(cred)
 }
 
 // what the other end of the socket calls itself, for the request log. a program can name itself anything, so it's a hint
@@ -87,13 +66,8 @@ pub fn ends_with_tacitd(cmd: &mut std::process::Command) -> &mut std::process::C
     }
 }
 
-fn my_uid() -> u32 {
-    // SAFETY: getuid has no preconditions
-    unsafe { libc::getuid() }
-}
-
 fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
-    let Some(cred) = peer(&s).filter(|c| c.uid == my_uid()) else {
+    let Some(cred) = tacitd::peer(&s).filter(|c| c.uid == tacitd::my_uid()) else {
         return Ok(());
     };
     let name = comm(cred.pid);

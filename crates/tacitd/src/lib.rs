@@ -88,3 +88,30 @@ pub fn socket_path() -> Res<std::path::PathBuf> {
     let run = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR isn't set")?;
     Ok(Path::new(&run).join("tacit").join("tacitd.sock"))
 }
+
+// who is on the other end of a unix socket (SO_PEERCRED)
+pub fn peer(s: &std::os::unix::net::UnixStream) -> Option<libc::ucred> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: cred and len are valid for the call and sized for SO_PEERCRED
+    let r = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    (r == 0).then_some(cred)
+}
+
+pub fn my_uid() -> u32 {
+    // SAFETY: getuid has no preconditions
+    unsafe { libc::getuid() }
+}

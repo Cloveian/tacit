@@ -1,36 +1,38 @@
 // prompts go to stderr so stdout stays clean for export
 use std::io::{self, IsTerminal, Read, Write};
+use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
 
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 // 24 recovery words fit in under 250
 const LINE_MAX: usize = 1024;
 
-// a byte at a time through a fresh unbuffered handle into a buffer that never grows: stdin's own BufReader, or a
+// a byte at a time through an unbuffered handle into a buffer that never grows: stdin's own BufReader, or a
 // String that reallocates, would keep a copy of a password nobody wipes
 fn line(prompt: &str) -> io::Result<Zeroizing<String>> {
     eprint!("{prompt}");
     io::stderr().flush()?;
-    let mut input = std::fs::File::open("/dev/stdin")?;
+    // a dup of fd 0, /dev/stdin would open a `< file` again at its start
+    let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut buf = Zeroizing::new(Vec::with_capacity(LINE_MAX));
-    let mut byte = [0u8; 1];
+    let mut byte = Zeroizing::new([0u8; 1]);
     loop {
-        if input.read(&mut byte)? == 0 {
+        if input.read(&mut *byte)? == 0 {
             if buf.is_empty() {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "no input"));
             }
             break;
         }
-        if byte[0] == b'\n' {
+        let [b] = *byte;
+        if b == b'\n' {
             break;
         }
         if buf.len() == LINE_MAX {
             return Err(io::Error::other(format!("a line over {LINE_MAX} bytes")));
         }
-        buf.push(byte[0]);
+        buf.push(b);
     }
-    byte.zeroize();
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }

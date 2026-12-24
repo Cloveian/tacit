@@ -8,7 +8,8 @@ mod sim;
 mod term;
 
 pub use tacitd::{
-    Res, device, first, hex, label, make_vault, now, opening, rng, store, unhex, write_vault,
+    Res, device, first, hex, is_passkey, label, make_vault, now, opening, rng, store, unhex,
+    write_vault,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -561,12 +562,11 @@ pub(crate) fn shown_fields() -> impl Iterator<Item = &'static str> {
         .chain(["rp", "display", "cred", "user"])
 }
 
-fn show(o: &Opts) -> Res<()> {
-    let open = open_device(&o.dir()?)?;
-    let (id, r) = find(&open.vault, o.name()?)?;
-    println!("id:       {}", hex(&id));
-    let passkey = Passkey::from_fields(&r.fields).is_some();
-    for name in shown_fields() {
+// the lines get prints for an item
+fn field_lines(r: &Record, show_password: bool) -> Res<Vec<Zeroizing<String>>> {
+    let passkey = is_passkey(r);
+    let mut out = Vec::new();
+    for name in shown_fields().filter(|n| tacitd::shown(r, n)) {
         for f in r.fields.iter().filter(|f| f.name == name) {
             let text = Zeroizing::new(if passkey && (name == "cred" || name == "user") {
                 hex(&f.plain)
@@ -574,13 +574,23 @@ fn show(o: &Opts) -> Res<()> {
                 String::from_utf8_lossy(&f.plain).into_owned()
             });
             let shown = Zeroizing::new(match name {
-                "password" if !o.switches.contains("show") => "********  (--show to print)".into(),
+                "password" if !show_password => "********  (--show to print)".into(),
                 "totp" => code_line(&text)?,
                 // a passkey's names come from the site
                 _ => client::safe(&text),
             });
-            println!("{name:<9} {}", *shown);
+            out.push(Zeroizing::new(format!("{name:<9} {}", *shown)));
         }
+    }
+    Ok(out)
+}
+
+fn show(o: &Opts) -> Res<()> {
+    let open = open_device(&o.dir()?)?;
+    let (id, r) = find(&open.vault, o.name()?)?;
+    println!("id:       {}", hex(&id));
+    for l in field_lines(&r, o.switches.contains("show"))? {
+        println!("{}", *l);
     }
     for c in &r.conflicts {
         println!("!! {c} has concurrent values, write one over them");
@@ -774,6 +784,54 @@ mod tests {
             unreadable: Vec::new(),
             reused: Vec::new(),
         }
+    }
+
+    #[test]
+    fn get_shows_a_passkeys_names_escaped_its_ids_as_hex_and_never_its_key_or_unknown_fields() {
+        let lines = |r: &Record, show: bool| -> Vec<String> {
+            field_lines(r, show)
+                .unwrap()
+                .iter()
+                .map(|l| l.to_string())
+                .collect()
+        };
+        let passkey = record(
+            &[
+                ("rp", b"example.com"),
+                ("cred", &[0xab; 16]),
+                ("user", b"u1"),
+                ("username", b"al\x1b[2Jice"),
+                ("key", &[1; 32]),
+                ("col\x1bour", b"blue"),
+                ("notes", b"a login field"),
+            ],
+            &[],
+        );
+        let got = lines(&passkey, false);
+        assert_eq!(got[0], "username  al\\u{1b}[2Jice");
+        assert_eq!(got[1], "rp        example.com");
+        assert_eq!(got[2], format!("cred      {}", "ab".repeat(16)));
+        assert_eq!(got[3], "user      7531");
+        assert_eq!(got.len(), 4);
+        // still a passkey with its rp conflicted
+        let two = record(
+            &[
+                ("rp", b"a.example"),
+                ("rp", b"b.example"),
+                ("cred", &[0xab; 16]),
+            ],
+            &["rp"],
+        );
+        assert_eq!(
+            lines(&two, false)[..2],
+            ["rp        a.example", "rp        b.example"]
+        );
+        let login = record(
+            &[("title", b"bank"), ("password", b"hunter2"), ("rp", b"x")],
+            &[],
+        );
+        assert!(lines(&login, false)[1].contains("********"));
+        assert_eq!(lines(&login, true), ["title     bank", "password  hunter2"]);
     }
 
     #[test]

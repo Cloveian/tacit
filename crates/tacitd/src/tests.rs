@@ -746,8 +746,7 @@ fn an_export_needs_the_password_and_both_keys_then_a_fresh_pin() {
     let _ = std::fs::remove_dir_all(&d.root);
 }
 
-// the relay between tacit-uhid and the core loop, fed what a program holding the hidraw node could send: it keeps
-// going and still answers an INIT sent after it all
+// the relay between tacit-uhid and the core loop, fed what a program holding the hidraw node could send
 #[test]
 fn junk_on_the_virtual_key_never_stops_the_relay_and_it_still_answers_after() {
     use crate::hid::{self, frames};
@@ -759,7 +758,7 @@ fn junk_on_the_virtual_key_never_stops_the_relay_and_it_still_answers_after() {
     let (jobs, rx) = mpsc::channel();
     let cancel = crate::prompt::Cancel::default();
     let relay = std::thread::spawn(move || crate::relay(&mut theirs, &jobs, &cancel).is_ok());
-    // the core loop, answering every CTAP request at once
+    // stand-in core loop, every CTAP request answered at once
     std::thread::spawn(move || {
         for job in rx {
             if let crate::Job::Ctap(_, _, reply) = job {
@@ -793,7 +792,7 @@ fn junk_on_the_virtual_key_never_stops_the_relay_and_it_still_answers_after() {
         }
         ours.write_all(&r).unwrap();
     }
-    // a half message left by the junk holds its channel at most 500 ms, an INIT gets through regardless
+    // INIT gets past whatever half message the junk left
     let nonce = [0x5a; 8];
     ours.write_all(&frames(hid::BROADCAST, hid::INIT, &nonce)[0])
         .unwrap();
@@ -801,7 +800,13 @@ fn junk_on_the_virtual_key_never_stops_the_relay_and_it_still_answers_after() {
     let answered = loop {
         let left = until.saturating_duration_since(std::time::Instant::now());
         match out.recv_timeout(left) {
-            Ok(r) if r[..5] == [0xff, 0xff, 0xff, 0xff, 0x86] && r[7..15] == nonce => break true,
+            Ok(r)
+                if r[..4] == hid::BROADCAST.to_be_bytes()
+                    && r[4] == hid::INIT | 0x80
+                    && r[7..15] == nonce =>
+            {
+                break true;
+            }
             Ok(_) => {}
             Err(_) => break false,
         }
@@ -809,4 +814,29 @@ fn junk_on_the_virtual_key_never_stops_the_relay_and_it_still_answers_after() {
     assert!(answered, "no INIT answer after the junk");
     ours.shutdown(std::net::Shutdown::Both).unwrap();
     assert!(relay.join().unwrap(), "the relay ended with an error");
+}
+
+#[test]
+fn get_leaves_out_a_field_only_a_newer_version_knows() {
+    use tacit_core::keys::KeyKind;
+    let mut d = daemon("unknown");
+    d.prompt.pins.push_back(PIN);
+    let fresh = d.ask_pin("test").ok().unwrap();
+    let mut o = d.open(Some(&fresh)).ok().unwrap();
+    let fields: [(&str, KeyKind, &[u8]); 3] = [
+        ("title", KeyKind::Index, b"bank"),
+        ("password", KeyKind::Session, b"hunter2"),
+        ("colour", KeyKind::Session, b"blue"),
+    ];
+    let e = o
+        .vault
+        .put([4; 16], &fields, &mut tacitd::rng::SysRng)
+        .unwrap();
+    tacitd::opening::save(&o, &e).unwrap();
+    d.prompt.confirms.push_back(true);
+    let got = handle(&mut d, &req("get", vec![(text("name"), text("bank"))]));
+    let f = field(ok(&got), "fields").as_map().unwrap();
+    assert_eq!(field(f, "password"), &text("hunter2"));
+    assert!(f.iter().all(|(k, _)| k != &text("colour")));
+    let _ = std::fs::remove_dir_all(&d.root);
 }

@@ -4,14 +4,13 @@ use rand_core::Rng;
 use tacit_core::cbor;
 use tacit_core::entry::EntryId;
 use tacit_core::login::FIELDS;
-use tacit_core::passkey::Passkey;
 use tacit_core::secret::Secret;
 use tacit_core::totp;
 use tacit_core::vault::Record;
 use tacitd::opening::{Open, recovered_chain, save};
 use tacitd::rng::SysRng;
 use tacitd::wire;
-use tacitd::{device, hex, label, now};
+use tacitd::{device, hex, is_passkey, label, now, shown};
 use zeroize::Zeroizing;
 
 use crate::prompt::Prompter;
@@ -234,9 +233,9 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
             match op {
                 "get" => {
                     let mut fields = Vec::new();
-                    let passkey = Passkey::from_fields(&r.fields).is_some();
+                    let passkey = is_passkey(&r);
                     for f in &r.fields {
-                        if f.name == "key"
+                        if !shown(&r, &f.name)
                             || fields
                                 .iter()
                                 .any(|(k, _): &(Value, Value)| k.as_text() == Some(&f.name))
@@ -276,7 +275,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
                     ]))
                 }
                 "edit" => {
-                    if Passkey::from_fields(&r.fields).is_some() {
+                    if is_passkey(&r) {
                         return Err(Stop::Said(
                             "passkeys are only changed through the browser".into(),
                         ));

@@ -12,8 +12,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tacit_core::argon2::FLOOR;
+use tacit_core::login::FIELDS;
 use tacit_core::object::VaultId;
-use tacit_core::passkey::Passkey;
 use tacit_core::setup::{Setup, SetupIn, setup};
 use tacit_core::tablesig::public_key;
 use tacit_core::vault::Record;
@@ -47,15 +47,24 @@ pub fn first(r: &Record, name: &str) -> Option<String> {
         .map(|f| String::from_utf8_lossy(&f.plain).into_owned())
 }
 
+// conflicted ones too, Passkey::from_fields gives up on those
+pub fn is_passkey(r: &Record) -> bool {
+    r.fields.iter().any(|f| f.name == "cred")
+}
+
 // what a list shows for an item: whether it's a passkey, its title (a passkey's relying party) and its user name
 pub fn label(r: &Record) -> (bool, String, String) {
-    match Passkey::from_fields(&r.fields) {
-        Some(p) => (true, p.rp, p.username),
-        None => (
-            false,
-            first(r, "title").unwrap_or_default(),
-            first(r, "username").unwrap_or_default(),
-        ),
+    let passkey = is_passkey(r);
+    let title = first(r, if passkey { "rp" } else { "title" }).unwrap_or_default();
+    (passkey, title, first(r, "username").unwrap_or_default())
+}
+
+// only the fields its kind has, never a passkey's key or one only a newer version knows
+pub fn shown(r: &Record, name: &str) -> bool {
+    if is_passkey(r) {
+        ["rp", "cred", "user", "username", "display"].contains(&name)
+    } else {
+        FIELDS.iter().any(|(n, _)| *n == name)
     }
 }
 
@@ -174,6 +183,17 @@ mod tests {
             label(&passkey),
             (true, "example.com".into(), "alice".into())
         );
+        // two rp values, Passkey::from_fields gives up on this one
+        let conflicted = record(&[
+            ("rp", b"example.com"),
+            ("rp", b"example.org"),
+            ("cred", &[7; 16]),
+            ("username", b"alice"),
+        ]);
+        assert!(
+            is_passkey(&conflicted) && shown(&conflicted, "rp") && !shown(&conflicted, "title")
+        );
+        assert_eq!(label(&conflicted).1, "example.com");
         let login = record(&[("title", b"bank"), ("username", b"me")]);
         assert_eq!(label(&login), (false, "bank".into(), "me".into()));
     }

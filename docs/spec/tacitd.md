@@ -57,7 +57,7 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 | `lock` | | | Nothing, drops every key. The index slot opens the index again on the next list or sign-in |
 | `log` | | `lines`: the last 200 of the request log, each `{ time, request, client, outcome, detail }`, `detail` null when its index key isn't held | Nothing |
 | `list` | | `items`: `[ { "id", "kind": "login" \| "passkey", "title", "username" } ]`, a passkey's title being its `rp` | Index |
-| `get` | `name` | `fields`: `{ f: text }` of one item, a passkey's `key` left out, one value per field; `conflicts`: the names of fields with concurrent values | Session, click |
+| `get` | `name` | `fields`: `{ f: text }` of one item, only the fields part 2 gives its kind (so not a passkey's `key`, or a field only a newer version knows), one value per field; `conflicts`: the names of fields with concurrent values | Session, click |
 | `totp` | `name` | `code`, `left` seconds | Session, click |
 | `add` | `fields`: `{ f: text }` | `id` | Session, click |
 | `edit` | `name`, `fields` | | Session, click |

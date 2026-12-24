@@ -20,6 +20,8 @@ struct Script {
     pins: VecDeque<&'static str>,
     confirms: VecDeque<bool>,
     asked: Vec<String>,
+    // no to whatever comes once the script runs out
+    refuse: bool,
 }
 
 impl Prompter for Script {
@@ -28,6 +30,7 @@ impl Prompter for Script {
         match self.pins.pop_front() {
             Some("") => Said::No,
             Some(p) => Said::Yes(Zeroizing::new(p.into())),
+            None if self.refuse => Said::No,
             None => panic!("a PIN nobody expected: {desc}"),
         }
     }
@@ -37,8 +40,19 @@ impl Prompter for Script {
         match self.confirms.pop_front() {
             Some(true) => Said::Yes(()),
             Some(false) => Said::No,
+            None if self.refuse => Said::No,
             None => panic!("a click nobody expected: {desc}"),
         }
+    }
+}
+
+// the same noise every run, the ctap.rs and hid.rs tests use it too
+pub fn xorshift(mut s: u64) -> impl FnMut() -> u64 {
+    move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
     }
 }
 
@@ -555,4 +569,111 @@ fn site_text_loses_its_control_characters_and_bidi_overrides_before_it_is_shown(
     use crate::session::clean;
     assert_eq!(clean("a\u{1b}[2Jb\nc\u{202e}d", 64), "a[2Jbcd");
     assert_eq!(clean("abcdef", 3), "abc…");
+}
+
+fn items(d: &mut Daemon<Script>) -> usize {
+    let Ok(o) = d.open_index(None) else {
+        panic!("the vault didn't open")
+    };
+    o.vault.ids().len()
+}
+
+// what a hostile program can send through the virtual key or the socket, with every prompt refused: always a
+// well-formed answer, nothing in the vault changes, and tacitd is still answering at the end
+#[test]
+fn mutated_requests_to_the_daemon_get_an_answer_and_change_nothing() {
+    let mut d = daemon("fuzz");
+    d.prompt.pins.push_back(PIN);
+    let (cred, key) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    d.prompt.refuse = true;
+    let mut next = xorshift(0x2545_f491_4f6c_dd1d);
+    let ctap_seeds = [
+        make("example.com", b"u2", "bob", std::slice::from_ref(&cred)),
+        make(".dummy", b"u3", "x", &[]),
+        get("example.com", std::slice::from_ref(&cred), true, false),
+        get("example.com", &[], false, false),
+        vec![0x04],
+        vec![0x08],
+    ];
+    let mut answered = 0;
+    for i in 0..1500 {
+        // past the rate limit nothing gets as far as a prompt
+        if i % 100 == 0 {
+            d.forget_limits();
+        }
+        let mut b = ctap_seeds[(next() as usize) % ctap_seeds.len()].clone();
+        for _ in 0..(next() % 4) {
+            let at = (next() as usize) % b.len();
+            b[at] = next() as u8;
+        }
+        if next() % 5 == 0 {
+            b.truncate((next() as usize) % (b.len() + 1));
+        }
+        let reply = d.ctap(&b);
+        assert!(!reply.is_empty());
+        if reply[0] == ctap::OK && reply.len() > 1 {
+            let v: Value = ciborium::de::from_reader(&reply[1..]).unwrap();
+            assert!(v.is_map());
+            answered += 1;
+        }
+    }
+    let pool = [
+        text("bank"),
+        text(""),
+        text("\u{1b}[2J\u{202e}"),
+        text(&"x".repeat(5000)),
+        int(-1),
+        Value::Bytes(vec![0; 40]),
+        Value::Null,
+        Value::Bool(true),
+        Value::Array(vec![text("a"), int(2)]),
+        Value::Map(vec![(text("title"), text("t"))]),
+        Value::Map(vec![(text("totp"), text("not base32 !"))]),
+        Value::Map(vec![(text("password"), int(3))]),
+        Value::Map(vec![(int(1), text("x"))]),
+    ];
+    let ops = [
+        "status", "lock", "log", "list", "get", "totp", "add", "edit", "rm", "export", "nope",
+    ];
+    let names = ["op", "name", "fields", "password", "printed", "other"];
+    let mut oks = 0;
+    for i in 0..1500 {
+        if i % 100 == 0 {
+            d.forget_limits();
+        }
+        let mut m: Vec<(Value, Value)> = Vec::new();
+        if next() % 8 != 0 {
+            m.push((text("op"), text(ops[(next() as usize) % ops.len()])));
+        }
+        for _ in 0..(next() % 3) {
+            let k = names[(next() as usize) % names.len()];
+            m.push((text(k), pool[(next() as usize) % pool.len()].clone()));
+        }
+        let r = match next() % 4 {
+            0 => pool[(next() as usize) % pool.len()].clone(),
+            _ => Value::Map(m),
+        };
+        let reply = handle(&mut d, &r);
+        let reply = reply.as_map().expect("every answer is a map");
+        let said = field(reply, "ok").as_bool().expect("ok is a bool");
+        oks += usize::from(said);
+    }
+    // some got all the way through, it isn't all refused at the door
+    assert!(answered > 50 && oks > 50, "{answered} {oks}");
+    assert!(d.prompt.asked.len() > 100);
+    // the passkey is the only thing in it and still signs in
+    d.prompt.refuse = false;
+    d.forget_limits();
+    d.prompt.pins.push_back(PIN);
+    signed(
+        &d.ctap(&get(
+            "example.com",
+            std::slice::from_ref(&cred),
+            true,
+            false,
+        )),
+        &key,
+    );
+    assert_eq!(items(&mut d), 1);
+    let _ = std::fs::remove_dir_all(&d.root);
 }

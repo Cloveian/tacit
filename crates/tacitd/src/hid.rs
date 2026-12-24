@@ -233,6 +233,41 @@ mod tests {
         );
     }
 
+    // reports from a program that isn't a browser: cut-up real messages with bytes changed, and plain noise
+    #[test]
+    fn mutated_and_random_reports_never_panic_and_never_hold_more_than_a_message() {
+        let mut next = crate::tests::xorshift(0x2545_f491_4f6c_dd1d);
+        let mut a = Assembler::default();
+        let seeds = [
+            frames(1, CBOR, &[5; 300]),
+            frames(BROADCAST, INIT, &[1; 8]),
+            frames(2, PING, &[9; 7000]),
+        ];
+        for _ in 0..50_000 {
+            let mut r: Report = match next() % 4 {
+                0 => {
+                    let mut r = [0u8; 64];
+                    r.iter_mut().for_each(|b| *b = next() as u8);
+                    r
+                }
+                _ => {
+                    let seed = &seeds[(next() % 3) as usize];
+                    seed[(next() as usize) % seed.len()]
+                }
+            };
+            for _ in 0..(next() % 3) {
+                r[(next() as usize) % 64] = next() as u8;
+            }
+            match a.take(&r) {
+                Got::Message(m) => assert!(m.data.len() <= MAX_MSG),
+                Got::Error(..) | Got::Nothing => {}
+            }
+            if let Some(p) = a.partial.as_ref() {
+                assert!(p.len <= MAX_MSG && p.data.len() < p.len);
+            }
+        }
+    }
+
     #[test]
     fn a_message_whose_rest_never_comes_times_out() {
         let reports = frames(1, CBOR, &[5; 100]);

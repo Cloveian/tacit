@@ -648,6 +648,12 @@ impl<P: Prompter> Daemon<P> {
         }
     }
 
+    #[cfg(test)]
+    pub fn forget_limits(&mut self) {
+        self.recent_browser.clear();
+        self.recent_socket.clear();
+    }
+
     // the index as another device's rotation leaves it, an epoch back
     #[cfg(test)]
     pub fn index_behind(&mut self) {

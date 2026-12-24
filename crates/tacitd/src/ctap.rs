@@ -368,6 +368,64 @@ mod tests {
         assert_eq!(parse(&[0x06]), Ok(Request::Other));
     }
 
+    // what any program running as you can send the virtual key: real requests with bytes changed, cut short or
+    // claiming huge lengths. a parse error is fine, a panic or a giant alocation isn't
+    #[test]
+    fn mutated_requests_never_panic() {
+        let mut next = crate::tests::xorshift(0x9e37_79b9_7f4a_7c15);
+        let make = cbor(Value::Map(vec![
+            (int(1), Value::Bytes(vec![3; 32])),
+            (int(2), Value::Map(vec![(text("id"), text("example.com"))])),
+            (
+                int(3),
+                Value::Map(vec![
+                    (text("id"), Value::Bytes(b"u1".to_vec())),
+                    (text("name"), text("alice")),
+                ]),
+            ),
+            (
+                int(4),
+                Value::Array(vec![Value::Map(vec![(text("alg"), int(-7))])]),
+            ),
+            (
+                int(5),
+                Value::Array(vec![Value::Map(vec![(
+                    text("id"),
+                    Value::Bytes(vec![1; 16]),
+                )])]),
+            ),
+        ]));
+        let get = cbor(Value::Map(vec![
+            (int(1), text("example.com")),
+            (int(2), Value::Bytes(vec![3; 32])),
+            (int(5), Value::Map(vec![(text("up"), Value::Bool(false))])),
+        ]));
+        let seeds = [[&[0x01][..], &make].concat(), [&[0x02][..], &get].concat()];
+        for huge in [
+            &b"\x02\x5b\xff\xff\xff\xff\xff\xff\xff\xff"[..],
+            b"\x02\x9b\xff\xff\xff\xff\xff\xff\xff\xff",
+            b"\x02\xbb\xff\xff\xff\xff\xff\xff\xff\xff",
+            b"\x01\x7b\x00\x00\x00\x01\x00\x00\x00\x00",
+        ] {
+            assert!(parse(huge).is_err());
+        }
+        // nested past ciborium's limit
+        let mut deep = vec![0x02];
+        deep.extend(std::iter::repeat_n(0x81, 5000));
+        assert!(parse(&deep).is_err());
+        for _ in 0..30_000 {
+            let mut b = seeds[(next() % 2) as usize].clone();
+            for _ in 0..=(next() % 4) {
+                let at = (next() as usize) % b.len();
+                b[at] = next() as u8;
+            }
+            if next() % 4 == 0 {
+                b.truncate((next() as usize) % b.len());
+            }
+            let _ = parse(&b);
+        }
+    }
+
     #[test]
     fn a_user_without_uv_carries_only_its_id() {
         let got = assertion(

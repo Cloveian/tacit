@@ -103,11 +103,11 @@ impl Pinentry {
             return Said::Cancelled;
         }
         let spawn = || {
-            Command::new(&self.program)
-                .stdin(Stdio::piped())
+            let mut cmd = Command::new(&self.program);
+            cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
+                .stderr(Stdio::null());
+            crate::ends_with_tacitd(&mut cmd).spawn()
         };
         // text file busy = program open for writing somewhere (in the tests, a fork from another thread while a fake is written). gone in a moment, so ~100 ms of tries
         let mut got = spawn();

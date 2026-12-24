@@ -66,6 +66,27 @@ fn comm(pid: i32) -> String {
         .unwrap_or_else(|_| "?".into())
 }
 
+// SIGTERM to the child when tacitd goes, however it goes. systemd's stop takes the whole cgroup, a kill outside it (tests, tools/try-tacitd.sh) would leave gdbus watching logind or a pinentry window nobody answers
+// the signal comes when the spawning thread ends, so only for spawns from threads that last as long as tacitd (the core loop, the logind thread)
+pub fn ends_with_tacitd(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: getpid has no preconditions
+    let tacitd = unsafe { libc::getpid() };
+    // SAFETY: between fork and exec only prctl and getppid run, plain syscalls with no locks or allocation
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // tacitd died before the prctl, so no signal is coming
+            if libc::getppid() != tacitd {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        })
+    }
+}
+
 fn my_uid() -> u32 {
     // SAFETY: getuid has no preconditions
     unsafe { libc::getuid() }

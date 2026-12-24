@@ -20,11 +20,11 @@ pub fn watch(jobs: Sender<Job>) {
         // said once till gdbus is back, every 5 s would fill the journal
         let mut said = false;
         loop {
-            let child = Command::new("gdbus")
-                .args(["monitor", "--system", "--dest", "org.freedesktop.login1"])
+            let mut cmd = Command::new("gdbus");
+            cmd.args(["monitor", "--system", "--dest", "org.freedesktop.login1"])
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
+                .stderr(Stdio::null());
+            let child = crate::ends_with_tacitd(&mut cmd).spawn();
             let why = match child {
                 Ok(mut c) => {
                     if let Some(out) = c.stdout.take() {

@@ -1,5 +1,4 @@
-// a vault made with the TPM opens its index from local/index.tpm with no PIN, on a throwaway swtpm. one test, since
-// TACIT_TPM is set for the whole process
+// local/index.tpm on a throwaway swtpm, skipped where swtpm isn't installed
 #[cfg(test)]
 #[cfg(feature = "tpm")]
 #[path = "../../tacit-tpm/tests/common/swtpm.rs"]

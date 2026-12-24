@@ -41,7 +41,7 @@ pub struct Daemon<P> {
     session: Option<Held>,
     next: Vec<Vec<u8>>,
     next_until: Option<Instant>,
-    // set when the index slot didn't open, so it isn't tried and logged on every request until a restart
+    // the index slot didn't open, not tried or logged again till a restart
     index_slot_broken: bool,
 }
 
@@ -263,15 +263,11 @@ impl<P: Prompter> Daemon<P> {
             }
         };
         let o = opening::open_with(&self.root, keys, sign)?;
-        // another device rotated: the index this one holds is an epoch behind, and the index slot has the new one
-        if fresh.is_none() && !o.vault.holds_epoch(o.vault.table().epoch) && !self.index_slot_broken
-        {
+        let ep = o.vault.table().epoch;
+        // another device rotated, the index slot has the new epoch's index
+        if fresh.is_none() && !o.vault.holds_epoch(ep) {
             self.index_from_device();
-            if self
-                .index
-                .keys()
-                .any(|(ep, _)| *ep == o.vault.table().epoch)
-            {
+            if self.index.keys().any(|(e, _)| *e == ep) {
                 return self.open_for(None, session);
             }
         }
@@ -501,5 +497,15 @@ impl<P: Prompter> Daemon<P> {
         if let Some(t) = self.next_until.as_mut() {
             *t -= by;
         }
+    }
+
+    // the index as another device's rotation leaves it, an epoch back
+    #[cfg(test)]
+    pub fn index_behind(&mut self) {
+        self.index = self
+            .index
+            .iter()
+            .map(|((ep, k), v)| ((ep - 1, *k), v.copied()))
+            .collect();
     }
 }

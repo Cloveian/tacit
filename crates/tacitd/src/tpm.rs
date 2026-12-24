@@ -11,7 +11,7 @@ pub struct Sealed {
 
 const MAGIC: &[u8] = b"tacit-tpm 1\n";
 
-// local/device.tpm: the magic line, then each part as a 4-byte big-endian length and its bytes
+// local/device.tpm and index.tpm: the magic line, then each part as a 4-byte big-endian length and its bytes
 pub fn to_bytes(s: &Sealed) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     for part in [&s.public, &s.private, &s.primary] {

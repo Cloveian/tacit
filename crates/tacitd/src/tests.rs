@@ -232,6 +232,27 @@ fn the_silent_check_answers_from_the_index_without_asking() {
 }
 
 #[test]
+fn an_index_an_epoch_behind_reloads_from_the_index_slot_and_a_broken_one_is_tried_once() {
+    let mut d = daemon("behind");
+    d.prompt.pins.push_back(PIN);
+    let (cred, _) = made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    let silent = get("example.com", std::slice::from_ref(&cred), false, false);
+    d.index_behind();
+    answer(&d.ctap(&silent));
+    let file = d.root.join("local/index.key");
+    let key = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"junk").unwrap();
+    d.index_behind();
+    assert_eq!(d.ctap(&silent), [ctap::NO_CREDENTIALS]);
+    // fixed on disk, still not asked again till a restart
+    std::fs::write(&file, &key).unwrap();
+    assert_eq!(d.ctap(&silent), [ctap::NO_CREDENTIALS]);
+    let mut d = Daemon::new(d.root.clone(), Script::default());
+    answer(&d.ctap(&silent));
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
 fn two_passkeys_come_one_after_the_other_and_only_straight_after() {
     let mut d = daemon("next");
     d.prompt.pins.extend([PIN, PIN]);

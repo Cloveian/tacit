@@ -745,3 +745,68 @@ fn an_export_needs_the_password_and_both_keys_then_a_fresh_pin() {
     assert_eq!(field(last.as_map().unwrap(), "outcome"), &text("limited"));
     let _ = std::fs::remove_dir_all(&d.root);
 }
+
+// the relay between tacit-uhid and the core loop, fed what a program holding the hidraw node could send: it keeps
+// going and still answers an INIT sent after it all
+#[test]
+fn junk_on_the_virtual_key_never_stops_the_relay_and_it_still_answers_after() {
+    use crate::hid::{self, frames};
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+
+    let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+    let (jobs, rx) = mpsc::channel();
+    let cancel = crate::prompt::Cancel::default();
+    let relay = std::thread::spawn(move || crate::relay(&mut theirs, &jobs, &cancel).is_ok());
+    // the core loop, answering every CTAP request at once
+    std::thread::spawn(move || {
+        for job in rx {
+            if let crate::Job::Ctap(_, _, reply) = job {
+                let _ = reply.send(vec![ctap::NO_CREDENTIALS]);
+            }
+        }
+    });
+    let (got, out) = mpsc::channel();
+    let mut reader = ours.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut r = [0u8; 64];
+        while reader.read_exact(&mut r).is_ok() {
+            if got.send(r).is_err() {
+                return;
+            }
+        }
+    });
+    let mut next = xorshift(0x0bad_cafe_f00d_1234);
+    let seeds = [
+        frames(hid::BROADCAST, hid::INIT, &[1; 8]),
+        frames(7, hid::CBOR, &get("example.com", &[], false, false)),
+        frames(7, hid::PING, &[9; 300]),
+        frames(7, hid::CANCEL, &[]),
+        frames(8, hid::WINK, &[]),
+    ];
+    for _ in 0..20_000 {
+        let seed = &seeds[(next() as usize) % seeds.len()];
+        let mut r = seed[(next() as usize) % seed.len()];
+        for _ in 0..(next() % 3) {
+            r[(next() as usize) % 64] = next() as u8;
+        }
+        ours.write_all(&r).unwrap();
+    }
+    // a half message left by the junk holds its channel at most 500 ms, an INIT gets through regardless
+    let nonce = [0x5a; 8];
+    ours.write_all(&frames(hid::BROADCAST, hid::INIT, &nonce)[0])
+        .unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let answered = loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match out.recv_timeout(left) {
+            Ok(r) if r[..5] == [0xff, 0xff, 0xff, 0xff, 0x86] && r[7..15] == nonce => break true,
+            Ok(_) => {}
+            Err(_) => break false,
+        }
+    };
+    assert!(answered, "no INIT answer after the junk");
+    ours.shutdown(std::net::Shutdown::Both).unwrap();
+    assert!(relay.join().unwrap(), "the relay ended with an error");
+}

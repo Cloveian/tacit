@@ -1,9 +1,12 @@
 // asking you: pinentry over Assuan (tacitd.md, Prompts), behind a trait so the tests answer for you
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
+
+// Assuan's longest line
+const ASSUAN_LINE: usize = 1000;
 
 pub enum Said<T> {
     Yes(T),
@@ -174,21 +177,35 @@ impl Pinentry {
     }
 }
 
+// a byte at a time into a buffer that never grows, since it carries the PIN and a BufReader or a reallocating String leaves copies nobody wipes. None at EOF or past the line limit
+fn line(output: &mut ChildStdout) -> Option<Zeroizing<String>> {
+    let mut buf = Zeroizing::new(Vec::with_capacity(ASSUAN_LINE));
+    let mut byte = Zeroizing::new([0u8; 1]);
+    loop {
+        output.read_exact(&mut *byte).ok()?;
+        let [b] = *byte;
+        if b == b'\n' {
+            break;
+        }
+        if buf.len() == ASSUAN_LINE {
+            return None;
+        }
+        buf.push(b);
+    }
+    let text = std::str::from_utf8(&buf).ok()?;
+    let mut s = Zeroizing::new(String::with_capacity(text.len()));
+    s.push_str(text);
+    Some(s)
+}
+
 // None for anything but a clean OK
 fn talk(
     mut input: ChildStdin,
-    output: ChildStdout,
+    mut output: ChildStdout,
     setup: &[String],
     command: &str,
 ) -> Option<Option<Zeroizing<String>>> {
-    let mut lines = BufReader::new(output);
-    let mut read = || {
-        let mut l = Zeroizing::new(String::new());
-        match lines.read_line(&mut l) {
-            Ok(n) if n > 0 => Some(l),
-            _ => None,
-        }
-    };
+    let mut read = || line(&mut output);
     let ok = |l: &str| l.starts_with("OK");
     if !ok(&read()?) {
         return None;
@@ -204,7 +221,7 @@ fn talk(
     loop {
         let l = read()?;
         if let Some(d) = l.strip_prefix("D ") {
-            data = Some(unescape(d.trim_end_matches(['\n', '\r'])));
+            data = Some(unescape(d.trim_end_matches('\r')));
         } else if ok(&l) {
             let _ = writeln!(input, "BYE");
             return Some(data);

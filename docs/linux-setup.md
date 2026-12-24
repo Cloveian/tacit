@@ -65,6 +65,7 @@ The journal should say "the virtual key is up". If the PIN prompt never shows, t
 
 - Passkeys: on a site's passkey settings, add a passkey, and when the browser asks where to keep it, pick a security key. Signing in goes through "security key" too, since browsers don't list a security key's passkeys in autofill. `tacitd` asks for your PIN each time, as a security key with a fingerprint reader asks for a finger.
 - Logins: `tacitctl add ~/.local/share/tacit/vault --title bank --username me --password ...` (or `--generate`), `tacitctl list DIR`, `tacitctl get DIR bank --show`, `tacitctl totp DIR bank`. While `tacitd` runs they go through it, and it asks for a click or the PIN.
+- `tacitctl status` says what `tacitd` has open, `tacitctl lock` drops every key, and `tacitctl log` shows the last 200 requests: when, what, which program asked, how it ended, and the site or item.
 - The admin commands (`enroll`, `revoke`, `passwd`, `checkpoint`, `commit`) and `export` open the folder themselves, so stop `tacitd` for them: `systemctl --user stop tacitd`, then start it again after.
 
 ## A second computer
@@ -91,4 +92,4 @@ It asks for the vault password and both recovery keys, and a PIN for this comput
 
 - Export and the admin commands go around `tacitd`, not through it.
 - The virtual key has no extensions (no PRF or `hmac-secret`), uses an all-zero AAGUID and a product ID that isn't allocated.
-- No request log, rate limits or trusted display.
+- No trusted *dih*splay.

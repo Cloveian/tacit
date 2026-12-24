@@ -24,6 +24,7 @@ pub mod open;
 pub mod passkey;
 pub mod peers;
 pub mod recovery;
+pub mod reqlog;
 pub mod rotate;
 pub mod rule;
 pub mod secret;

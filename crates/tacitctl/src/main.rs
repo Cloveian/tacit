@@ -450,7 +450,7 @@ fn dispatch(cmd: &str, o: &Opts) -> Res<()> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
-        Some((cmd, _)) if cmd == "status" || cmd == "lock" => client::control(cmd),
+        Some((cmd, _)) if matches!(cmd.as_str(), "status" | "lock" | "log") => client::control(cmd),
         Some((cmd, rest)) => parse(rest).and_then(|o| {
             if client::THROUGH_TACITD.contains(&cmd.as_str()) {
                 if let Some(s) = client::tacitd_for(&o.dir()?)? {
@@ -466,7 +466,7 @@ fn main() {
             dispatch(cmd, &o)
         }),
         None => Err(
-            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|join|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or status, lock, demo"
+            "usage: tacitctl init|add|edit|rm|get|totp|list|export|recover|enroll|join|sync|revoke|commit|passwd|checkpoint DIR [NAME|OTHER] [flags], or status, lock, log, demo"
                 .into(),
         ),
     };

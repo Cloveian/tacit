@@ -333,7 +333,26 @@ fn no_and_cancel_and_wrong_pins_stop_the_request_and_reset_is_refused() {
     d.prompt.confirms.push_back(true);
     answer(&d.ctap(&make(".dummy", b"x", "", &[])));
     assert!(d.session_left().is_none());
+    let said: Vec<_> = d
+        .log_lines(10)
+        .into_iter()
+        .map(|l| (l.request, l.client, l.outcome))
+        .collect();
+    let key = |r: &str, o: &str| (r.to_string(), "virtual-key".to_string(), o.to_string());
+    assert_eq!(
+        said,
+        [
+            key("make", "no"),
+            key("make", "error"),
+            key("reset", "no"),
+            key("make", "ok")
+        ]
+    );
     let _ = std::fs::remove_dir_all(&d.root);
+}
+
+fn handle(d: &mut Daemon<Script>, r: &Value) -> Value {
+    ops::handle(d, r, "test")
 }
 
 fn req(op: &str, args: Vec<(Value, Value)>) -> Value {
@@ -359,7 +378,7 @@ fn field<'a>(m: &'a [(Value, Value)], name: &str) -> &'a Value {
 #[test]
 fn the_socket_adds_lists_gets_and_removes_a_login_with_a_pin_then_clicks() {
     let mut d = daemon("api");
-    let st = ops::handle(&mut d, &req("status", vec![]));
+    let st = handle(&mut d, &req("status", vec![]));
     assert_eq!(field(ok(&st), "locked"), &Value::Bool(true));
     d.prompt.pins.push_back(PIN);
     let fields = Value::Map(vec![
@@ -367,41 +386,38 @@ fn the_socket_adds_lists_gets_and_removes_a_login_with_a_pin_then_clicks() {
         (text("password"), text("hunter2")),
         (text("totp"), text("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")),
     ]);
-    ok(&ops::handle(
-        &mut d,
-        &req("add", vec![(text("fields"), fields)]),
-    ));
-    let list = ops::handle(&mut d, &req("list", vec![]));
+    ok(&handle(&mut d, &req("add", vec![(text("fields"), fields)])));
+    let list = handle(&mut d, &req("list", vec![]));
     let items = field(ok(&list), "items").as_array().unwrap();
     assert_eq!(items.len(), 1);
     // the session is open now: a click each
     d.prompt.confirms.extend([true, true, false]);
-    let got = ops::handle(&mut d, &req("get", vec![(text("name"), text("bank"))]));
+    let got = handle(&mut d, &req("get", vec![(text("name"), text("bank"))]));
     let f = field(ok(&got), "fields").as_map().unwrap();
     assert_eq!(field(f, "password"), &text("hunter2"));
-    let code = ops::handle(&mut d, &req("totp", vec![(text("name"), text("BANK"))]));
+    let code = handle(&mut d, &req("totp", vec![(text("name"), text("BANK"))]));
     assert_eq!(field(ok(&code), "code").as_text().unwrap().len(), 6);
-    let refused = ops::handle(&mut d, &req("rm", vec![(text("name"), text("bank"))]));
+    let refused = handle(&mut d, &req("rm", vec![(text("name"), text("bank"))]));
     assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
     // a passkey field isn't something the socket writes
     let bad = Value::Map(vec![(text("key"), text("x"))]);
-    let refused = ops::handle(&mut d, &req("add", vec![(text("fields"), bad)]));
+    let refused = handle(&mut d, &req("add", vec![(text("fields"), bad)]));
     assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
     // no click for an empty edit
     let empty = vec![
         (text("name"), text("bank")),
         (text("fields"), Value::Map(vec![])),
     ];
-    let refused = ops::handle(&mut d, &req("edit", empty));
+    let refused = handle(&mut d, &req("edit", empty));
     assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
     // after 5 idle minutes the session goes and the PIN is back
     d.age(Duration::from_secs(5 * 60 + 1));
     d.prompt.pins.push_back(PIN);
-    ok(&ops::handle(
+    ok(&handle(
         &mut d,
         &req("rm", vec![(text("name"), text("bank"))]),
     ));
-    let list = ops::handle(&mut d, &req("list", vec![]));
+    let list = handle(&mut d, &req("list", vec![]));
     assert!(field(ok(&list), "items").as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&d.root);
 }
@@ -411,15 +427,12 @@ fn a_list_doesnt_keep_the_session_open() {
     let mut d = daemon("idle");
     d.prompt.pins.push_back(PIN);
     let fields = Value::Map(vec![(text("title"), text("bank"))]);
-    ok(&ops::handle(
-        &mut d,
-        &req("add", vec![(text("fields"), fields)]),
-    ));
+    ok(&handle(&mut d, &req("add", vec![(text("fields"), fields)])));
     d.age(Duration::from_secs(4 * 60));
-    ok(&ops::handle(&mut d, &req("list", vec![])));
+    ok(&handle(&mut d, &req("list", vec![])));
     d.age(Duration::from_secs(2 * 60));
     d.prompt.pins.push_back(PIN);
-    ok(&ops::handle(
+    ok(&handle(
         &mut d,
         &req("get", vec![(text("name"), text("bank"))]),
     ));
@@ -435,21 +448,49 @@ fn a_screen_lock_drops_the_session_and_keeps_the_index() {
         (text("title"), text("bank")),
         (text("password"), text("hunter2")),
     ]);
-    ok(&ops::handle(
-        &mut d,
-        &req("add", vec![(text("fields"), fields)]),
-    ));
+    ok(&handle(&mut d, &req("add", vec![(text("fields"), fields)])));
     d.drop_session();
-    let st = ops::handle(&mut d, &req("status", vec![]));
+    let st = handle(&mut d, &req("status", vec![]));
     assert_eq!(field(ok(&st), "locked"), &Value::Bool(false));
     assert_eq!(field(ok(&st), "session_left"), &Value::Null);
     // the list needs no PIN, the password does
-    ok(&ops::handle(&mut d, &req("list", vec![])));
+    ok(&handle(&mut d, &req("list", vec![])));
     d.prompt.pins.push_back(PIN);
-    ok(&ops::handle(
+    ok(&handle(
         &mut d,
         &req("get", vec![(text("name"), text("bank"))]),
     ));
     assert_eq!(d.prompt.asked.len(), 2);
+    let _ = std::fs::remove_dir_all(&d.root);
+}
+
+#[test]
+fn requests_are_logged_with_the_item_sealed_and_secrets_are_rate_limited() {
+    let mut d = daemon("limit");
+    d.prompt.pins.push_back(PIN);
+    let fields = Value::Map(vec![
+        (text("title"), text("bank")),
+        (text("totp"), text("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")),
+    ]);
+    ok(&handle(&mut d, &req("add", vec![(text("fields"), fields)])));
+    d.prompt.confirms.extend([true; 19]);
+    for _ in 0..19 {
+        ok(&handle(
+            &mut d,
+            &req("totp", vec![(text("name"), text("bank"))]),
+        ));
+    }
+    // the 21st in a minute is refused before anyone is asked
+    let refused = handle(&mut d, &req("totp", vec![(text("name"), text("bank"))]));
+    assert_eq!(field(refused.as_map().unwrap(), "ok"), &Value::Bool(false));
+    let text_on_disk = std::fs::read_to_string(d.root.join("local/log")).unwrap();
+    assert!(!text_on_disk.contains("bank"));
+    let log = handle(&mut d, &req("log", vec![]));
+    let lines = field(ok(&log), "lines").as_array().unwrap();
+    assert_eq!(lines.len(), 21);
+    let last = lines.last().unwrap().as_map().unwrap();
+    assert_eq!(field(last, "client"), &text("test"));
+    assert_eq!(field(last, "outcome"), &text("limited"));
+    assert_eq!(field(last, "detail"), &text("bank"));
     let _ = std::fs::remove_dir_all(&d.root);
 }

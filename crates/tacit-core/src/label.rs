@@ -19,6 +19,7 @@ pub enum Purpose {
     TableCosign,
     EntrySignature,
     SummarySignature,
+    RequestLog,
 }
 
 impl Purpose {
@@ -37,6 +38,7 @@ impl Purpose {
             Purpose::TableCosign => "tacit v1 table cosign",
             Purpose::EntrySignature => "tacit v1 entry signature",
             Purpose::SummarySignature => "tacit v1 summary signature",
+            Purpose::RequestLog => "tacit v1 request log",
         }
     }
 }

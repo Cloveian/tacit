@@ -167,10 +167,41 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
     Ok(())
 }
 
-// `tacitctl status` and `tacitctl lock`: about the running tacitd, whatever folder it serves
+// `tacitctl status`, `lock` and `log`: about the running tacitd, whatever folder it serves
 pub fn control(cmd: &str) -> Res<()> {
     let mut s = UnixStream::connect(tacitd::socket_path()?).map_err(|_| "tacitd isn't running")?;
     let r = call(&mut s, cmd, vec![])?;
+    if cmd == "log" {
+        let now = crate::now();
+        for l in field(&r, "lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(l) = l.as_map() else { continue };
+            let time = field(l, "time")
+                .and_then(Value::as_integer)
+                .map_or(0, i128::from);
+            let ago = (i128::from(now) - time).max(0);
+            let when = match ago {
+                0..60 => format!("{ago} s ago"),
+                60..3600 => format!("{} min ago", ago / 60),
+                3600..86400 => format!("{} h ago", ago / 3600),
+                _ => format!("{} days ago", ago / 86400),
+            };
+            let detail = match field(l, "detail") {
+                Some(Value::Text(d)) => d.clone(),
+                _ => "(sealed, can't open it)".into(),
+            };
+            println!(
+                "{when:<12} {:<8} {:<14} {:<9} {detail}",
+                shown(l, "request"),
+                shown(l, "client"),
+                shown(l, "outcome")
+            );
+        }
+        return Ok(());
+    }
     if cmd == "lock" {
         println!("locked, the next request asks for the PIN");
         return Ok(());

@@ -49,6 +49,7 @@ Every derivation, seal and encryption is domain-separated. The context is the CB
 | `content-key seal` | vault ID, epoch, key kind, slot ID |
 | `content` | vault ID, epoch, key kind, entry ID, field name |
 | `content commit` | vault ID, epoch, key kind |
+| `request log` | vault ID, epoch, time, request, client, outcome (tacitd.md, Request log) |
 | `factor key` | vault ID, factor ID |
 | `recovery slot key` | vault ID, recovery generation |
 | `recovery share seal` | vault ID, recovery generation, x |

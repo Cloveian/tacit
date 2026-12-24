@@ -175,7 +175,7 @@ In v1, `tacitd` runs as you, like ssh-agent and gpg-agent. Yama's default `ptrac
 
 It reaches the TPM through `/dev/tpmrm0`, which *dih*stributions give to the `tss` group and not to the logged-in user. The package adds a `uaccess` udev rule for it, so whoever is logged in at the seat gets it, with no admin step and no fresh login. The `tss` group stays the way for a machine used without a seat (over ssh only). Either way every program running as you can use the TPM too. The PIN is still counted by the lockout and the device slot already opens for code running as you, so the one new thing it gets is using up the TPM-wide tries on purpose.
 
-To limit what malware can get by asking, exports and bulk requests need confirmation on the trusted display, and requests are rate-limited and logged. Each log line is sealed with the index key, since the sites in it are index data. Only the time, request type and client stay readable without unlocking.
+To limit what malware can get by asking, exports and bulk requests need confirmation on the trusted display, and requests are rate-limited and logged. Each log line is sealed with the index key, since the sites in it are index data. Only the time, request type, client and outcome stay readable without unlocking.
 
 #### Frontends
 

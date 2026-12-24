@@ -53,6 +53,7 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 |---|---|---|---|
 | `status` | | `locked` bool, `vault` and `device` IDs, `session_left` seconds or null | Nothing |
 | `lock` | | | Nothing, drops every key. The index slot opens the index again on the next list or sign-in |
+| `log` | | `lines`: the last 200 of the request log, each `{ time, request, client, outcome, detail }`, `detail` null when its index key isn't held | Nothing |
 | `list` | | `items`: `[ { "id", "kind": "login" \| "passkey", "title", "username" } ]`, a passkey's title being its `rp` | Index |
 | `get` | `name` | `fields`: `{ f: text }` of one item, a passkey's `key` left out, one value per field; `conflicts`: the names of fields with concurrent values | Session, click |
 | `totp` | `name` | `code`, `left` seconds | Session, click |
@@ -63,6 +64,14 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 `name` is an item's ID, an ID prefix of at least 4 hex digits, or a title, and has to match exactly one item. Byte fields (a passkey's `cred` and `user`) are given as lowercase hex. `add` and `edit` take login fields only (part 2, What an entry holds). Passkeys are only made through the virtual key.
 
 Export, enrolment, revocation and every other admin ceremony aren't on the socket in this version. `tacitctl` does them on the folder directly when `tacitd` isn't running (todo, design.md's Export makes export an admin action confirmed on the trusted display, which the socket will carry).
+
+## Request log
+
+Every request but `status` and `log` gets a line in `local/log`: `time request client outcome epoch detail`, the time in unix seconds. `client` is `virtual-key` for the browsers, or the name the other end of the socket gives itself in `/proc/<pid>/comm`, which a program can set to anything, so it's a hint. `outcome` is `ok`, `no`, `cancelled`, `none` (no passkey for the site), `excluded`, `limited` (the rate limit below) or `error`. `detail` is the site (and the user name, for a new passkey) or the item, sealed under the index key of the newest epoch held (`request log` label, part 1, with the rest of the line in the AAD, so a detail can't be moved to another line and a line edited around one stops opening it), as hex, or `-` with epoch 0 when no index key was open. Nothing is padded, so the hex still gives the detail's length away. The file keeps the last 1000 lines, trimmed back to them once it reaches 1200, so it never grows past that.
+
+`get`, `totp`, `add`, `edit` and `rm` on the socket are refused once 20 of them have come in within a minute, probably enough for a person, but not sure (todo). The refasal comes before any prompt and doesn't count toward the 20. Browser requests aren't limited: a sign-in or a new passkey already waits for a PIN or a click, and a silent check gives back no real signature, only which passkey the site has, which `list` gives too.
+
+The log is a record, not a defence: a program running as you can push the last 1000 lines out by sending requests that aren't limited (`list`, `lock`), and design.md's malware row already gives it that much. What it can't do is make a line say something else, since the AAD binds each detail to its line.
 
 ## The uhid relay
 
@@ -135,6 +144,6 @@ Gives the next kept assertion. Only straight after the GetAssertion or GetNextAs
 
 ## Not in this version
 
-- The request log, rate limits and the trusted *dih*splay.
+- The trusted *dih*splay.
 - Export and admin ceremonies over the socket, and approvals through a frontend: every prompt is `pinentry`, which stands in for design.md's minimal prompt of its own.
 - Extensions, attestation other than `none`, Tacit's AAGUID and a product ID of its own.

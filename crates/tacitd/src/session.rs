@@ -19,6 +19,9 @@ const CAP: Duration = Duration::from_secs(60 * 60);
 // CTAP 2.1, 6.3
 const NEXT_WITHIN: Duration = Duration::from_secs(30);
 const TRIES: usize = 3;
+// get, totp, add, edit and rm on the socket in any minute. probably enough for a person, but not sure (todo)
+pub const LIMIT: usize = 20;
+const LIMIT_WINDOW: Duration = Duration::from_secs(60);
 // CTAP1_ERR_OTHER, for a vault that couldn't be read or written
 const OTHER: u8 = 0x7f;
 
@@ -42,6 +45,8 @@ pub struct Daemon<P> {
     session: Option<Held>,
     next: Vec<Vec<u8>>,
     next_until: Option<Instant>,
+    // when the last LIMIT of those came in
+    recent: std::collections::VecDeque<Instant>,
     // the index slot didn't open, or only at an older epoch (revoked): not tried or logged again till a restart
     skip_index_slot: bool,
 }
@@ -50,6 +55,8 @@ pub struct Daemon<P> {
 pub enum Stop {
     Status(u8),
     Said(String),
+    // refused by the rate limit, logged as `limited` so a program asking over and over shows up as that
+    Limited(String),
 }
 
 impl From<Box<dyn std::error::Error>> for Stop {
@@ -65,17 +72,37 @@ impl From<tacit_core::error::Error> for Stop {
     }
 }
 
+// the request log's outcome for a CTAP status
+fn outcome(status: u8) -> &'static str {
+    match status {
+        ctap::OK => "ok",
+        ctap::OPERATION_DENIED => "no",
+        ctap::KEEPALIVE_CANCEL => "cancelled",
+        ctap::NO_CREDENTIALS => "none",
+        ctap::CREDENTIAL_EXCLUDED => "excluded",
+        _ => "error",
+    }
+}
+
 impl Stop {
+    pub fn outcome(&self) -> &'static str {
+        match self {
+            Stop::Status(s) => outcome(*s),
+            Stop::Said(_) => "error",
+            Stop::Limited(_) => "limited",
+        }
+    }
+
     fn status(self) -> u8 {
         match self {
             Stop::Status(s) => s,
-            Stop::Said(_) => OTHER,
+            Stop::Said(_) | Stop::Limited(_) => OTHER,
         }
     }
 
     pub fn text(self) -> String {
         match self {
-            Stop::Said(t) => t,
+            Stop::Said(t) | Stop::Limited(t) => t,
             Stop::Status(ctap::OPERATION_DENIED) => "you said no".into(),
             Stop::Status(s) => format!("stopped ({s:#04x})"),
         }
@@ -164,6 +191,7 @@ impl<P: Prompter> Daemon<P> {
             next: Vec::new(),
             next_until: None,
             skip_index_slot: false,
+            recent: std::collections::VecDeque::new(),
         }
     }
 
@@ -335,6 +363,13 @@ impl<P: Prompter> Daemon<P> {
             Ok(r) => r,
             Err(code) => return vec![code],
         };
+        let noted = match &req {
+            Request::MakeCredential(m) => Some(("make", format!("{} {}", m.rp, m.username))),
+            Request::GetAssertion(g) if g.up => Some(("sign-in", g.rp.clone())),
+            Request::GetAssertion(g) => Some(("silent", g.rp.clone())),
+            Request::Reset => Some(("reset", String::new())),
+            _ => None,
+        };
         let got = match req {
             Request::GetInfo => Ok(ctap::info(&passkey::AAGUID)),
             Request::MakeCredential(m) => self.make_credential(&m),
@@ -343,7 +378,54 @@ impl<P: Prompter> Daemon<P> {
             Request::Reset => Err(Stop::Status(ctap::OPERATION_DENIED)),
             Request::Other => Err(Stop::Status(ctap::INVALID_COMMAND)),
         };
-        got.unwrap_or_else(|s| vec![s.status()])
+        let out = got.unwrap_or_else(|s| vec![s.status()]);
+        if let Some((request, detail)) = noted {
+            let status = out.first().copied().unwrap_or(OTHER);
+            self.note(request, "virtual-key", outcome(status), &detail);
+        }
+        out
+    }
+
+    // a line in the request log. a log that can't be written doesn't stop the request
+    pub fn note(&self, request: &str, client: &str, outcome: &str, detail: &str) {
+        let got = tacitd::device::ids(&self.root).and_then(|(vault, _)| {
+            crate::log::note(
+                &self.root,
+                &vault,
+                &self.index,
+                request,
+                client,
+                outcome,
+                detail,
+            )
+        });
+        if let Err(e) = got {
+            eprintln!("tacitd: couldn't write the request log: {e}");
+        }
+    }
+
+    pub fn log_lines(&self, last: usize) -> Vec<crate::log::Line> {
+        match tacitd::device::ids(&self.root) {
+            Ok((vault, _)) => crate::log::read(&self.root, &vault, &self.index, last),
+            Err(_) => vec![],
+        }
+    }
+
+    // counts the request when it's under LIMIT in the last minute, a refused one doesn't count
+    pub fn within_limit(&mut self) -> bool {
+        let now = Instant::now();
+        while self
+            .recent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= LIMIT_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= LIMIT {
+            return false;
+        }
+        self.recent.push_back(now);
+        true
     }
 
     fn make_credential(&mut self, m: &ctap::MakeCredential) -> Result<Vec<u8>, Stop> {

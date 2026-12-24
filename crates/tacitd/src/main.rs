@@ -1,6 +1,7 @@
 // tacitd DIR: holds the vault folder open for you, answers the socket and, through tacit-uhid, the browsers (docs/spec/tacitd.md)
 mod ctap;
 mod hid;
+mod log;
 mod logind;
 mod ops;
 mod prompt;
@@ -32,12 +33,13 @@ const KEEPALIVE_EVERY: Duration = Duration::from_millis(100);
 enum Job {
     // numbered by Cancel
     Ctap(u64, Vec<u8>, Sender<Vec<u8>>),
-    Api(Value, Sender<Value>),
+    // the request, and the name of the program that sent it
+    Api(Value, String, Sender<Value>),
     // the screen locked or the machine is going to sleep
     Lock,
 }
 
-fn peer_uid(s: &UnixStream) -> Option<u32> {
+fn peer(s: &UnixStream) -> Option<libc::ucred> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -54,7 +56,14 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
             &raw mut len,
         )
     };
-    (r == 0).then_some(cred.uid)
+    (r == 0).then_some(cred)
+}
+
+// what the other end of the socket calls itself, for the request log. a program can name itself anything, so it's a hint
+fn comm(pid: i32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|c| c.trim().to_string())
+        .unwrap_or_else(|_| "?".into())
 }
 
 fn my_uid() -> u32 {
@@ -63,14 +72,15 @@ fn my_uid() -> u32 {
 }
 
 fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
-    if peer_uid(&s) != Some(my_uid()) {
+    let Some(cred) = peer(&s).filter(|c| c.uid == my_uid()) else {
         return Ok(());
-    }
+    };
+    let name = comm(cred.pid);
     while let Some(body) = wire::read(&mut s)? {
         let reply = match cbor::decode(&body) {
             Ok(req) => {
                 let (tx, rx) = mpsc::channel();
-                jobs.send(Job::Api(req, tx))?;
+                jobs.send(Job::Api(req, name.clone(), tx))?;
                 rx.recv()?
             }
             Err(e) => Value::Map(vec![
@@ -317,8 +327,8 @@ fn run(root: PathBuf) -> Res<()> {
                 let _ = reply.send(d.ctap(&msg));
                 cancel.running(0);
             }
-            Ok(Job::Api(req, reply)) => {
-                let _ = reply.send(ops::handle(&mut d, &req));
+            Ok(Job::Api(req, client, reply)) => {
+                let _ = reply.send(ops::handle(&mut d, &req, &client));
             }
             Ok(Job::Lock) => d.drop_session(),
             Err(RecvTimeoutError::Timeout) => d.expire(),

@@ -12,7 +12,7 @@ use tacitd::{device, hex, now};
 use zeroize::Zeroizing;
 
 use crate::prompt::Prompter;
-use crate::session::{Daemon, Stop};
+use crate::session::{Daemon, LIMIT, Stop};
 
 // a login field from the socket: its name, the key it goes under, the value
 type Given = (&'static str, tacit_core::keys::KeyKind, Zeroizing<Vec<u8>>);
@@ -115,9 +115,26 @@ fn put(o: &mut Open, id: EntryId, fields: &[Given]) -> Result<(), Stop> {
     Ok(())
 }
 
-pub fn handle<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Value {
+// `client` is the name of the program on the other end of the socket, for the request log
+pub fn handle<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Value {
     d.expire();
-    match run(d, req) {
+    let op = arg_text(req, "op").unwrap_or("?").to_string();
+    let detail = arg_text(req, "name")
+        .map(str::to_string)
+        .unwrap_or_else(|_| {
+            arg(req, "fields")
+                .and_then(|f| arg(f, "title"))
+                .and_then(Value::as_text)
+                .unwrap_or_default()
+                .to_string()
+        });
+    let got = run(d, req);
+    // status and log are asked all the time and open nothing
+    if !matches!(op.as_str(), "status" | "log") {
+        let outcome = got.as_ref().map_or_else(Stop::outcome, |_| "ok");
+        d.note(&op, client, outcome, &detail);
+    }
+    match got {
         Ok(v) => v,
         Err(stop) => failed(stop.text()),
     }
@@ -142,6 +159,22 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
             d.lock();
             Ok(ok(vec![]))
         }
+        "log" => {
+            let lines = d
+                .log_lines(200)
+                .into_iter()
+                .map(|l| {
+                    Value::Map(vec![
+                        (text("time"), Value::Integer(l.time.into())),
+                        (text("request"), Value::Text(l.request)),
+                        (text("client"), Value::Text(l.client)),
+                        (text("outcome"), Value::Text(l.outcome)),
+                        (text("detail"), l.detail.map_or(Value::Null, Value::Text)),
+                    ])
+                })
+                .collect();
+            Ok(ok(vec![(text("lines"), Value::Array(lines))]))
+        }
         "list" => {
             let fresh =
                 d.for_index("Unlock Tacit to list what is in it.\n\nEnter your Tacit PIN.")?;
@@ -162,6 +195,9 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
             }
             Ok(ok(vec![(text("items"), Value::Array(items))]))
         }
+        "get" | "totp" | "edit" | "rm" | "add" if !d.within_limit() => Err(Stop::Limited(format!(
+            "already {LIMIT} requests for secrets in the last minute, try again in a minute (the rate limit)"
+        ))),
         "get" | "totp" | "edit" | "rm" => {
             let name = arg_text(req, "name")?;
             let what = match op {

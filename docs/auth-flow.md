@@ -63,7 +63,7 @@ flowchart TD
     KIND -- "UV passkey, the browser asks for UV, or a new passkey" --> TD1{"Trusted display enrolled?"}
     TD1 -- "Yes" --> TDCONF1["Confirm the site on the trusted display"] --> FRESH
     TD1 -- "No" --> FRESH["Fresh non-weak factor: device PIN, key with its PIN, or watch PIN mode"]
-    FRESH --> SIGNUV["Sign with UV set"] --> WIPE["Wipe the UV key"]
+    FRESH --> SIGNUV["Sign with UV set; rate-limited and logged"] --> WIPE["Wipe the UV key"]
 
     KIND -- "Export, bulk request, or admin change" --> TD2{"Trusted display enrolled?"}
     TD2 -- "Yes" --> TDCONF2["Confirm the actual change on the trusted display"] --> ADMF

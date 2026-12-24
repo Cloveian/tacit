@@ -196,7 +196,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value) -> Result<Value, Stop> {
             Ok(ok(vec![(text("items"), Value::Array(items))]))
         }
         "get" | "totp" | "edit" | "rm" | "add" if !d.within_limit() => Err(Stop::Limited(format!(
-            "already {LIMIT} requests for secrets in the last minute, try again in a minute (the rate limit)"
+            "already {LIMIT} requests for secrets, sign-ins and new passkeys in the last minute, try again in a minute (the rate limit)"
         ))),
         "get" | "totp" | "edit" | "rm" => {
             let name = arg_text(req, "name")?;

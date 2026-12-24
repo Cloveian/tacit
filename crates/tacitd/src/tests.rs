@@ -503,7 +503,12 @@ fn a_browser_sign_in_over_the_limit_is_refused_before_any_prompt_and_logged() {
     while d.within_limit() {}
     // the script panics on a prompt nobody expected, so none comes
     assert_eq!(
-        d.ctap(&get("example.com", std::slice::from_ref(&cred), true, false)),
+        d.ctap(&get(
+            "example.com",
+            std::slice::from_ref(&cred),
+            true,
+            false
+        )),
         [0x7f]
     );
     // a silent check signs nothing and isn't limited

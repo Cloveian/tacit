@@ -16,7 +16,7 @@ Not tried: the same on Windows (TBS, whether a normal process can make DA-protec
 
 ## A virtual security key on Linux (`uhid/`), 2026-12-20
 
-What this became: `crates/tacit-uhid` holds `/dev/uhid` and `crates/tacitd` answers CTAP2 from the vault ([docs/spec/tacitd.md](../docs/spec/tacitd.md)).
+Rewritten for real since: `crates/tacit-uhid` holds `/dev/uhid` and `crates/tacitd` answers CTAP2 from the vault ([docs/spec/tacitd.md](../docs/spec/tacitd.md)).
 
 `vkey.py` creates a FIDO HID device on `/dev/uhid` and answers CTAPHID and CTAP2 (GetInfo, MakeCredential, GetAssertion, ES256, "none" attestation). User presence is granted on the spot, credentials stay in memory.
 

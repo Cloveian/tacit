@@ -183,7 +183,7 @@ Everything `tacitd` does is available over its documented socket API, which `tac
 
 Any program running as you can send those too, so an approval given on the same computer is only as strong as that session, which the malware row already states. Approvals that matter come from the trusted display.
 
-When no frontend is running, `tacitd` falls back to a minimal prompt, `pinentry` (the one GnuPG uses), so requests don't hang waiting for one.
+When no frontend is running, `tacitd` falls back to a minimal prompt of its own, so requests don't hang waiting for one.
 
 #### Memory
 
@@ -374,7 +374,7 @@ Sites read flags in the authenticator data to decide how much to trust a passkey
 - Backup eligible (BE) is set on every passkey in the vault, since all of them sync. It is fixed when the passkey is created.
 - Backup state (BS) is set once the passkey is sealed somewhere besides the device that created it: another enrolled device or the recovery secret. At default settings that is immediate.
 - Passkeys on Tacit Key and other hardware security keys set neither, since they can't leave the key.
-- Vault passkeys use no attestation, under Tacit's own AAGUID, listed in the community passkey provider list so sites can show its name (todo: all zeros until Tacit has one). They don't claim a hardware key's AAGUID.
+- Vault passkeys use no attestation, under Tacit's own AAGUID (all zeros until Tacit has one, todo), listed in the community passkey provider list so sites can show its name. They don't claim a hardware key's AAGUID.
 
 ### Export
 

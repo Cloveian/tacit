@@ -19,10 +19,11 @@ const CAP: Duration = Duration::from_secs(60 * 60);
 // CTAP 2.1, 6.3
 const NEXT_WITHIN: Duration = Duration::from_secs(30);
 const TRIES: usize = 3;
-// get, totp, add, edit and rm on the socket, and sign-ins and new passkeys from the browsers, in any minute together.
-// probably enough for a person, but not sure (todo)
+// get, totp, add, edit and rm on the socket plus browser sign-ins and new passkeys, together in any minute. probably enough for a person, but not sure (todo)
 pub const LIMIT: usize = 20;
 const LIMIT_WINDOW: Duration = Duration::from_secs(60);
+// chromium's relying party when all it wants is a touch
+const DUMMY: &str = ".dummy";
 // CTAP1_ERR_OTHER, for a vault that couldn't be read or written
 const OTHER: u8 = 0x7f;
 
@@ -371,9 +372,9 @@ impl<P: Prompter> Daemon<P> {
             Request::Reset => Some(("reset", String::new())),
             _ => None,
         };
-        // the same limit as the socket's secrets: a program running as you can talk to the virtual key directly
+        // same limit as secrets on the socket, any program running as you can talk to the virtual key too
         let limited = match &req {
-            Request::MakeCredential(m) => m.rp != ".dummy",
+            Request::MakeCredential(m) => m.rp != DUMMY,
             Request::GetAssertion(g) => g.up,
             _ => false,
         };
@@ -449,7 +450,7 @@ impl<P: Prompter> Daemon<P> {
             return Err(Stop::Status(ctap::PIN_NOT_SET));
         }
         // Chromium asking for a touch: answered, nothing kept
-        if m.rp == ".dummy" {
+        if m.rp == DUMMY {
             self.confirm("A browser wants a touch of the Tacit key.")?;
             let key = passkey::new_key(&mut SysRng);
             let cose = passkey::cose_public(&key)?;

@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::ceremony::{
     ask_password_and_keys, change_password, commit_checkpoint, enroll_device, join,
-    open_checkpoint, open_recovered, revoke_device,
+    open_checkpoint, open_recovered, recovered_keys, revoke_device,
 };
 use crate::login::FIELDS;
 use crate::opening::{Open, device_start, load_chain, open_pin, save};
@@ -602,8 +602,15 @@ fn checkpoint_due(root: &Path, vault: &Vault) -> Res<bool> {
     Ok(Retirable::of(vault, &chain)?.due(trigger::DEFAULT_LIMIT))
 }
 
+// admin action (design.md, Export): password and both printed keys till security keys work, recovery path 1. only a gate, the PIN already opens every key it reads
 fn export(o: &Opts) -> Res<()> {
-    print_export(&open_device(&o.dir()?)?.vault, o)
+    let root = o.dir()?;
+    let open = open_device(&root)?;
+    let (password, printed) = ask_password_and_keys()?;
+    recovered_keys(&root, password.as_bytes(), &printed, false).map_err(
+        |_| "exporting needs the vault password and both recovery keys, and these don't open it",
+    )?;
+    print_export(&open.vault, o)
 }
 
 // no device key at all: the password and two printed keys

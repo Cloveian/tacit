@@ -383,6 +383,56 @@ mod demo {
     }
 
     #[test]
+    fn an_export_needs_the_password_and_both_keys_and_is_age_unless_plain() {
+        let a = dir("export");
+        let da = a.to_str().unwrap();
+        let init = run(
+            &["init", da, "--no-confirm"],
+            &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
+        );
+        assert!(init.ok, "{}", init.err);
+        let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
+        assert!(
+            run(
+                &["add", da, "--title", "wifi", "--password", "hunter2"],
+                &[("TACIT_PIN", PIN)]
+            )
+            .ok
+        );
+        let export = |password: &str, extra: &[&str]| {
+            let mut args = vec!["export", da];
+            args.extend(extra);
+            run(
+                &args,
+                &[
+                    ("TACIT_PIN", PIN),
+                    ("TACIT_PASSWORD", password),
+                    ("TACIT_RECOVERY_1", &k1),
+                    ("TACIT_RECOVERY_2", &k2),
+                    ("TACIT_EXPORT_PASSPHRASE", "a long export passphrase"),
+                ],
+            )
+        };
+        // right PIN and keys, wrong password: nothing on stdout
+        let wrong = export("wrong horse", &[]);
+        assert!(!wrong.ok && wrong.out.is_empty(), "{}", wrong.err);
+        assert!(
+            wrong.err.contains("password and both recovery keys"),
+            "{}",
+            wrong.err
+        );
+        let sealed = export(PASSWORD, &[]);
+        assert!(sealed.ok, "{}", sealed.err);
+        assert!(sealed.out.starts_with("-----BEGIN AGE ENCRYPTED FILE-----"));
+        assert!(!sealed.out.contains("hunter2"));
+        let plain = export(PASSWORD, &["--plain"]);
+        assert!(
+            plain.ok && plain.out.contains("\"hunter2\"") && plain.out.contains("\"basic-auth\"")
+        );
+        std::fs::remove_dir_all(&a).unwrap();
+    }
+
+    #[test]
     fn a_revoked_device_reads_what_it_had_and_nothing_after_and_a_commit_retires_it() {
         let (a, b) = (dir("rev-a"), dir("rev-b"));
         let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());

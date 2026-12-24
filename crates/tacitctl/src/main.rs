@@ -13,9 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use base64ct::{Base64UrlUnpadded, Encoding};
 use rand_core::Rng;
 use tacit_core::entry::EntryId;
 use tacit_core::keys::KeyKind;
+use tacit_core::passkey::{self, Passkey};
 use tacit_core::secret::Secret;
 use tacit_core::totp;
 use tacit_core::trigger::{self, Retirable};
@@ -202,24 +204,65 @@ fn print_export(v: &Vault) -> Res<()> {
     let mut all = Vec::new();
     for id in v.ids() {
         if let Some(r) = v.get(&id)? {
-            let mut m = serde_json::Map::new();
-            m.insert("id".into(), hex(&id).into());
-            for (name, _) in FIELDS {
-                if let Some(val) = first(&r, name) {
-                    m.insert(name.into(), val.into());
-                }
-            }
-            if !r.conflicts.is_empty() {
-                m.insert("conflicts".into(), r.conflicts.clone().into());
-            }
-            if !r.unreadable.is_empty() {
-                m.insert("unreadable".into(), r.unreadable.clone().into());
-            }
-            all.push(serde_json::Value::Object(m));
+            all.push(export_item(&id, &r));
         }
     }
     println!("{}", serde_json::to_string_pretty(&all)?);
     Ok(())
+}
+
+// what the typed part doesnt write goes in `fields` as base64url: a field it doesnt know, every value of a conflict, a passkey whose rp, cred or user is conflicted
+fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
+    let b64 = |b: &[u8]| Base64UrlUnpadded::encode_string(b);
+    let mut m = serde_json::Map::new();
+    let mut written = BTreeSet::new();
+    m.insert("id".into(), hex(id).into());
+    match Passkey::from_fields(&r.fields) {
+        // the names the Credential Exchange Format uses, bytes as base64url, the key as PKCS#8
+        Some(p) => {
+            m.insert("type".into(), "passkey".into());
+            m.insert("rpId".into(), p.rp.into());
+            m.insert("credentialId".into(), b64(&p.cred).into());
+            m.insert("userHandle".into(), b64(&p.user).into());
+            m.insert("username".into(), p.username.into());
+            m.insert("userDisplayName".into(), p.display.into());
+            written.extend(["rp", "cred", "user", "username", "display"]);
+            let key = r.fields.iter().find(|f| f.name == "key");
+            if let Some(k) = key.filter(|k| k.plain.len() == 32) {
+                let secret = Secret::build(|b| b.copy_from_slice(&k.plain));
+                if let Ok(der) = passkey::pkcs8(&secret) {
+                    m.insert("key".into(), b64(&der).into());
+                    written.insert("key");
+                }
+            }
+        }
+        None => {
+            m.insert("type".into(), "login".into());
+            for (name, _) in FIELDS {
+                if let Some(val) = first(r, name) {
+                    m.insert(name.into(), val.into());
+                    written.insert(name);
+                }
+            }
+        }
+    }
+    let mut rest: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for f in &r.fields {
+        if !written.contains(f.name.as_str()) || r.conflicts.contains(&f.name) {
+            rest.entry(&f.name).or_default().push(b64(&f.plain));
+        }
+    }
+    if !rest.is_empty() {
+        let rest = rest.into_iter().map(|(k, v)| (k.to_string(), v.into()));
+        m.insert("fields".into(), serde_json::Map::from_iter(rest).into());
+    }
+    if !r.conflicts.is_empty() {
+        m.insert("conflicts".into(), r.conflicts.clone().into());
+    }
+    if !r.unreadable.is_empty() {
+        m.insert("unreadable".into(), r.unreadable.clone().into());
+    }
+    serde_json::Value::Object(m)
 }
 
 fn init(o: &Opts) -> Res<()> {
@@ -473,5 +516,53 @@ fn main() {
     if let Err(e) = result {
         eprintln!("tacitctl: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tacit_core::vault::Field;
+
+    fn record(fields: &[(&str, &[u8])], conflicts: &[&str]) -> Record {
+        Record {
+            fields: fields
+                .iter()
+                .map(|(name, v)| Field {
+                    name: (*name).into(),
+                    plain: Zeroizing::new(v.to_vec()),
+                })
+                .collect(),
+            conflicts: conflicts.iter().map(|c| (*c).into()).collect(),
+            delete_vs_edit: false,
+            unreadable: Vec::new(),
+            reused: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_passkey_exports_its_key_as_pkcs8_and_a_conflicted_one_still_gets_its_key_out() {
+        let key = Secret::build(|b| b[31] = 1);
+        let b64 = |b: &[u8]| Base64UrlUnpadded::encode_string(b);
+        let mut fields: Vec<(&str, &[u8])> = vec![
+            ("rp", b"example.com"),
+            ("cred", &[7; 16]),
+            ("user", b"u1"),
+            ("username", b"alice"),
+            ("key", key.expose()),
+        ];
+        let p = export_item(&[1; 16], &record(&fields, &[]));
+        assert_eq!(p["type"], "passkey");
+        assert_eq!(p["credentialId"], b64(&[7; 16]));
+        assert_eq!(p["key"], b64(&passkey::pkcs8(&key).unwrap()));
+        assert!(p.get("fields").is_none());
+
+        fields.push(("rp", b"example.org"));
+        let c = export_item(&[1; 16], &record(&fields, &["rp"]));
+        assert_eq!(c["type"], "login");
+        assert_eq!(c["username"], "alice");
+        assert_eq!(c["fields"]["key"][0], b64(key.expose()));
+        assert_eq!(c["fields"]["rp"][1], b64(b"example.org"));
+        assert!(c["fields"].get("username").is_none());
     }
 }

@@ -102,12 +102,25 @@ impl Pinentry {
         if self.cancel.is_cancelled() {
             return Said::Cancelled;
         }
-        let Ok(mut child) = Command::new(&self.program)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
+        let spawn = || {
+            Command::new(&self.program)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        // "text file busy": another thread forked while the program file was open for writing, which passes. tried again
+        let mut got = spawn();
+        for _ in 0..5 {
+            match &got {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    got = spawn();
+                }
+                _ => break,
+            }
+        }
+        let Ok(mut child) = got else {
             eprintln!("tacitd: couldn't start {}", self.program);
             return Said::No;
         };

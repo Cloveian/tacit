@@ -145,5 +145,6 @@ Gives the next kept assertion. Only straight after the GetAssertion or GetNextAs
 ## Not in this version
 
 - The trusted *dih*splay.
+- Export as design.md describes it. `tacitctl export` (with `tacitd` stopped) prints every login and passkey as JSON, passkeys with the Credential Exchange Format's field names, bytes as base64url and the private key as PKCS#8, and whatever else an entry holds (a field the export doesn't know, every value of a conflict) under `fields` as base64url, but not that format's full layout, and not encrypted with age (todo).
 - Export and admin ceremonies over the socket, and approvals through a frontend: every prompt is `pinentry`, which stands in for design.md's minimal prompt of its own.
 - Extensions, attestation other than `none`, Tacit's AAGUID and a product ID of its own.

@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+base64ct = { version = "1.8.3", features = ["alloc"] }
 ciborium = "0.2.2"
 rand_core = "0.10.1"
 serde_json = "1.0.157"

@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::keys::KeyKind;
 use crate::secret::Secret;
 use crate::vault::Field;
+use zeroize::Zeroizing;
 
 pub const UP: u8 = 0x01;
 pub const UV: u8 = 0x04;
@@ -129,6 +130,22 @@ pub fn cose_public(key: &Secret<32>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+// the export form, PKCS#8 (RFC 5958 around RFC 5915's ECPrivateKey with the public point). no [0] curve inside, its in the algorithm id, same as openssl
+// one fixed 138 byte shape for P-256, so the DER by hand over the pkcs8 crate
+pub fn pkcs8(key: &Secret<32>) -> Result<Zeroizing<Vec<u8>>> {
+    let point = signing_key(key)?.verifying_key().to_sec1_point(false);
+    let mut out = Zeroizing::new(Vec::with_capacity(138));
+    out.extend_from_slice(&[
+        0x30, 0x81, 0x87, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+        0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x6d, 0x30,
+        0x6b, 0x02, 0x01, 0x01, 0x04, 0x20,
+    ]);
+    out.extend_from_slice(key.expose());
+    out.extend_from_slice(&[0xa1, 0x44, 0x03, 0x42, 0x00]);
+    out.extend_from_slice(point.as_bytes());
+    Ok(out)
+}
+
 // rpIdHash, flags, a counter that is always 0, and with AT the attested credential
 pub fn auth_data(rp: &str, flags: u8, attested: Option<(&[u8; 16], &[u8])>) -> Vec<u8> {
     let mut out = Sha256::digest(rp.as_bytes()).to_vec();
@@ -177,6 +194,19 @@ mod tests {
             "a5010203262001215820\
              6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
              225820\
+             4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+        );
+    }
+
+    #[test]
+    fn the_export_form_is_pkcs8_as_python_writes_it() {
+        // cryptography's private_bytes(DER, PKCS8, NoEncryption) for the scalar 1
+        assert_eq!(
+            hex(&pkcs8(&one()).unwrap()),
+            "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420\
+             0000000000000000000000000000000000000000000000000000000000000001\
+             a14403420004\
+             6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
              4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
         );
     }

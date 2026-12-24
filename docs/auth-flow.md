@@ -47,20 +47,20 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    REQ["Request arrives over the socket"] --> KIND{"What does it need?"}
+    REQ["Request arrives over the socket, or from a browser through the virtual key"] --> KIND{"What does it need?"}
 
     KIND -- "List entries" --> IDXOPEN{"Index key open?"}
-    IDXOPEN -- "No" --> DEV["Unseal with the device slot"] --> LIST["Return entries"]
+    IDXOPEN -- "No" --> DEV["Unseal with the device slot (the PIN, on a device without one)"] --> LIST["Return entries"]
     IDXOPEN -- "Yes" --> LIST
 
     KIND -- "TOTP, password, non-UV passkey" --> SESOPEN{"Session key open?"}
-    SESOPEN -- "No" --> SESUNLOCK["Device PIN or security key tap"] --> CONSENT
+    SESOPEN -- "No" --> SESUNLOCK["Device PIN or security key tap, which is the consent too"] --> SERVE
     SESOPEN -- "Yes" --> CONSENT["Click or tap to consent; site shown comes from the request"]
     CONSENT --> SERVE["Serve; rate-limited and logged"]
 
     KIND -- "Silent check (up: false)" --> SILENT["Answer from the index, presence flag off, random bytes for a signature"]
 
-    KIND -- "UV passkey, or the browser asks for UV" --> TD1{"Trusted display enrolled?"}
+    KIND -- "UV passkey, the browser asks for UV, or a new passkey" --> TD1{"Trusted display enrolled?"}
     TD1 -- "Yes" --> TDCONF1["Confirm the site on the trusted display"] --> FRESH
     TD1 -- "No" --> FRESH["Fresh non-weak factor: device PIN, key with its PIN, or watch PIN mode"]
     FRESH --> SIGNUV["Sign with UV set"] --> WIPE["Wipe the UV key"]
@@ -70,8 +70,8 @@ flowchart TD
     TD2 -- "No" --> ADMF["Password + security key with its PIN"]
     ADMF --> ADMSIGN["Key signs the change inside itself; password signer signs too"] --> ACT["Publish the signed slot table, or export"]
 
-    LOCK["Device locks, suspends or hibernates"] --> DROP["Drop session and UV keys from memory"]
-    TIMEOUT["5 min without use, or 1 h since unlock"] --> DROPS["Drop the session key"]
+    LOCK["Device locks, suspends or hibernates"] --> DROP["Drop the session, signing and UV keys from memory"]
+    TIMEOUT["5 min without use, or 1 h since unlock"] --> DROPS["Drop the session key and the signing key"]
 ```
 
 ## Enrolling a new device

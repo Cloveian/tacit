@@ -12,10 +12,10 @@ Anything not settled says (todo). What this version leaves out is listed at the 
 
 ## Session
 
-`tacitd` starts locked: no content key is open.
+`tacitd` starts with no content key open, then opens the index from its index slot. `status` says `locked` while the index isn't open, so a device with an index slot is unlocked from the start.
 
 - Unlock is the device's PIN, asked through the prompt below, which opens the device's slot as `tacitctl` does: the index, session and UV keys, and the device's entry-signing key. The UV key is wiped at once unless the request that asked for the PIN uses it.
-- The index key opens at start from the device's own `device` slot, which needs no PIN (design.md, Keys and slots), and stays open until `tacitd` stops. Its private key is `local/index.tpm`, sealed to the TPM with no PIN and `noDA` so a lockout from wrong PINs doesn't close it, or `local/index.key` next to a device key kept in a file. `init`, `enroll` and `join` make it. A device made before index slots has none, and its index opens with the first PIN instead.
+- The index key opens at start from the device's own `device` slot, which needs no PIN (design.md, Keys and slots), and stays open until `tacitd` stops. Its private key is `local/index.tpm`, sealed to the TPM with no PIN and `noDA` so a lockout from wrong PINs doesn't close it, or `local/index.key` next to a device key kept in a file. Its X25519 key is HKDF-SHA256 of that 32-byte secret with the info `tacit device index slot`, a device-local derivation like the stand-in's (part 3's platform bindings will settle those labels, todo). `init`, `enroll` and `join` make it. A device made before index slots has none, and its index opens with the first PIN instead.
 - The session key and the entry-signing key are dropped together after 5 minutes without a request that used them, or 1 hour after the unlock, whichever comes first. Those are design.md's defaults, and setting them isn't in this version (todo). A later request that needs them asks for the PIN again.
 - The UV key is only ever open for the one request that asked for a fresh PIN, and wiped when that request has its answer.
 - A fresh factor is the PIN again. It opens the slot again, so it also counts as an unlock and restarts both session timeouts.
@@ -61,15 +61,15 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 | `edit` | `name`, `fields` | | Session, click |
 | `rm` | `name` | | Session, click |
 
-`name` is an item's ID, an ID prefix of at least 4 hex digits, or a title, and has to match exactly one item. Byte fields (a passkey's `cred` and `user`) are given as lowercase hex. `add` and `edit` take login fields only (part 2, What an entry holds). Passkeys are only made through the virtual key.
+`name` is an item's ID, an ID prefix of at least 4 hex digits, or a title (ASCII case ignored), and has to match exactly one item. Byte fields (a passkey's `cred` and `user`) are given as lowercase hex. `add` and `edit` take login fields only (part 2, What an entry holds). Passkeys are only made through the virtual key.
 
 Export, enrolment, revocation and every other admin ceremony aren't on the socket in this version. `tacitctl` does them on the folder directly when `tacitd` isn't running (todo, design.md's Export makes export an admin action confirmed on the trusted display, which the socket will carry).
 
 ## Request log
 
-Every request but `status` and `log` gets a line in `local/log`: `time request client outcome epoch detail`, the time in unix seconds. `client` is `virtual-key` for the browsers, or the name the other end of the socket gives itself in `/proc/<pid>/comm`, which a program can set to anything, so it's a hint. `outcome` is `ok`, `no`, `cancelled`, `none` (no passkey for the site), `excluded`, `limited` (the rate limit below) or `error`. `detail` is the site (and the user name, for a new passkey) or the item, sealed under the index key of the newest epoch held (`request log` label, part 1, with the rest of the line in the AAD, so a detail can't be moved to another line and a line edited around one stops opening it), as hex, or `-` with epoch 0 when no index key was open. Nothing is padded, so the hex still gives the detail's length away. The file keeps the last 1000 lines, trimmed back to them once it reaches 1200, so it never grows past that.
+Every socket request but `status` and `log`, and every MakeCredential, GetAssertion and Reset from the browsers, gets a line in `local/log` (GetInfo and GetNextAssertion don't, the first says nothing and the second rides on its GetAssertion's line): `time request client outcome epoch detail`, the time in unix seconds. `client` is `virtual-key` for the browsers, or the name the other end of the socket gives itself in `/proc/<pid>/comm`, which a program can set to anything, so it's a hint. `outcome` is `ok`, `no`, `cancelled`, `none` (no passkey for the site), `excluded`, `limited` (the rate limit below) or `error`. `detail` is the site (and the user name, for a new passkey) or the item, sealed under the index key of the newest epoch held (`request log` label, part 1, with the rest of the line in the AAD, so a detail can't be moved to another line and a line edited around one stops opening it), as hex, or `-` with epoch 0 when no index key was open. Nothing is padded, so the hex still gives the detail's length away. The file keeps the last 1000 lines, trimmed back to them once it reaches 1200, so it never grows past that.
 
-`get`, `totp`, `add`, `edit` and `rm` on the socket are refused once 20 of them have come in within a minute, probably enough for a person, but not sure (todo). The refasal comes before any prompt and doesn't count toward the 20. Browser requests aren't limited: a sign-in or a new passkey already waits for a PIN or a click, and a silent check gives back no real signature, only which passkey the site has, which `list` gives too.
+`get`, `totp`, `add`, `edit` and `rm` on the socket, and sign-ins and new passkeys from the browsers, are refused once 20 of them together have come in within a minute, probably enough for a person, but not sure (todo). A program running as you can talk to the virtual key as directly as to the socket, which is why the browsers count too. The refasal comes before any prompt, doesn't count toward the 20, and is logged as `limited`. Silent checks aren't limited: they give back no real signature, only which passkey the site has, which `list` gives too. The `request` column is the socket op, or `make`, `sign-in`, `silent` or `reset`.
 
 The log is a record, not a defence: a program running as you can push the last 1000 lines out by sending requests that aren't limited (`list`, `lock`), and design.md's malware row already gives it that much. What it can't do is make a line say something else, since the AAD binds each detail to its line.
 
@@ -96,7 +96,7 @@ FIDO CTAP 2.1, section 11.2, as a full-speed USB key with 64-byte reports.
 - `INIT` on the broadcast channel gives a new random channel, on a channel it resyncs it. Capabilities: `WINK` and `CBOR`, with `NMSG` (no U2F).
 - `PING` echoes, `WINK` answers empty, `CBOR` carries CTAP2, `CANCEL` cancels the open request on that channel.
 - `MSG` (U2F) answers `ERROR` `INVALID_CMD`.
-- While one channel's request is open, any other channel gets `ERROR` `CHANNEL_BUSY`.
+- While one channel's request is open, any other message but `INIT` and `CANCEL` gets `ERROR` `CHANNEL_BUSY`, on that channel too.
 - While a request is open, a `KEEPALIVE` goes out every 100 ms: status 2 (waiting for the user) while its prompt is up, status 1 (processing) otherwise, also while it waits behind a socket request's prompt. A `CANCEL` on that channel closes the prompt and the request answers `KEEPALIVE_CANCEL` (`0x2D`). An `INIT` on that channel drops the request and its answer. A link to `tacit-uhid` that goes closes the prompt too.
 - A message that isn't whole 500 ms after its init packet is dropped and its channel gets `ERROR` `MSG_TIMEOUT`, so other channels aren't kept `BUSY`.
 
@@ -145,6 +145,7 @@ Gives the next kept assertion. Only straight after the GetAssertion or GetNextAs
 ## Not in this version
 
 - The trusted *dih*splay.
+- Keys in `memfd_secret` or `mlock`ed memory (design.md, Memory): they're zeroized after use and the process is undumpable, but can be swapped (todo, `mlockall` doesn't fit the stand-in's 256 MiB Argon2).
 - Export as design.md describes it in full. `tacitctl export` (with `tacitd` stopped) prints every login and passkey as JSON, passkeys with the Credential Exchange Format's field names, bytes as base64url and the private key as PKCS#8, and whatever else an entry holds (a field the export doesn't know, every value of a conflict) under `fields` as base64url, but not that format's full layout (todo). It is encrypted with age, ASCII-armored, to a passphrase it asks for twice, or with `--to` to an age recipient (X25519 or post-quantum); `--plain` prints the JSON itself, with a warning, and is refused next to `--to`. A passphrase left empty is made up: eight words from the recovery keys' list (88 bits), shown once on stderr, and only when stderr is a terminal. It isn't an admin action yet, passkeys marked UV go out under the PIN that opened the export rather than a fresh UV unlock of their own, and passkeys on hardware security keys aren't listed, since nothing about them is stored yet (todo).
-- Export and admin ceremonies over the socket, and approvals through a frontend: every prompt is `pinentry`, which stands in for design.md's minimal prompt of its own.
+- Export and admin ceremonies over the socket, and approvals through a frontend: every prompt is `pinentry`, design.md's minimal prompt.
 - Extensions, attestation other than `none`, Tacit's AAGUID and a product ID of its own.

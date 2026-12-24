@@ -10,11 +10,13 @@ Tried on swtpm 0.10.2 (so the lockout could be tripped freely) and, for the harm
 - `wire.sh`: what a bus sniffer gets. `tpm2_unseal -p <PIN>` doesn't send the PIN, it starts an unsalted HMAC session, but that HMAC is keyed with the PIN alone, so `crack.py` gets a 4-digit PIN back from the recording in well under a second, with no TPM and nothing counted. The unsealed secret also crosses in the clear. Through a session salted and bound to a primary key with encryption both ways, neither the PIN nor the secret can be found in the recording, and a wrong PIN through it is still counted.
 - `real.sh` on the firmware TPM: 32 tries, then one back every 2 hours, 24 hours after a wrong lockout password. Lockout authorisation was already set on this machine, by whom isn't known (todo). Reading these needs only access to the TPM. A primary, a seal and a load took about 0.8 s through the command line tools, a salted session and an unseal about 0.6 s. Both a fresh primary and systemd's SRK (`0x81000001`) work as the salt key.
 - With those numbers a guesser gets 32 + 4,380 PINs in the first year, so 4 digits are all tried in about 2.3 years and 6 digits in about 228.
-- `/dev/tpmrm0` is `root:tss`, mode 0660, and nothing gives it to the logged-in user (no `uaccess` rule), so a `tacitd` running as you needs the `tss` group or a rule of its own.
+- `/dev/tpmrm0` is `root:tss`, mode 0660, and nothing gives it to the logged-in user (no `uaccess` rule), so a `tacitd` running as you needs the `tss` group or a rule of its own. (Since then `dist/udev/70-tacit-tpm.rules` is that rule.)
 
 Not tried: the same on Windows (TBS, whether a normal process can make DA-protected objects, whether Hello and BitLocker share the counter). The calls from Rust are in `crates/tacit-tpm`, with the same checks as tests on swtpm (the bus one through a TCP relay, since `tss-esapi` can't load the pcap tcti).
 
 ## A virtual security key on Linux (`uhid/`), 2026-12-20
+
+What this became: `crates/tacit-uhid` holds `/dev/uhid` and `crates/tacitd` answers CTAP2 from the vault ([docs/spec/tacitd.md](../docs/spec/tacitd.md)).
 
 `vkey.py` creates a FIDO HID device on `/dev/uhid` and answers CTAPHID and CTAP2 (GetInfo, MakeCredential, GetAssertion, ES256, "none" attestation). User presence is granted on the spot, credentials stay in memory.
 

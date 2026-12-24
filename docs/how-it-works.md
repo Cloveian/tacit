@@ -6,7 +6,7 @@ okie so this is the plain version, in the order `tacitctl demo` shows things. th
 
 Every login, TOTP seed and note is an **entry**: one small file named by the SHA-256 of its own bytes. The titles, usernames, passwords and notes inside are encrypted (XChaCha20-Poly1305) under keys that never sit in the folder in the clear. What's left readable is what sync needs: the field names and which key each one uses, which device wrote it, that device's counter, and a version vector saying what it had seen. So a cloud drive, a thief or a relay can tell when an entry changes, which device did it and what got deleted, but not what any of it says.
 
-Three keys cover the content: an **index** key (titles, so a list can be drawn), a **session** key (the secrets) and a **UV** key (what needs a fresh user verification, like exporting a passkey). The fourth, the **vault secret**, encrypts nothing and is what makes the admin password signer. A new set of all four is an **epoch**.
+Three keys cover the content: an **index** key (titles, so a list can be drawn), a **session** key (the secrets) and a **UV** key (what needs a fresh user verification, like signing in with a passkey). The fourth, the **vault secret**, encrypts nothing and is what makes the admin password signer. A new set of all four is an **epoch**.
 
 ## 2. Who can open it
 
@@ -43,6 +43,6 @@ The device key is gone, so the PIN is no use. The password plus both paper keys 
 
 ## What isn't real yet
 
-The device key is a file in the demo (`tacitctl` can seal it to a TPM on Linux instead, see [the README](../README.md)), sync is copying files, there is no relay, no passkeys, no apps, and it hasn't been audited. The browser demo runs the same core, compiled to WebAssembly, but on a vault that only lives in the page.
+The device key is a file in the demo (`tacitctl` can seal it to a TPM on Linux instead, see [the README](../README.md)), sync is copying files, there is no relay and no apps, and it hasn't been audited. Passkeys need `tacitd` and its virtual security key, which this walk-through doesn't run ([setting them up](linux-setup.md)). The browser demo runs the same core, compiled to WebAssembly, but on a vault that only lives in the page.
 
 The primitives are all established ones. The new part is how they fit together, so that part is written down first, in the spec, and tested with random runs where a few devices add, edit, revoke, checkpoint and sync in any order and still have to end up with the same logins.

@@ -175,7 +175,7 @@ In v1, `tacitd` runs as you, like ssh-agent and gpg-agent. Yama's default `ptrac
 
 It reaches the TPM through `/dev/tpmrm0`, which *dih*stributions give to the `tss` group and not to the logged-in user. The package adds a `uaccess` udev rule for it, so whoever is logged in at the seat gets it, with no admin step and no fresh login. The `tss` group stays the way for a machine used without a seat (over ssh only). Either way every program running as you can use the TPM too. The PIN is still counted by the lockout and the device slot already opens for code running as you, so the one new thing it gets is using up the TPM-wide tries on purpose.
 
-To limit what malware can get by asking, exports and bulk requests need confirmation on the trusted display, and requests are rate-limited and logged. Each log line is sealed with the index key, since the sites in it are index data. Only the time, request type, client and outcome stay readable without unlocking.
+To limit what malware can get by asking, exports and bulk requests need confirmation on the trusted display, and requests are rate-limited and logged. What each log line is about (the site or the item) is sealed with the index key, since the sites in it are index data. Only the time, request type, client, outcome and the key's epoch stay readable without unlocking.
 
 #### Frontends
 
@@ -183,7 +183,7 @@ Everything `tacitd` does is available over its documented socket API, which `tac
 
 Any program running as you can send those too, so an approval given on the same computer is only as strong as that session, which the malware row already states. Approvals that matter come from the trusted display.
 
-When no frontend is running, `tacitd` falls back to a minimal prompt of its own, so requests don't hang waiting for one.
+When no frontend is running, `tacitd` falls back to a minimal prompt, `pinentry` (the one GnuPG uses), so requests don't hang waiting for one.
 
 #### Memory
 
@@ -374,7 +374,7 @@ Sites read flags in the authenticator data to decide how much to trust a passkey
 - Backup eligible (BE) is set on every passkey in the vault, since all of them sync. It is fixed when the passkey is created.
 - Backup state (BS) is set once the passkey is sealed somewhere besides the device that created it: another enrolled device or the recovery secret. At default settings that is immediate.
 - Passkeys on Tacit Key and other hardware security keys set neither, since they can't leave the key.
-- Vault passkeys use no attestation, under Tacit's own AAGUID, listed in the community passkey provider list so sites can show its name. They don't claim a hardware key's AAGUID.
+- Vault passkeys use no attestation, under Tacit's own AAGUID, listed in the community passkey provider list so sites can show its name (todo: all zeros until Tacit has one). They don't claim a hardware key's AAGUID.
 
 ### Export
 

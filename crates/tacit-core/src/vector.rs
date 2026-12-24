@@ -19,6 +19,11 @@ const VAULT: VaultId = [0x11; 16];
 const DEVICE: DeviceId = [0x22; 16];
 const DEVICE_SIGN: [u8; 32] = [0x33; 32];
 const DEVICE_SLOT: [u8; 32] = [0x44; 32];
+// the device's index slot (tacitd.md, Session) and a passkey's P-256 scalar
+const DEVICE_INDEX: [u8; 32] = [0x66; 32];
+const PASSKEY_KEY: [u8; 32] = [0x55; 32];
+// a request-log line (tacitd.md, Request log)
+const LOG_TIME: u64 = 1_700_000_100;
 const PASSWORD: &[u8] = b"correct horse battery staple";
 const TS: u64 = 1_700_000_000;
 
@@ -27,12 +32,13 @@ type Files = Vec<(String, Vec<u8>)>;
 
 fn made() -> (Setup, PrivateKey) {
     let (sk, slot_pub) = PrivateKey::from_scalar(&Secret::new(DEVICE_SLOT)).unwrap();
+    let (_, index_pub) = PrivateKey::from_scalar(&Secret::new(DEVICE_INDEX)).unwrap();
     let inp = SetupIn {
         vault: VAULT,
         device: DEVICE,
         device_sign: public_key(&Secret::new(DEVICE_SIGN)),
         device_slot: slot_pub,
-        device_index: None,
+        device_index: Some(index_pub),
         password: PASSWORD,
         retyped: PASSWORD,
         argon: argon2::FLOOR,
@@ -42,8 +48,19 @@ fn made() -> (Setup, PrivateKey) {
 
 const BANK: [u8; 16] = [0xb0; 16];
 const MAIL: [u8; 16] = [0xb1; 16];
+const PASSKEY: [u8; 16] = [0xb2; 16];
 
-// two logins, an edit of one password and a delete of the other
+fn passkey() -> crate::passkey::Passkey {
+    crate::passkey::Passkey {
+        rp: "example.com".into(),
+        cred: [0xc5; 16],
+        user: b"user-1".to_vec(),
+        username: "me@example.com".into(),
+        display: "Me".into(),
+    }
+}
+
+// two logins, an edit of one password, a delete of the other, and a passkey marked UV
 fn written(s: &Setup) -> (Vault, Vec<Entry>) {
     let keys = KeyKind::ALL
         .into_iter()
@@ -74,6 +91,12 @@ fn written(s: &Setup) -> (Vault, Vec<Entry>) {
         v.put(BANK, &[("password", KeyKind::Session, b"hunter3")], rng)
             .unwrap(),
         v.delete(MAIL).unwrap(),
+        v.put(
+            PASSKEY,
+            &passkey().fields(&Secret::new(PASSKEY_KEY), true),
+            rng,
+        )
+        .unwrap(),
     ];
     (v, es)
 }
@@ -124,6 +147,7 @@ fn expect(s: &Setup) -> String {
     line(format!("device {}", hex(&DEVICE)));
     line(format!("device-sign-seed {}", hex(&DEVICE_SIGN)));
     line(format!("device-slot-scalar {}", hex(&DEVICE_SLOT)));
+    line(format!("device-index-scalar {}", hex(&DEVICE_INDEX)));
     line(format!("password {}", String::from_utf8_lossy(PASSWORD)));
     for (i, k) in s.printed.iter().enumerate() {
         line(format!(
@@ -144,6 +168,37 @@ fn expect(s: &Setup) -> String {
     line(format!("value {} password hunter3", hex(&BANK)));
     line(format!("value {} totp JBSWY3DPEHPK3PXP", hex(&BANK)));
     line(format!("deleted {}", hex(&MAIL)));
+    let p = passkey();
+    line(format!("value {} rp {}", hex(&PASSKEY), p.rp));
+    line(format!("value-hex {} cred {}", hex(&PASSKEY), hex(&p.cred)));
+    line(format!("value-hex {} user {}", hex(&PASSKEY), hex(&p.user)));
+    line(format!("value {} username {}", hex(&PASSKEY), p.username));
+    line(format!("value {} display {}", hex(&PASSKEY), p.display));
+    line(format!(
+        "value-hex {} key {}",
+        hex(&PASSKEY),
+        hex(&PASSKEY_KEY)
+    ));
+    // a log line as tacitd writes it: time request client outcome epoch, then the sealed detail and what it opens to
+    let l = crate::reqlog::Line {
+        time: LOG_TIME,
+        request: "get",
+        client: "tacitctl",
+        outcome: "ok",
+    };
+    let sealed = crate::reqlog::seal(
+        &VAULT,
+        1,
+        s.keys.get(KeyKind::Index),
+        &l,
+        "Bank",
+        &mut Fixed(0x10),
+    )
+    .unwrap();
+    line(format!(
+        "log {LOG_TIME} get tacitctl ok 1 {} Bank",
+        hex(&sealed)
+    ));
     t
 }
 
@@ -195,8 +250,29 @@ mod tests {
                 seal
             })
             .collect();
-        let device_slot = table.devices[0].slots[0];
-        let by_device = open_seals(&table, &VAULT, &device_slot, &sk, &seals).unwrap();
+        let slot_of = |kind: SlotKind| {
+            table
+                .slots
+                .iter()
+                .find(|x| x.kind == kind && table.devices[0].slots.contains(&x.id))
+                .unwrap()
+                .id
+        };
+        let by_device =
+            open_seals(&table, &VAULT, &slot_of(SlotKind::DevicePin), &sk, &seals).unwrap();
+        let (index_sk, _) = PrivateKey::from_scalar(&Secret::new(DEVICE_INDEX)).unwrap();
+        let by_index = open_seals(
+            &table,
+            &VAULT,
+            &slot_of(SlotKind::Device),
+            &index_sk,
+            &seals,
+        )
+        .unwrap();
+        assert_eq!(
+            by_index.keys().map(|k| k.1).collect::<Vec<_>>(),
+            [KeyKind::Index]
+        );
         let rsk = recovery_slot_key(&table, &VAULT, &s.printed, PASSWORD).unwrap();
         let recovery = table
             .slots
@@ -228,6 +304,11 @@ mod tests {
         assert_eq!(text("password"), "hunter3");
         assert_eq!(text("title"), "Bank");
         assert!(v.get(&MAIL).unwrap().is_none());
+        let pk = v.get(&PASSKEY).unwrap().unwrap();
+        assert_eq!(
+            crate::passkey::Passkey::from_fields(&pk.fields),
+            Some(passkey())
+        );
 
         let sums = read("summaries");
         let sum = Summary::from_bytes(&sums[0].1, &VAULT).unwrap();
@@ -237,7 +318,8 @@ mod tests {
 
         let chunks = read("manifests");
         let items = manifest::parse(&chunks[0].1, &VAULT).unwrap();
-        assert_eq!(items.len(), 4);
+        // the bank's four fields and the passkey's six
+        assert_eq!(items.len(), 10);
         assert_eq!(
             manifest::chunks(&VAULT, &items, manifest::CHUNK_MAX).unwrap(),
             vec![chunks[0].1.clone()]

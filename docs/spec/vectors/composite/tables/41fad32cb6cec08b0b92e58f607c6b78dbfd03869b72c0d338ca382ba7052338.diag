@@ -26,6 +26,15 @@
   },
   "slots": [
     {
+      "id": h'1c96318f140496819ec7943ff5d2e56a',
+      "pub": h'219e4d800da968d2a5fcb009c784f4746c7138edb9ee4844b739e830b05cf424',
+      "keys": [
+        0
+      ],
+      "kind": "device",
+      "needs": []
+    },
+    {
       "id": h'da13f7c621e72a6478980fb53270b6d9',
       "pub": h'ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b',
       "keys": [
@@ -71,6 +80,7 @@
       "id": h'22222222222222222222222222222222',
       "sign": h'17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce',
       "slots": [
+        h'1c96318f140496819ec7943ff5d2e56a',
         h'da13f7c621e72a6478980fb53270b6d9'
       ],
       "state": "active"

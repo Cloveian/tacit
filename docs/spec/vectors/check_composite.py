@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 # reads docs/spec/vectors/composite without any of the Rust: decodes every object, checks it is canonical CBOR (re-encodes to the same
 # bytes), checks the names, the entry and summary signatures, the table's key check values, decrypts every entry value and compares
-# it with expect.txt, and the .diag twins have to match. `--diag` writes them instead.
+# it with expect.txt, checks the device's index slot, the passkey and a request log line, and the .diag twins have to match. `--diag`
+# writes them instead.
 # not covered here: the HPKE key seals, Argon2id, the recovery split (RFC 9180 / RFC 9106 vectors and shamir.py cover those)
 # usage: python3 check_composite.py [--diag]
 import hashlib, hmac, os, struct, sys
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 ROOT = os.environ.get("TACIT_VECTOR_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "composite")
@@ -147,12 +151,20 @@ def hchacha20(key, n16):
     return struct.pack("<8I", *(s[0:4] + s[12:16]))
 
 
-def open_value(key, vault, ep, kind, entry, field, sealed):
+def open_sealed(key, vault, ep, kind, aad, sealed):
     n, ct, c = sealed["n"], sealed["ct"], sealed["c"]
     ck = hkdf(key, label("content commit", vault, ep, kind))
     assert hmac.compare_digest(hmac.new(ck, n + ct, hashlib.sha256).digest(), c), "commitment"
-    aad = label("content", vault, ep, kind, entry, field)
     return ChaCha20Poly1305(hchacha20(key, n[:16])).decrypt(b"\0\0\0\0" + n[16:], ct, aad)
+
+
+def open_value(key, vault, ep, kind, entry, field, sealed):
+    return open_sealed(key, vault, ep, kind, label("content", vault, ep, kind, entry, field), sealed)
+
+
+# a request log detail (tacitd.md, Request log), under the index key with the rest of its line as AAD
+def open_log(key, vault, ep, time, request, client, outcome, sealed):
+    return open_sealed(key, vault, ep, 0, label("request log", vault, ep, time, request, client, outcome), sealed)
 
 
 # ---- the files
@@ -166,13 +178,17 @@ def files(sub):
 
 
 def expect():
-    out = {"value": [], "deleted": [], "key": {}}
+    out = {"value": [], "deleted": [], "key": {}, "log": []}
     for line in open(os.path.join(ROOT, "expect.txt")).read().splitlines():
         w = line.split(" ", 3)
         if w[0] == "key":
             out["key"][int(w[2])] = bytes.fromhex(w[3])
         elif w[0] == "value":
             out["value"].append((bytes.fromhex(w[1]), w[2], w[3].encode()))
+        elif w[0] == "value-hex":
+            out["value"].append((bytes.fromhex(w[1]), w[2], bytes.fromhex(w[3])))
+        elif w[0] == "log":
+            out["log"].append(line.split(" ", 7)[1:])
         elif w[0] == "deleted":
             out["deleted"].append(bytes.fromhex(w[1]))
         else:
@@ -241,6 +257,43 @@ def main():
     for e_id in ex["deleted"]:
         assert (e_id, "del", b"") in seen, "no tombstone"
     ok.append("entry and summary signatures verify, every value opens and says what expect.txt says")
+
+    # the device's index slot (tacitd.md, Session): a `device` slot of its own with the index key alone
+    slots = {s["id"]: s for s in table["slots"]}
+    own = [slots[i] for i in device["slots"]]
+    assert sorted(s["kind"] for s in own) == ["device", "device-pin"], "the device's slots"
+    (index_slot,) = [s for s in own if s["kind"] == "device"]
+    assert index_slot["keys"] == [0], "the index slot holds the index alone"
+    index_pub = X25519PrivateKey.from_private_bytes(bytes.fromhex(ex["device-index-scalar"])).public_key()
+    assert index_pub.public_bytes(Encoding.Raw, PublicFormat.Raw) == index_slot["pub"], "index slot key is not the scalar's"
+    seals = [o for p, o in docs.items() if p.startswith("seals/" + index_slot["id"].hex() + "/")]
+    assert [s["kind"] for s in seals] == [0], "one seal, of the index key, for the index slot"
+    (pin_slot,) = [s for s in own if s["kind"] == "device-pin"]
+    pin_pub = X25519PrivateKey.from_private_bytes(bytes.fromhex(ex["device-slot-scalar"])).public_key()
+    assert pin_pub.public_bytes(Encoding.Raw, PublicFormat.Raw) == pin_slot["pub"], "device + PIN slot key is not the scalar's"
+    ok.append("the device's two slots are its scalars' keys, and the index slot holds the index key alone")
+
+    # the passkey (vault-format-2.md, What an entry holds): index fields under the index key, its key under the UV key as a P-256 scalar
+    passkeys = [e for e in docs.values() if e["t"] == "entry" and any(v["f"] == "cred" for v in e["vals"])]
+    assert passkeys, "no passkey"
+    for e in passkeys:
+        indexed = [v["k"] for v in e["vals"] if v["f"] in ("rp", "cred", "user", "username", "display")]
+        assert all(k == 0 for k in indexed), "a passkey's index fields sit under the index key"
+        (key,) = [v for v in e["vals"] if v["f"] == "key"]
+        assert key["k"] == 2, "a passkey marked UV keeps its key under the UV key"
+        scalar = open_value(ex["key"][2], vault, key["ep"], 2, e["id"], "key", key["ct"])
+        ec.derive_private_key(int.from_bytes(scalar, "big"), ec.SECP256R1())
+    ok.append("the passkey's index fields open under the index key, its key under the UV key, and it is a P-256 key")
+
+    for time, request, client, outcome, ep, sealed, plain in ex["log"]:
+        got = open_log(ex["key"][0], vault, int(ep), int(time), request, client, outcome, decode(bytes.fromhex(sealed)))
+        assert got == plain.encode(), "log detail"
+        try:
+            open_log(ex["key"][0], vault, int(ep), int(time), request, client, "no", decode(bytes.fromhex(sealed)))
+            raise AssertionError("a log detail opened on an edited line")
+        except InvalidTag:
+            pass
+    ok.append("the request log line's detail opens under the index key, and not once its line is edited")
 
     (manifest,) = [o for p, o in docs.items() if p.startswith("manifests")]
     want = sorted((e, f, vv) for (e, f), vv in live.items() if e not in dead)

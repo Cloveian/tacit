@@ -2,6 +2,7 @@ vault 11111111111111111111111111111111
 device 22222222222222222222222222222222
 device-sign-seed 3333333333333333333333333333333333333333333333333333333333333333
 device-slot-scalar 4444444444444444444444444444444444444444444444444444444444444444
+device-index-scalar 6666666666666666666666666666666666666666666666666666666666666666
 password correct horse battery staple
 recovery-key 1 service ugly warfare save mushroom capital gaze attend board girl sell cook clarify olive giggle emotion belt able jar clutch morning dad honey bitter
 recovery-key 2 comfort certain material pyramid edit wish bacon arrive myth panic road junior olympic decline outer fade degree hurry real female brave pause amount guilt
@@ -14,3 +15,10 @@ value b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0 username me@example.com
 value b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0 password hunter3
 value b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0 totp JBSWY3DPEHPK3PXP
 deleted b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
+value b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 rp example.com
+value-hex b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 cred c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5
+value-hex b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 user 757365722d31
+value b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 username me@example.com
+value b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 display Me
+value-hex b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 key 5555555555555555555555555555555555555555555555555555555555555555
+log 1700000100 get tacitctl ok 1 a36163582073d68146703f47f7dc4e293c6db4b7926ee2a461a62a4b213d066084f7d05452616e5818101890115557bd74567e74b6d1fce592319b46525a9e61b162637454cef98383b5b647a9a7d1b8e4acc041e26cf1e1f2 Bank

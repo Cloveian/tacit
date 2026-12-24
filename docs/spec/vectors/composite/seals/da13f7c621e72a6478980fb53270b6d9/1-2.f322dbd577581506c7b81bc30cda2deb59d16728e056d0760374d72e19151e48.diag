@@ -1,0 +1,10 @@
+{
+  "t": "key-seal",
+  "v": 1,
+  "ct": h'33f20469e62a28465ecedd69b2f9a70261448d9ffd189d29cc911813b60f7eb40c0759cac69c63bece04cdc27f4c081e',
+  "enc": h'e6dd223a74dc57c32e6b3b2eb83a9481c9fbb0a66c722a380fcdf95c3ec19345',
+  "kind": 2,
+  "slot": h'da13f7c621e72a6478980fb53270b6d9',
+  "epoch": 1,
+  "vault": h'11111111111111111111111111111111'
+}

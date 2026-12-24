@@ -72,7 +72,7 @@ fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
     };
     let name = comm(cred.pid);
     while let Some(body) = wire::read(&mut s)? {
-        let reply = match cbor::decode(&body) {
+        let mut reply = match cbor::decode(&body) {
             Ok(req) => {
                 let (tx, rx) = mpsc::channel();
                 jobs.send(Job::Api(req, name.clone(), tx))?;
@@ -83,7 +83,9 @@ fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
                 (Value::Text("err".into()), Value::Text(e.to_string())),
             ]),
         };
-        wire::write(&mut s, &reply)?;
+        let sent = wire::write(&mut s, &reply);
+        cbor::wipe(&mut reply);
+        sent?;
     }
     Ok(())
 }
@@ -322,8 +324,13 @@ fn run(root: PathBuf) -> Res<()> {
                 let _ = reply.send(d.ctap(&msg));
                 cancel.running(0);
             }
-            Ok(Job::Api(req, client, reply)) => {
-                let _ = reply.send(ops::handle(&mut d, &req, &client));
+            Ok(Job::Api(mut req, client, reply)) => {
+                let answer = ops::handle(&mut d, &req, &client);
+                cbor::wipe(&mut req);
+                // a client gone before its answer leaves it here, still to be wiped
+                if let Err(mpsc::SendError(mut answer)) = reply.send(answer) {
+                    cbor::wipe(&mut answer);
+                }
             }
             Ok(Job::Lock) => {
                 d.drop_session();

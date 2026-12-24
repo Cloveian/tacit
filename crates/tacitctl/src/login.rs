@@ -1,18 +1,20 @@
 // generated passwords, and the login fields from the core
 pub use tacit_core::login::FIELDS;
+use zeroize::Zeroizing;
 
 // 64 symbols, so a masked random byte has no bias
 const ALPHABET: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
 
-pub fn generate(len: usize, rng: &mut impl rand_core::CryptoRng) -> String {
-    let mut bytes = vec![0u8; len];
+// sized up front so it never reallocates
+pub fn generate(len: usize, rng: &mut impl rand_core::CryptoRng) -> Zeroizing<String> {
+    let mut bytes = Zeroizing::new(vec![0u8; len]);
     rng.fill_bytes(&mut bytes);
-    let pw = bytes
-        .iter()
-        .filter_map(|b| ALPHABET.get(usize::from(b & 63)))
-        .map(|c| char::from(*c))
-        .collect();
-    zeroize::Zeroize::zeroize(&mut bytes);
+    let mut pw = Zeroizing::new(String::with_capacity(len));
+    for b in bytes.iter() {
+        if let Some(c) = ALPHABET.get(usize::from(b & 63)) {
+            pw.push(char::from(*c));
+        }
+    }
     pw
 }
 

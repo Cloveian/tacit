@@ -5,6 +5,7 @@ use std::path::Path;
 use ciborium::value::Value;
 use tacit_core::cbor;
 use tacitd::wire;
+use zeroize::Zeroizing;
 
 use crate::login::FIELDS;
 use crate::{Given, Opts, Res, changes, code_line, device, given, hex};
@@ -15,13 +16,38 @@ fn text(s: &str) -> Value {
     Value::Text(s.into())
 }
 
-fn call(s: &mut UnixStream, op: &str, mut args: Vec<(Value, Value)>) -> Res<Vec<(Value, Value)>> {
+// a reply can hold a password, so it's wiped when it goes
+struct Reply(Vec<(Value, Value)>);
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        for (k, v) in &mut self.0 {
+            cbor::wipe(k);
+            cbor::wipe(v);
+        }
+    }
+}
+
+impl std::ops::Deref for Reply {
+    type Target = [(Value, Value)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn call(s: &mut UnixStream, op: &str, mut args: Vec<(Value, Value)>) -> Res<Reply> {
     args.push((text("op"), text(op)));
-    wire::write(s, &Value::Map(args))?;
+    let mut req = Value::Map(args);
+    let sent = wire::write(s, &req);
+    cbor::wipe(&mut req);
+    sent?;
     let reply = wire::read(s)?.ok_or("tacitd hung up")?;
-    let reply = cbor::decode(&reply)?
-        .into_map()
-        .map_err(|_| "tacitd answered something that isn't a map")?;
+    let reply = Reply(
+        cbor::decode(&reply)?
+            .into_map()
+            .map_err(|_| "tacitd answered something that isn't a map")?,
+    );
     if field(&reply, "ok") == Some(&Value::Bool(true)) {
         return Ok(reply);
     }
@@ -42,16 +68,19 @@ fn shown<'a>(m: &'a [(Value, Value)], name: &str) -> &'a str {
 }
 
 // site or program text made safe for a terminal: a control char (an escape that rewrites the screen or sets the clipbaord) or bidi override shows as its code
+// sized up front, it can be a password
 fn safe(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_control() || tacitd::bidi(c) {
-                format!("\\u{{{:x}}}", c as u32)
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    let hidden = |c: char| c.is_control() || tacitd::bidi(c);
+    // an escape is at most 10 bytes, \u{10ffff}
+    let mut out = String::with_capacity(s.len() + 10 * s.chars().filter(|&c| hidden(c)).count());
+    for c in s.chars() {
+        if hidden(c) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn short(id: &str) -> &str {
@@ -130,11 +159,11 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
         }
         "get" => {
             let r = call(&mut s, "get", name()?)?;
-            let mut fields: Vec<(String, String)> = field(&r, "fields")
+            let mut fields: Vec<(&str, &str)> = field(&r, "fields")
                 .and_then(Value::as_map)
                 .into_iter()
                 .flatten()
-                .filter_map(|(k, v)| Some((k.as_text()?.to_string(), v.as_text()?.to_string())))
+                .filter_map(|(k, v)| Some((k.as_text()?, v.as_text()?)))
                 .collect();
             // a login's in FIELDS order like the direct path, then a passkey's
             let rank = |k: &str| {
@@ -146,16 +175,15 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
                     .unwrap_or(usize::MAX)
             };
             fields.sort_by_key(|(k, _)| rank(k));
-            for (k, v) in &fields {
-                let (k, v) = (k.as_str(), v.as_str());
-                let v = match k {
+            for &(k, v) in &fields {
+                let line = Zeroizing::new(match k {
                     "password" if !o.switches.contains("show") => {
                         "********  (--show to print)".into()
                     }
                     "totp" => code_line(v)?,
-                    _ => v.to_string(),
-                };
-                println!("{k:<9} {}", safe(&v));
+                    _ => safe(v),
+                });
+                println!("{k:<9} {}", *line);
             }
             for c in field(&r, "conflicts")
                 .and_then(Value::as_array)
@@ -251,4 +279,17 @@ pub fn control(cmd: &str) -> Res<()> {
         }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe;
+
+    #[test]
+    fn safe_shows_escapes_and_bidi_as_codes() {
+        assert_eq!(
+            safe("a\u{1b}[2J\tb\u{202e}\u{85}"),
+            "a\\u{1b}[2J\\u{9}b\\u{202e}\\u{85}"
+        );
+    }
 }

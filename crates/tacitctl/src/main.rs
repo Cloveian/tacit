@@ -43,10 +43,11 @@ const SWITCHES: [&str; 8] = [
     "fast",
     "keep",
 ];
-// --password and --totp land in ps and shell history, fine for the demo
 const VALUES: [&str; 8] = [
     "title", "username", "url", "password", "totp", "notes", "length", "to",
 ];
+// these land in ps and the shell's history, so `-` asks for them instead
+const SECRET_VALUES: [&str; 2] = ["password", "totp"];
 
 #[derive(Default)]
 struct Opts {
@@ -122,14 +123,19 @@ type Given = (&'static str, KeyKind, Zeroizing<Vec<u8>>);
 fn given(o: &Opts) -> Res<Vec<Given>> {
     let mut out = Vec::new();
     for (name, kind) in FIELDS {
-        let mut value = o.values.get(name).cloned();
+        let mut value = match o.values.get(name).map(String::as_str) {
+            Some("-") if SECRET_VALUES.contains(&name) => {
+                Some(term::secret(&format!("{name}: "), None)?)
+            }
+            v => v.map(|v| Zeroizing::new(v.to_string())),
+        };
         if name == "password" && o.switches.contains("generate") {
             let len = o
                 .values
                 .get("length")
                 .map_or(Ok(20), |l| l.parse::<usize>())?;
             let pw = login::generate(len, &mut SysRng);
-            println!("generated password: {pw}");
+            println!("generated password: {}", *pw);
             value = Some(pw);
         }
         if name == "totp" {
@@ -138,7 +144,7 @@ fn given(o: &Opts) -> Res<Vec<Given>> {
             }
         }
         if let Some(v) = value {
-            out.push((name, kind, Zeroizing::new(v.into_bytes())));
+            out.push((name, kind, Zeroizing::new(v.as_bytes().to_vec())));
         }
     }
     Ok(out)
@@ -544,13 +550,11 @@ fn show(o: &Opts) -> Res<()> {
     println!("id:       {}", hex(&id));
     for (name, _) in FIELDS {
         for f in r.fields.iter().filter(|f| f.name == name) {
-            let text = String::from_utf8_lossy(&f.plain);
+            let text = Zeroizing::new(String::from_utf8_lossy(&f.plain).into_owned());
             let shown = match name {
-                "password" if !o.switches.contains("show") => {
-                    "********  (--show to print)".to_string()
-                }
-                "totp" => code_line(&text)?,
-                _ => text.into_owned(),
+                "password" if !o.switches.contains("show") => "********  (--show to print)",
+                "totp" => &code_line(&text)?,
+                _ => text.as_str(),
             };
             println!("{name:<9} {shown}");
         }
@@ -573,7 +577,7 @@ fn show(o: &Opts) -> Res<()> {
 fn code(o: &Opts) -> Res<()> {
     let open = open_device(&o.dir()?)?;
     let (_, r) = find(&open.vault, o.name()?)?;
-    let seed = first(&r, "totp").ok_or("that login has no totp seed")?;
+    let seed = Zeroizing::new(first(&r, "totp").ok_or("that login has no totp seed")?);
     println!("{}", code_line(&seed)?);
     Ok(())
 }

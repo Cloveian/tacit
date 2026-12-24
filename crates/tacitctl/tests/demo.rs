@@ -226,6 +226,42 @@ mod demo {
     }
 
     #[test]
+    fn a_password_and_totp_given_as_dash_are_read_from_stdin() {
+        let d = dir("dash");
+        let dd = d.to_str().unwrap();
+        let both = [("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)];
+        assert!(run(&["init", dd, "--no-confirm"], &both).ok);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tacitctl"))
+            .args([
+                "add",
+                dd,
+                "--title",
+                "bank",
+                "--password",
+                "-",
+                "--totp",
+                "-",
+            ])
+            .env("TACIT_PIN", PIN)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut child.stdin.take().unwrap(),
+            b"hunter2 two\r\nGEZDGNBVGY3TQOJQ\n",
+        )
+        .unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let got = run(&["get", dd, "bank", "--show"], &both);
+        assert!(got.out.contains("password  hunter2 two\n"), "{}", got.out);
+        assert!(got.out.contains("totp"), "{}", got.out);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_recovery_key_not_typed_back_leaves_no_vault() {
         let d = dir("confirm");
         let mut child = Command::new(env!("CARGO_BIN_EXE_tacitctl"))

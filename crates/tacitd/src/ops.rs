@@ -273,10 +273,16 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
                     ]))
                 }
                 "totp" => {
-                    let seed = first(&r, "totp")
+                    // read in place, a copy would be one more to wipe
+                    let seed = r
+                        .fields
+                        .iter()
+                        .find(|f| f.name == "totp")
                         .ok_or_else(|| Stop::Said(format!("{name} has no TOTP secret")))?;
+                    let seed = std::str::from_utf8(&seed.plain)
+                        .map_err(|_| Stop::Said(format!("{name}'s TOTP secret isn't text")))?;
                     let t = now();
-                    let code = totp::code(&totp::seed_from_base32(&seed)?, totp::DEFAULT, t)?;
+                    let code = totp::code(&totp::seed_from_base32(seed)?, totp::DEFAULT, t)?;
                     Ok(ok(vec![
                         (text("code"), Value::Text(code)),
                         (

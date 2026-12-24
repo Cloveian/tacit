@@ -1,36 +1,84 @@
 // deterministic CBOR (RFC 8949 4.2.1), the only place vault objects get read or made
 use ciborium::value::Value;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
 
 pub const MAX_OBJECT: usize = 1 << 20;
 const MAX_DEPTH: usize = 16;
 
+// a writer that only counts
+struct Count(usize);
+
+impl std::io::Write for Count {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0 += b.len();
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// a value that held a secret (a password going over tacitd's socket), overwritten before it's dropped
+pub fn wipe(v: &mut Value) {
+    match v {
+        Value::Text(s) => s.zeroize(),
+        Value::Bytes(b) => b.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe),
+        Value::Map(pairs) => pairs.iter_mut().for_each(|(k, v)| {
+            wipe(k);
+            wipe(v);
+        }),
+        Value::Tag(_, inner) => wipe(inner),
+        _ => {}
+    }
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > MAX_OBJECT {
         return Err(Error::Limit("object over 1 MiB"));
     }
     let mut rest = bytes;
-    let v: Value = ciborium::de::from_reader_with_recursion_limit(&mut rest, MAX_DEPTH)
+    let mut v: Value = ciborium::de::from_reader_with_recursion_limit(&mut rest, MAX_DEPTH)
         .map_err(|_| Error::Malformed("cbor"))?;
-    if !rest.is_empty() {
-        return Err(Error::Malformed("trailing bytes"));
-    }
-    // ciborium takes long ints, indefinite lengths, unsorted maps and undefined
-    if encode(&v)? != bytes {
-        return Err(Error::Malformed("not the canonical encoding"));
+    let refused = if !rest.is_empty() {
+        Some(Error::Malformed("trailing bytes"))
+    } else {
+        // ciborium takes long ints, indefinite lengths, unsorted maps and undefined
+        match encode(&v).map(Zeroizing::new) {
+            Ok(e) if *e == bytes => None,
+            Ok(_) => Some(Error::Malformed("not the canonical encoding")),
+            Err(e) => Some(e),
+        }
+    };
+    // refused still holds whatever was sent, a password too
+    if let Some(e) = refused {
+        wipe(&mut v);
+        return Err(e);
     }
     Ok(v)
 }
 
 // map keys come out sorted, so callers build maps in any order
+// a secret in v ends up only where the caller keeps it
 pub fn encode(v: &Value) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    ciborium::ser::into_writer(&canon(v, 0)?, &mut out)
-        .map_err(|_| Error::Malformed("cbor encode"))?;
-    if out.len() > MAX_OBJECT {
+    let mut c = canon(v, 0)?;
+    let got = write_sized(&c);
+    wipe(&mut c);
+    got
+}
+
+// counted first, a Vec that grows frees its old buffer unwiped
+fn write_sized(c: &Value) -> Result<Vec<u8>> {
+    let mut size = Count(0);
+    ciborium::ser::into_writer(c, &mut size).map_err(|_| Error::Malformed("cbor encode"))?;
+    if size.0 > MAX_OBJECT {
         return Err(Error::Limit("object over 1 MiB"));
     }
+    let mut out = Vec::with_capacity(size.0);
+    ciborium::ser::into_writer(c, &mut out).map_err(|_| Error::Malformed("cbor encode"))?;
     Ok(out)
 }
 
@@ -219,6 +267,33 @@ mod tests {
             (text("a"), Value::from(2)),
         ]);
         assert_eq!(encode(&m).unwrap(), h("a261610262626201"));
+    }
+
+    #[test]
+    fn encode_allocates_once_and_wipe_clears_every_string() {
+        let mut v = Value::Map(vec![
+            (text("password"), text("hunter2 hunter2")),
+            (
+                text("more"),
+                Value::Array(vec![Value::Bytes(vec![7; 300]), text("seed")]),
+            ),
+        ]);
+        let out = encode(&v).unwrap();
+        assert_eq!(out.capacity(), out.len());
+        wipe(&mut v);
+        let Value::Map(pairs) = &v else { panic!() };
+        for (k, val) in pairs {
+            assert_eq!(k.as_text(), Some(""));
+            match val {
+                Value::Text(s) => assert!(s.is_empty()),
+                Value::Array(a) => assert!(a.iter().all(|x| match x {
+                    Value::Bytes(b) => b.is_empty(),
+                    Value::Text(s) => s.is_empty(),
+                    _ => false,
+                })),
+                _ => panic!(),
+            }
+        }
     }
 
     #[test]

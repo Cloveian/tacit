@@ -382,7 +382,7 @@ fn run(root: PathBuf) -> Res<()> {
             }
             Ok(Job::Pause(client, reply)) => {
                 let answer = if d.paused {
-                    ops::failed("tacitd is already paused for another admin command".into())
+                    ops::failed(tacitd::ALREADY_PAUSED.into())
                 } else {
                     d.note("pause", &client, "ok", "");
                     d.pause();

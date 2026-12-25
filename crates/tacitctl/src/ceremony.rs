@@ -67,8 +67,7 @@ fn admin_root(o: &Opts) -> Res<PathBuf> {
     Ok(root)
 }
 
-// tried now, so a wrong PIN shows before 48 words are typed. it only reads this device's own key files, which tacitd
-// never rewrites, and the vault opens again under the lock
+// tried now, so a wrong PIN shows before 48 words are typed. read only, the vault opens again under the lock
 fn checked_pin(root: &Path) -> Res<Zeroizing<String>> {
     let pin = pin()?;
     crate::opening::unlock(root, pin.as_bytes())?;

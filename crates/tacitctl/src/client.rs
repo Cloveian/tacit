@@ -128,7 +128,7 @@ pub fn pause_for(root: &Path) -> Res<Option<UnixStream>> {
         match call(&mut s, "pause", vec![]) {
             Ok(_) => return Ok(Some(s)),
             Err(e)
-                if e.to_string().contains("already paused")
+                if e.to_string().ends_with(tacitd::ALREADY_PAUSED)
                     && std::time::Instant::now() < until =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(200));

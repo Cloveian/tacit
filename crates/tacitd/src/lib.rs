@@ -62,6 +62,9 @@ pub fn label(r: &Record) -> (bool, String, String) {
 // edit's answer for a passkey, with tacitd or without
 pub const PASSKEY_EDIT: &str = "passkeys are only changed through the browser";
 
+// a second pause's answer, tacitctl waits on it
+pub const ALREADY_PAUSED: &str = "tacitd is already paused for another admin command";
+
 // besides username, which a login has too
 const PASSKEY_SHOWN: [&str; 4] = ["rp", "display", "cred", "user"];
 

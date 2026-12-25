@@ -219,8 +219,8 @@ mod socket {
             &Value::Bool(false)
         );
         assert_eq!(
-            field(&call(&mut other, "pause", vec![]), "ok"),
-            &Value::Bool(false)
+            field(&call(&mut other, "pause", vec![]), "err"),
+            &text(tacitd::ALREADY_PAUSED)
         );
         // and the pausing connection is good for nothing else
         assert_eq!(

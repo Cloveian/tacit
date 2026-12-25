@@ -283,7 +283,7 @@ fn records(v: &Vault) -> Res<Vec<(EntryId, Record)>> {
     Ok(out)
 }
 
-// the export's JSON tree, every string in it overwritten once it's written out
+// strings only, map keys stay (field names)
 fn wipe_json(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::String(s) => s.zeroize(),

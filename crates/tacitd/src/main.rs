@@ -36,6 +36,10 @@ enum Job {
     Api(Value, String, Sender<Value>),
     // the screen locked or the machine is going to sleep
     Lock,
+    // an admin command wants the folder, and the name of the program asking
+    Pause(String, Sender<Value>),
+    // the connection that asked for the pause closed
+    Resume,
 }
 
 // what the other end of the socket calls itself, for the request log. a program can name itself anything, so it's a hint
@@ -72,7 +76,15 @@ fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
     };
     let name = comm(cred.pid);
     while let Some(body) = wire::read(&mut s)? {
+        let mut paused = false;
         let reply = match cbor::decode(&body) {
+            Ok(req) if ops::op(&req) == Some("pause") => {
+                let (tx, rx) = mpsc::channel();
+                jobs.send(Job::Pause(name.clone(), tx))?;
+                let reply = rx.recv()?;
+                paused = ops::is_ok(&reply);
+                reply
+            }
             Ok(req) => {
                 let (tx, rx) = mpsc::channel();
                 jobs.send(Job::Api(req, name.clone(), tx))?;
@@ -80,12 +92,46 @@ fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
             }
             Err(e) => ops::failed(e.to_string()),
         };
-        let parts = wire::parts(reply).or_else(|e| wire::parts(ops::failed(e.to_string())))?;
-        for p in &parts {
-            wire::send(&mut s, p)?;
+        // no ? between a pause and hold_pause, or tacitd stays paused for good
+        let sent = wire::parts(reply)
+            .or_else(|e| wire::parts(ops::failed(e.to_string())))
+            .and_then(|parts| parts.iter().try_for_each(|p| wire::send(&mut s, p)));
+        if paused {
+            return hold_pause(s, sent.is_ok(), &jobs);
         }
+        sent?;
     }
     Ok(())
+}
+
+// the pause lasts till its connection closes, the admin command done or gone. anything more on it is refused
+fn hold_pause(mut s: UnixStream, open: bool, jobs: &Sender<Job>) -> Res<()> {
+    if open {
+        while let Ok(Some(_)) = wire::read(&mut s) {
+            let busy = ops::failed("this connection is holding tacitd paused".into());
+            if wire::write(&mut s, &busy).is_err() {
+                break;
+            }
+        }
+    }
+    jobs.send(Job::Resume)?;
+    Ok(())
+}
+
+// a kiled admin command can let go of the lock a moment after its connection
+fn retake(root: &Path) -> Res<std::fs::File> {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match tacitd::device::hold(root) {
+            Ok(f) => return Ok(f),
+            Err(e) if Instant::now() >= until => {
+                return Err(
+                    format!("couldn't take the folder back after an admin command: {e}").into(),
+                );
+            }
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
 }
 
 fn listen(path: &Path, jobs: Sender<Job>) -> Res<()> {
@@ -305,7 +351,7 @@ fn run(root: PathBuf) -> Res<()> {
         return Err("couldn't make tacitd undumpable".into());
     }
     tacitd::device::ids(&root)?;
-    let _held = tacitd::device::hold(&root)?;
+    let mut _held = Some(tacitd::device::hold(&root)?);
     let (jobs, rx) = mpsc::channel();
     let path = socket_path()?;
     listen(&path, jobs.clone())?;
@@ -333,6 +379,21 @@ fn run(root: PathBuf) -> Res<()> {
             Ok(Job::Lock) => {
                 d.drop_session();
                 cancel.lock_done();
+            }
+            Ok(Job::Pause(client, reply)) => {
+                let answer = if d.paused {
+                    ops::failed("tacitd is already paused for another admin command".into())
+                } else {
+                    d.note("pause", &client, "ok", "");
+                    d.pause();
+                    _held = None;
+                    ops::ok(vec![])
+                };
+                let _ = reply.send(answer);
+            }
+            Ok(Job::Resume) => {
+                _held = Some(retake(&d.root)?);
+                d.resume();
             }
             Err(RecvTimeoutError::Timeout) => d.expire(),
             Err(RecvTimeoutError::Disconnected) => return Ok(()),

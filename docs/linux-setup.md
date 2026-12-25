@@ -67,7 +67,7 @@ The journal should say "the virtual key is up". If the PIN prompt never shows, t
 - Logins: `tacitctl add ~/.local/share/tacit/vault --title bank --username me --password -` (or `--generate`; `-` asks for it, so it stays out of `ps` and the shell's history, same with `--totp -`), `tacitctl list DIR`, `tacitctl get DIR bank --show`, `tacitctl totp DIR bank`. While `tacitd` runs they go through it, and it asks for a click or the PIN.
 - `tacitctl status` says what `tacitd` has open, `tacitctl lock` drops every key, and `tacitctl log` shows the last 200 requests: when, what, which program asked, how it ended, and the site or item.
 - Export: `tacitctl export ~/.local/share/tacit/vault > tacit-export.age` asks for the PIN, the vault password and both recovery keys (with `tacitd` running, the password and keys in the terminal and then the PIN in its prompt; exporting is an admin action, a gate on top of the PIN, which on its own still opens each login with `get`), then writes every login and passkey in the Credential Exchange Format other managers import, encrypted with age to a passphrase it asks for (left empty on a terminal, it makes up eight words and shows them once), or with `--to age1...` to an age key. `age -d tacit-export.age` opens it. `--plain` writes the JSON unencrypted, and can't go with `--to`.
-- The admin commands (`enroll`, `revoke`, `passwd`, `checkpoint`, `commit`) open the folder themselves, so stop `tacitd` for them: `systemctl --user stop tacitd`, then start it again after.
+- The admin commands (`enroll`, `revoke`, `passwd`, `checkpoint`, `commit`) open the folder themselves. When `tacitd` is running, they ask it to pause while they work, and it takes the folder back when they finish. Browsers and other programs get an error the whole time, typing the password and both recovery keys included.
 
 ## A second computer
 
@@ -91,6 +91,6 @@ It asks for the vault password and both recovery keys, and a PIN for this comput
 
 ## Not there yet
 
-- The admin commands go around `tacitd`, not through it.
+- The admin commands go around `tacitd`, which pauses for them, not through it.
 - The virtual key has no extensions (no PRF or `hmac-secret`), uses an all-zero AAGUID and a product ID that isn't allocated.
 - No trusted *dih*splay.

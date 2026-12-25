@@ -198,4 +198,79 @@ mod socket {
         drop(d);
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn a_pause_hands_the_folder_over_till_its_connection_closes() {
+        let base: PathBuf =
+            std::env::temp_dir().join(format!("tacitd-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, run) = (base.join("vault"), base.join("run"));
+        std::fs::create_dir_all(&run).unwrap();
+        let (vault, made) = tacitd::make_vault(&root, b"1234", b"password", None).unwrap();
+        tacitd::write_vault(&root, &vault, &made).unwrap();
+        let mut d = start(&root, &run);
+        let mut admin = connect(&mut d, &run);
+        assert_eq!(
+            field(&call(&mut admin, "pause", vec![]), "ok"),
+            &Value::Bool(true)
+        );
+        // the folder's lock is free for the admin command, and everyone else is told
+        drop(tacitd::device::hold(&root).unwrap());
+        let mut other = connect(&mut d, &run);
+        assert_eq!(
+            field(&call(&mut other, "status", vec![]), "paused"),
+            &Value::Bool(true)
+        );
+        assert_eq!(
+            field(&call(&mut other, "list", vec![]), "ok"),
+            &Value::Bool(false)
+        );
+        assert_eq!(
+            field(&call(&mut other, "pause", vec![]), "ok"),
+            &Value::Bool(false)
+        );
+        // and the pausing connection is good for nothing else
+        assert_eq!(
+            field(&call(&mut admin, "list", vec![]), "ok"),
+            &Value::Bool(false)
+        );
+        drop(admin);
+        let until = Instant::now() + WAIT;
+        while field(&call(&mut other, "status", vec![]), "paused") == &Value::Bool(true) {
+            assert!(Instant::now() < until, "tacitd never took the folder back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // back, and the index slot opened the list again
+        let list = call(&mut other, "list", vec![]);
+        assert_eq!(field(&list, "ok"), &Value::Bool(true), "{list:?}");
+        assert!(tacitd::device::hold(&root).is_err());
+
+        // a pause from a client that's gone before the answer
+        let mut gone = connect(&mut d, &run);
+        let req = Value::Map(vec![(text("op"), text("pause"))]);
+        tacitd::wire::write(&mut gone, &req).unwrap();
+        drop(gone);
+        // log is refused while paused, so two pauses in it means the second one's over too
+        let until = Instant::now() + WAIT;
+        loop {
+            let log = call(&mut other, "log", vec![]);
+            let pauses = field(&log, "ok") == &Value::Bool(true)
+                && field(&log, "lines")
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|l| field(l.as_map().unwrap(), "request") == &text("pause"))
+                    .count()
+                    == 2;
+            if pauses {
+                break;
+            }
+            assert!(Instant::now() < until, "tacitd stayed paused");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(d.running());
+        assert!(tacitd::device::hold(&root).is_err());
+        drop(d);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

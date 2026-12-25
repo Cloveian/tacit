@@ -53,7 +53,7 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 
 | `op` | Takes | Gives | Needs |
 |---|---|---|---|
-| `status` | | `locked` bool, `vault` and `device` IDs, `session_left` seconds or null | Nothing |
+| `status` | | `locked` bool, `vault` and `device` IDs, `session_left` seconds or null, `paused` bool | Nothing |
 | `lock` | | | Nothing, drops every key. The index slot opens the index again on the next list or sign-in |
 | `log` | | `lines`: the last 200 of the request log, each `{ time, request, client, outcome, detail }`, `detail` null when its index key isn't held | Nothing |
 | `list` | | `items`: `[ { "id", "kind": "login" \| "passkey", "title", "username" } ]`, a passkey's title being its `rp` | Index |
@@ -63,10 +63,11 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 | `edit` | `name`, `fields` | | Session, click |
 | `rm` | `name` | | Session, click |
 | `export` | `password` text, `printed`: the two recovery keys as 32 bytes each | `vault` ID, `items`: `[ { "id", "fields": [[name, bytes]], "conflicts", "delete_vs_edit", "unreadable", "reused": [[name, device]] } ]`, every value of every field, a passkey's `key` included | The password and both keys open the recovery slot, then a fresh PIN |
+| `pause` | | | Nothing. The folder is an admin command's for as long as this connection stays open, see below |
 
 `name` is an item's ID, an ID prefix of at least 4 hex digits, or a title (ASCII case ignored), and has to match exactly one item. Byte fields (a passkey's `cred` and `user`) are given as lowercase hex. `add` and `edit` take login fields only (part 2, What an entry holds). Passkeys are only made through the virtual key.
 
-`export` is the admin action of `tacitctl export` (Not in this version, below), and `tacitctl` sends it when `tacitd` serves the folder. The password and recovery keys come from `tacitctl`'s terminal, since a prompt can't comfartably take 48 words, and are checked against the recovery slot before anything is asked, so a program without them can't make a prompt appear. Then comes the PIN even with the session open, never a click (todo, design.md's Export has it confirmed on the trusted display, which the socket will carry), and `tacitctl` writes the CXF file and encrypts it as it does on the folder directly. Enrolment, revocation and every other admin ceremony aren't on the socket in this version, and `tacitctl` does them on the folder directly when `tacitd` isn't running.
+`export` is the admin action of `tacitctl export` (Not in this version, below), and `tacitctl` sends it when `tacitd` serves the folder. The password and recovery keys come from `tacitctl`'s terminal, since a prompt can't comfartably take 48 words, and are checked against the recovery slot before anything is asked, so a program without them can't make a prompt appear. Then comes the PIN even with the session open, never a click (todo, design.md's Export has it confirmed on the trusted *dih*splay, which the socket will carry), and `tacitctl` writes the CXF file and encrypts it as it does on the folder directly. Enrolment, revocation and every other admin ceremony aren't on the socket in this version. `tacitctl` does them on the folder directly, and when `tacitd` serves it, asks it to `pause` first: `tacitd` logs the pause, drops every key and lets go of the folder's lock, answers every other request (but `status`) and every browser with an error, and refuses a second pause. Anything more on the pausing connection is refused too. When that connection closes, because the command is done or died, `tacitd` takes the lock back (waiting up to 10 s for the command to let go of it, and exiting if it can't) and opens the index from its slot again, since the command may have changed the epoch. No prompt asks before a pause: the command itself asks for the password and both recovery keys, and a program running as you could stop `tacitd` outright anyway.
 
 ## Request log
 

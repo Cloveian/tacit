@@ -54,6 +54,8 @@ pub struct Daemon<P> {
     session: Option<Held>,
     next: Vec<Vec<u8>>,
     next_until: Option<Instant>,
+    // an admin command has the folder (tacitd.md, Socket API, pause): nothing is answered from it till it's back
+    pub paused: bool,
     // which budget a prompt counts against, and when each one's prompts opened (the rate limit)
     origin: Origin,
     recent_browser: std::collections::VecDeque<Instant>,
@@ -212,6 +214,7 @@ impl<P: Prompter> Daemon<P> {
             next: Vec::new(),
             next_until: None,
             skip_index_slot: false,
+            paused: false,
             origin: Origin::Socket,
             recent_browser: std::collections::VecDeque::new(),
             recent_socket: std::collections::VecDeque::new(),
@@ -382,6 +385,19 @@ impl<P: Prompter> Daemon<P> {
         }
     }
 
+    // every key goes, what the admin command changes is read afresh after
+    pub fn pause(&mut self) {
+        self.lock();
+        self.paused = true;
+    }
+
+    // a new password or epoch can change what the index slot holds
+    pub fn resume(&mut self) {
+        self.paused = false;
+        self.skip_index_slot = false;
+        self.index_from_device();
+    }
+
     pub fn for_index(&mut self, desc: &str) -> Result<Option<Fresh>, Stop> {
         if !self.index_open() {
             self.index_from_device();
@@ -394,6 +410,9 @@ impl<P: Prompter> Daemon<P> {
     }
 
     pub fn ctap(&mut self, msg: &[u8]) -> Vec<u8> {
+        if self.paused {
+            return vec![OTHER];
+        }
         self.expire();
         let req = ctap::parse(msg);
         if req != Ok(Request::GetNextAssertion) {

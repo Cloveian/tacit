@@ -117,6 +117,15 @@ pub fn tacitd_for(root: &Path) -> Res<Option<UnixStream>> {
     Ok(same.then_some(s))
 }
 
+// for an admin command, tacitd lets go of the folder while the returned connection stays open
+pub fn pause_for(root: &Path) -> Res<Option<UnixStream>> {
+    let Some(mut s) = tacitd_for(root)? else {
+        return Ok(None);
+    };
+    call(&mut s, "pause", vec![])?;
+    Ok(Some(s))
+}
+
 pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
     let name = || -> Res<Vec<(Value, Value)>> { Ok(vec![(text("name"), text(o.name()?))]) };
     let fields = |given: Vec<Given>| -> Res<Value> {
@@ -289,6 +298,9 @@ pub fn control(cmd: &str) -> Res<()> {
         // run out, but not cleared by tacitd yet
         .filter(|&s| s > 0);
     let locked = field(&r, "locked") == Some(&Value::Bool(true));
+    if field(&r, "paused") == Some(&Value::Bool(true)) {
+        println!("paused, an admin command has the folder");
+    }
     println!("vault   {}", shown(&r, "vault"));
     println!("device  {}", shown(&r, "device"));
     println!(

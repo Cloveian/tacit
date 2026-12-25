@@ -703,6 +703,13 @@ fn main() {
                     return client::run(cmd, &o, s);
                 }
             }
+            // dropped after _held, so the lock is gone by the time tacitd hears the connection close
+            let _paused = match cmd.as_str() {
+                "enroll" | "revoke" | "passwd" | "checkpoint" | "commit" => {
+                    client::pause_for(&o.dir()?)?
+                }
+                _ => None,
+            };
             // init, demo and join make the device. a carrier only adds object files, which a running tacitd reads like any sync
             // recover only reads, from a copy with no local/ too
             let _held = match cmd.as_str() {

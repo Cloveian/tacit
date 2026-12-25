@@ -23,9 +23,17 @@ fn text(s: &str) -> Value {
     Value::Text(s.into())
 }
 
-fn ok(mut pairs: Vec<(Value, Value)>) -> Value {
+pub fn ok(mut pairs: Vec<(Value, Value)>) -> Value {
     pairs.push((text("ok"), Value::Bool(true)));
     Value::Map(pairs)
+}
+
+pub fn is_ok(reply: &Value) -> bool {
+    arg(reply, "ok") == Some(&Value::Bool(true))
+}
+
+pub fn op(req: &Value) -> Option<&str> {
+    arg(req, "op").and_then(Value::as_text)
 }
 
 pub fn failed(why: String) -> Value {
@@ -112,6 +120,10 @@ pub fn handle<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Valu
                 .to_string()
         });
     d.set_origin(crate::session::Origin::Socket);
+    // the folder is an admin command's till it's done, status still says so
+    if d.paused && op != "status" {
+        return failed("tacitd is paused while an admin command has the folder".into());
+    }
     let got = run(d, req, client);
     // status and log are asked all the time and open nothing
     if !matches!(op.as_str(), "status" | "log") {
@@ -137,6 +149,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
                 (text("vault"), Value::Text(hex(&vault))),
                 (text("device"), Value::Text(hex(&device))),
                 (text("session_left"), left),
+                (text("paused"), Value::Bool(d.paused)),
             ]))
         }
         "lock" => {

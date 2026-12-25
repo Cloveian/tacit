@@ -43,6 +43,17 @@ mod socket {
         &m.iter().find(|(k, _)| k.as_text() == Some(name)).unwrap().1
     }
 
+    // a fresh vault, and a run dir standing in for XDG_RUNTIME_DIR, under one temp dir per test
+    fn folder(tag: &str) -> (PathBuf, PathBuf, PathBuf, tacit_core::setup::Setup) {
+        let base = std::env::temp_dir().join(format!("tacitd-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, run) = (base.join("vault"), base.join("run"));
+        std::fs::create_dir_all(&run).unwrap();
+        let (vault, made) = tacitd::make_vault(&root, b"1234", b"password", None).unwrap();
+        tacitd::write_vault(&root, &vault, &made).unwrap();
+        (base, root, run, made)
+    }
+
     // everything per user points into run. no system bus there either, so gdbus quits like on CI and isn't left behind after the kill
     fn tacitd(root: &Path, run: &Path) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tacitd"));
@@ -87,13 +98,7 @@ mod socket {
 
     #[test]
     fn the_socket_serves_a_login_logs_it_and_a_second_tacitd_is_refused() {
-        let base: PathBuf =
-            std::env::temp_dir().join(format!("tacitd-socket-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (root, run) = (base.join("vault"), base.join("run"));
-        std::fs::create_dir_all(&run).unwrap();
-        let (vault, made) = tacitd::make_vault(&root, b"1234", b"password", None).unwrap();
-        tacitd::write_vault(&root, &vault, &made).unwrap();
+        let (base, root, run, _) = folder("socket");
         let mut d = start(&root, &run);
         let mut s = connect(&mut d, &run);
 
@@ -145,13 +150,7 @@ mod socket {
     #[test]
     fn an_export_too_big_for_one_message_comes_back_whole() {
         use tacit_core::keys::KeyKind;
-        let base: PathBuf =
-            std::env::temp_dir().join(format!("tacitd-parts-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (root, run) = (base.join("vault"), base.join("run"));
-        std::fs::create_dir_all(&run).unwrap();
-        let (vault, made) = tacitd::make_vault(&root, b"1234", b"password", None).unwrap();
-        tacitd::write_vault(&root, &vault, &made).unwrap();
+        let (base, root, run, made) = folder("parts");
         // 1200 items of about 1 KB, past one message's 1 MiB
         {
             let mut o = tacitd::opening::open_pin(&root, b"1234").unwrap();
@@ -201,13 +200,7 @@ mod socket {
 
     #[test]
     fn a_pause_hands_the_folder_over_till_its_connection_closes() {
-        let base: PathBuf =
-            std::env::temp_dir().join(format!("tacitd-pause-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let (root, run) = (base.join("vault"), base.join("run"));
-        std::fs::create_dir_all(&run).unwrap();
-        let (vault, made) = tacitd::make_vault(&root, b"1234", b"password", None).unwrap();
-        tacitd::write_vault(&root, &vault, &made).unwrap();
+        let (base, root, run, _) = folder("pause");
         let mut d = start(&root, &run);
         let mut admin = connect(&mut d, &run);
         assert_eq!(

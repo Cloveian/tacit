@@ -359,7 +359,9 @@ fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
                 written.insert(name);
                 Some(s)
             };
-            item.insert("title".into(), text("title").unwrap_or_default().into());
+            // a passkey with a conflicted rp, cred or user lands here too, titled like list shows it
+            let title = text("title").or_else(|| is_passkey(r).then(|| label(r).1));
+            item.insert("title".into(), title.unwrap_or_default().into());
             let (username, password) = (text("username"), text("password"));
             let (seed, notes, url) = (text("totp"), text("notes"), text("url"));
             if username.is_some() || password.is_some() {
@@ -848,6 +850,7 @@ mod tests {
         // conflicted, it reads as a login: the name goes out as basic-auth, the rest in the extension
         fields.push(("rp", b"example.org"));
         let c = export_item(&[1; 16], &record(&fields, &["rp"]));
+        assert_eq!(c["title"], "example.com");
         assert_eq!(c["credentials"][0]["type"], "basic-auth");
         assert_eq!(c["credentials"][0]["username"]["value"], "alice");
         let ext = &c["extensions"][0];

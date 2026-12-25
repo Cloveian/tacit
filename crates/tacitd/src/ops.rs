@@ -199,6 +199,10 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
             let (id, title_line) = {
                 let o = d.open_index(by_pin.as_ref())?;
                 let (id, r) = find(&o, name)?;
+                // before the click, so it isn't asked for something that's refused anyway
+                if op == "edit" && is_passkey(&r) {
+                    return Err(Stop::Said(PASSKEY_EDIT.into()));
+                }
                 let (_, title, user) = label(&r);
                 let user = if user.is_empty() {
                     String::new()
@@ -269,6 +273,7 @@ fn run<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<Valu
                     ]))
                 }
                 "edit" => {
+                    // read again after the click, a sync in between could have made it one
                     if is_passkey(&r) {
                         return Err(Stop::Said(PASSKEY_EDIT.into()));
                     }

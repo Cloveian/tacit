@@ -840,3 +840,28 @@ fn get_leaves_out_a_field_only_a_newer_version_knows() {
     assert!(f.iter().all(|(k, _)| k != &text("colour")));
     let _ = std::fs::remove_dir_all(&d.root);
 }
+
+#[test]
+fn the_socket_wont_edit_a_passkey() {
+    let mut d = daemon("editpk");
+    d.prompt.pins.push_back(PIN);
+    made(&d.ctap(&make("example.com", b"u1", "alice", &[])));
+    let asked = d.prompt.asked.len();
+    let fields = Value::Map(vec![(text("title"), text("x"))]);
+    let got = handle(
+        &mut d,
+        &req(
+            "edit",
+            vec![
+                (text("name"), text("example.com")),
+                (text("fields"), fields),
+            ],
+        ),
+    );
+    let m = got.as_map().unwrap();
+    assert_eq!(field(m, "ok"), &Value::Bool(false));
+    assert_eq!(field(m, "err"), &text(tacitd::PASSKEY_EDIT));
+    // refused before any click
+    assert_eq!(d.prompt.asked.len(), asked);
+    let _ = std::fs::remove_dir_all(&d.root);
+}

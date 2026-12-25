@@ -1,6 +1,7 @@
 // the admin ceremonies, signed with the password and both printed keys: recover, enrol, join, revoke, new password, checkpoint, commit
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use tacit_core::admin::sign_with_secrets;
@@ -20,9 +21,9 @@ use tacit_core::words;
 use zeroize::Zeroizing;
 
 use crate::opening::{
-    Open, Start, device_start, freeze_to_floor, load_entries, recovered_chain, save,
+    Open, Start, device_start, freeze_to_floor, load_entries, open_pin, recovered_chain, save,
 };
-use crate::{Opts, Res, device, hex, is_free, open_device, store, term};
+use crate::{Opts, Res, device, hex, is_free, pin, store, term};
 
 use crate::device::Local;
 use crate::rng::SysRng;
@@ -42,6 +43,36 @@ pub(crate) fn ask_password_and_keys() -> Res<(Zeroizing<String>, Vec<Secret<32>>
         printed.push(words::from_words(&typed)?);
     }
     Ok((password, printed))
+}
+
+// the folder for an admin ceremony, taken once its secrets are typed: a tacitd serving it pauses and lets go (tacitd.md,
+// Socket API), then the lock. fields drop in order, so the lock goes before the connection that holds tacitd paused
+struct Folder {
+    _held: fs::File,
+    _paused: Option<UnixStream>,
+}
+
+fn take_folder(root: &Path) -> Res<Folder> {
+    let paused = crate::client::pause_for(root)?;
+    Ok(Folder {
+        _held: device::hold(root)?,
+        _paused: paused,
+    })
+}
+
+// the vault folder an admin ceremony works on, checked before anything is typed
+fn admin_root(o: &Opts) -> Res<PathBuf> {
+    let root = o.dir()?;
+    device::ids(&root)?;
+    Ok(root)
+}
+
+// tried now, so a wrong PIN shows before 48 words are typed. it only reads this device's own key files, which tacitd
+// never rewrites, and the vault opens again under the lock
+fn checked_pin(root: &Path) -> Res<Zeroizing<String>> {
+    let pin = pin()?;
+    crate::opening::unlock(root, pin.as_bytes())?;
+    Ok(pin)
 }
 
 pub(crate) fn recovered_keys(
@@ -70,14 +101,15 @@ pub(crate) fn open_recovered(root: &Path, password: &[u8], printed: &[Secret<32>
 
 // a second device: the admin ceremony (the password and both printed keys, there is no security key at this step) lists it
 pub(crate) fn enroll_device(o: &Opts) -> Res<()> {
-    let root = o.dir()?;
+    let root = admin_root(o)?;
     let new_root = PathBuf::from(o.pos.get(1).ok_or("where should the new device live?")?);
     if !is_free(&new_root) {
         return Err("that directory already has something in it".into());
     }
     let (password, printed) = ask_password_and_keys()?;
-    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
     let pin = term::new_secret("PIN for the new device", "TACIT_NEW_PIN")?;
+    let _folder = take_folder(&root)?;
+    let (parent, keys) = recovered_keys(&root, password.as_bytes(), &printed, false)?;
     let tcti = device::tpm_conf();
     let new = NewDevice {
         root: &new_root,
@@ -199,10 +231,12 @@ pub(crate) fn make_device(
 
 // revoke a device: the keys rotate without it, and every other device re-seals into the new epoch next time it opens
 pub(crate) fn revoke_device(o: &Opts) -> Res<()> {
-    let root = o.dir()?;
+    let root = admin_root(o)?;
     let which = o.name()?.to_lowercase();
-    let mut on_this_device = open_device(&root)?;
+    let pin = checked_pin(&root)?;
     let (password, printed) = ask_password_and_keys()?;
+    let _folder = take_folder(&root)?;
+    let mut on_this_device = open_pin(&root, pin.as_bytes())?;
     let r = rotation(&mut on_this_device, Some(&which), None, &password, &printed)?;
     let victim = r.victim.ok_or("no device was revoked")?;
     println!(
@@ -227,10 +261,12 @@ pub(crate) fn revoke(
 
 // a new password: the recovery secret is split again and every key rotates
 pub(crate) fn change_password(o: &Opts) -> Res<()> {
-    let root = o.dir()?;
-    let mut on_this_device = open_device(&root)?;
+    let root = admin_root(o)?;
+    let pin = checked_pin(&root)?;
     let (password, printed) = ask_password_and_keys()?;
     let new = term::new_secret("new vault password", "TACIT_NEW_PASSWORD")?;
+    let _folder = take_folder(&root)?;
+    let mut on_this_device = open_pin(&root, pin.as_bytes())?;
     let r = rotation(&mut on_this_device, None, Some(&new), &password, &printed)?;
     println!(
         "the password is changed, the keys moved to epoch {}. the old password stops opening the recovery slot, and the paper keys' old shares go with it. a commit retires the old epoch once every other device has re-sealed",
@@ -368,9 +404,11 @@ fn admit_table(root: &Path, parent: &SlotTable, table: &SlotTable, sigs: &[Table
 
 // open a checkpoint without a rotation: every device then re-seals what is under it and acks, and `commit` retires the rest
 pub(crate) fn open_checkpoint(o: &Opts) -> Res<()> {
-    let root = o.dir()?;
-    let this = open_device(&root)?;
+    let root = admin_root(o)?;
+    let pin = checked_pin(&root)?;
     let (password, printed) = ask_password_and_keys()?;
+    let _folder = take_folder(&root)?;
+    let this = open_pin(&root, pin.as_bytes())?;
     match open_checkpoint_on(&this, &password, &printed)? {
         Opened::Fresh => {}
         Opened::Replaced => {
@@ -445,8 +483,9 @@ pub(crate) fn open_checkpoint_on(
 
 // commit the open checkpoint, when every device that isn't revoked has acked the same manifest
 pub(crate) fn commit_checkpoint(o: &Opts) -> Res<()> {
-    let root = o.dir()?;
+    let root = admin_root(o)?;
     let (password, printed) = ask_password_and_keys()?;
+    let _folder = take_folder(&root)?;
     let (ep, gone) = commit(&root, &password, &printed)?;
     println!(
         "committed: epochs below {ep} and {gone} revoked device(s) retire when each device next opens"

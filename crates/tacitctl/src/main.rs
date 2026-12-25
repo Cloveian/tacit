@@ -166,9 +166,12 @@ fn put(o: &mut Open, id: EntryId, fields: &[Given]) -> Res<()> {
     save(o, &e)
 }
 
+fn pin() -> Res<Zeroizing<String>> {
+    Ok(term::secret("PIN: ", Some("TACIT_PIN"))?)
+}
+
 fn open_device(root: &Path) -> Res<Open> {
-    let pin = term::secret("PIN: ", Some("TACIT_PIN"))?;
-    open_pin(root, pin.as_bytes())
+    open_pin(root, pin()?.as_bytes())
 }
 
 fn code_line(seed: &str) -> Res<String> {
@@ -710,17 +713,12 @@ fn main() {
                     return client::run(cmd, &o, s);
                 }
             }
-            // dropped after _held, so the lock is gone by the time tacitd hears the connection close
-            let _paused = match cmd.as_str() {
-                "enroll" | "revoke" | "passwd" | "checkpoint" | "commit" => {
-                    client::pause_for(&o.dir()?)?
-                }
-                _ => None,
-            };
             // init, demo and join make the device. a carrier only adds object files, which a running tacitd reads like any sync
             // recover only reads, from a copy with no local/ too
             let _held = match cmd.as_str() {
                 "init" | "demo" | "sync" | "join" | "recover" => None,
+                // they take it themselves once their secrets are typed, pausing tacitd if it serves the folder
+                "enroll" | "revoke" | "passwd" | "checkpoint" | "commit" => None,
                 _ => Some(device::hold(&o.dir()?)?),
             };
             dispatch(cmd, &o)

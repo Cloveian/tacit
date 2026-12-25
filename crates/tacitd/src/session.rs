@@ -10,6 +10,7 @@ use tacit_core::secret::Secret;
 use tacit_core::table::DeviceState;
 use tacitd::opening::{self, Open};
 use tacitd::rng::SysRng;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::ctap::{self, Request, UserOut};
 use crate::prompt::{Prompter, Said};
@@ -52,7 +53,8 @@ pub struct Daemon<P> {
     pub prompt: P,
     index: Keys,
     session: Option<Held>,
-    next: Vec<Vec<u8>>,
+    // GetNextAssertion answers left, user names in them
+    next: Vec<Zeroizing<Vec<u8>>>,
     next_until: Option<Instant>,
     // an admin command has the folder (tacitd.md, Socket API, pause): nothing is answered from it till it's back
     pub paused: bool,
@@ -145,17 +147,30 @@ pub struct Found {
     pub uv: bool,
 }
 
+// a sign-in reads every passkey for the site, names included
+impl Drop for Found {
+    fn drop(&mut self) {
+        self.passkey.zeroize();
+    }
+}
+
 // the passkeys for a relying party, from whatever the index says. from_fields over is_passkey, one with a conflicted rp can't sign in
 pub fn passkeys(o: &Open, rp: &str) -> Result<Vec<Found>, Stop> {
     let mut out = Vec::new();
     for id in o.vault.ids() {
         let Some(r) = o.vault.get(&id)? else { continue };
-        let Some(p) = Passkey::from_fields(&r.fields) else {
+        let Some(passkey) = Passkey::from_fields(&r.fields) else {
             continue;
         };
-        if p.rp == rp {
-            let uv = o.vault.kinds(&id).contains(&("key".into(), KeyKind::Uv));
-            out.push(Found { id, passkey: p, uv });
+        // in a Found straight away, so another site's passkey is wiped as it drops too
+        let mut f = Found {
+            id,
+            passkey,
+            uv: false,
+        };
+        if f.passkey.rp == rp {
+            f.uv = o.vault.kinds(&id).contains(&("key".into(), KeyKind::Uv));
+            out.push(f);
         }
     }
     Ok(out)
@@ -641,7 +656,7 @@ impl<P: Prompter> Daemon<P> {
         }
         let first = out.remove(0);
         if !out.is_empty() {
-            self.next = out;
+            self.next = out.into_iter().map(Zeroizing::new).collect();
             self.next_until = Some(Instant::now() + NEXT_WITHIN);
         }
         Ok(first)
@@ -653,7 +668,7 @@ impl<P: Prompter> Daemon<P> {
             self.next.clear();
             return Err(Stop::Status(ctap::NOT_ALLOWED));
         }
-        Ok(self.next.remove(0))
+        Ok(std::mem::take(&mut *self.next.remove(0)))
     }
 
     #[cfg(test)]

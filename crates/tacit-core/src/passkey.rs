@@ -30,6 +30,16 @@ pub struct Passkey {
     pub display: String,
 }
 
+impl zeroize::Zeroize for Passkey {
+    fn zeroize(&mut self) {
+        self.rp.zeroize();
+        self.cred.zeroize();
+        self.user.zeroize();
+        self.username.zeroize();
+        self.display.zeroize();
+    }
+}
+
 impl Passkey {
     pub fn new(
         rp: &str,
@@ -62,21 +72,27 @@ impl Passkey {
                 _ => None,
             }
         };
+        fn text(b: &[u8]) -> Option<&str> {
+            std::str::from_utf8(b).ok()
+        }
         let shown = |name: &str| match fields.iter().find(|f| f.name == name) {
-            Some(f) => String::from_utf8(f.plain.to_vec()).ok(),
-            None => Some(String::new()),
+            Some(f) => text(&f.plain),
+            None => Some(""),
         };
-        let rp = String::from_utf8(one("rp")?.to_vec()).ok()?;
-        let user = one("user")?.to_vec();
+        // every check before the first copy, one turned down partway leaves nothing unwiped
+        let rp = text(one("rp")?)?;
+        let user = one("user")?;
+        let cred: [u8; 16] = one("cred")?.try_into().ok()?;
+        let (username, display) = (shown("username")?, shown("display")?);
         if rp.is_empty() || user.is_empty() || user.len() > MAX_USER {
             return None;
         }
         Some(Passkey {
-            rp,
-            cred: one("cred")?.try_into().ok()?,
-            user,
-            username: shown("username")?,
-            display: shown("display")?,
+            rp: rp.into(),
+            cred,
+            user: user.to_vec(),
+            username: username.into(),
+            display: display.into(),
         })
     }
 

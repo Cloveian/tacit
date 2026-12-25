@@ -387,10 +387,7 @@ fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
                 written.extend(["rp", "cred", "user", "username", "display", "key"]);
             }
             // what didn't move into the tree
-            p.rp.zeroize();
-            p.user.zeroize();
-            p.username.zeroize();
-            p.display.zeroize();
+            p.zeroize();
         }
         None => {
             // from_utf8_lossy loses bytes, String::from_utf8 leaves an unwiped copy of a field that isn't UTF-8
@@ -403,7 +400,7 @@ fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
             // a passkey with a conflicted rp, cred or user lands here too, titled like list shows it
             let title = text("title").or_else(|| is_passkey(r).then(|| first(r, "rp")).flatten());
             item.insert("title".into(), title.unwrap_or_default().into());
-            // these two get copied into the tree, wiped on drop
+            // not moved into the tree, wiped on drop
             let username = text("username").map(Zeroizing::new);
             let password = text("password");
             let seed = text("totp").map(Zeroizing::new);

@@ -67,12 +67,11 @@ pub fn remaining(p: Params, now: u64) -> u64 {
 
 // base32 as an authenticator app shows it, spaces and dashes and case ignored, padding optional
 pub fn seed_from_base32(s: &str) -> Result<Zeroizing<Vec<u8>>> {
-    let spaced: Zeroizing<String> = Zeroizing::new(
-        s.chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .map(|c| c.to_ascii_uppercase())
-            .collect(),
-    );
+    // sized up front, it holds the seed
+    let mut spaced = Zeroizing::new(String::with_capacity(s.len()));
+    for c in s.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+        spaced.push(c.to_ascii_uppercase());
+    }
     let clean = spaced.trim_end_matches('=');
     if clean.is_empty() {
         return Err(Error::Malformed("empty totp seed"));

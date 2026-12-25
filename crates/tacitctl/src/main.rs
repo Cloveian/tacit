@@ -585,14 +585,21 @@ fn show(o: &Opts) -> Res<()> {
         println!("{}", *l);
     }
     for c in &r.conflicts {
-        println!("!! {c} has concurrent values, write one over them");
+        println!(
+            "!! {} has concurrent values, write one over them",
+            client::safe(c)
+        );
     }
     for f in &r.unreadable {
-        println!("!! {f} can't be opened, its key isn't held here or the data is damaged");
+        println!(
+            "!! {} can't be opened, its key isn't held here or the data is damaged",
+            client::safe(f)
+        );
     }
     for (f, dev) in &r.reused {
         println!(
-            "!! {f} was written twice under one counter by device {}, most likely a restore from backup",
+            "!! {} was written twice under one counter by device {}, most likely a restore from backup",
+            client::safe(f),
             &hex(dev)[..8]
         );
     }

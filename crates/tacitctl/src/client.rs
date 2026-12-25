@@ -197,7 +197,7 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
             {
                 println!(
                     "!! {} has concurrent values, write one over them",
-                    c.as_text().unwrap_or_default()
+                    safe(c.as_text().unwrap_or_default())
                 );
             }
         }

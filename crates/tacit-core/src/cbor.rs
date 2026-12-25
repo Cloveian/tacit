@@ -82,6 +82,12 @@ fn write_sized(c: &Value) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+// the copy so far, when it stops partway (a float, a duplicate key) with a secret already in it
+fn wiped<'a, T>(copied: impl IntoIterator<Item = &'a mut Value>, e: Error) -> Result<T> {
+    copied.into_iter().for_each(wipe);
+    Err(e)
+}
+
 fn canon(v: &Value, depth: usize) -> Result<Value> {
     match v {
         Value::Float(_) => Err(Error::Malformed("float")),
@@ -90,29 +96,22 @@ fn canon(v: &Value, depth: usize) -> Result<Value> {
             if depth >= MAX_DEPTH {
                 return Err(Error::Limit("nesting over 16"));
             }
-            let items = items
-                .iter()
-                .map(|i| canon(i, depth + 1))
-                .collect::<Result<Vec<_>>>()?;
-            Ok(Value::Array(items))
+            let mut out = Vec::with_capacity(items.len());
+            for i in items {
+                match canon(i, depth + 1) {
+                    Ok(c) => out.push(c),
+                    Err(e) => return wiped(&mut out, e),
+                }
+            }
+            Ok(Value::Array(out))
         }
         Value::Map(pairs) => {
             if depth >= MAX_DEPTH {
                 return Err(Error::Limit("nesting over 16"));
             }
             let mut keyed = Vec::with_capacity(pairs.len());
-            for (k, val) in pairs {
-                if !matches!(k, Value::Text(_)) {
-                    return Err(Error::Malformed("map key isn't text"));
-                }
-                let mut kb = Vec::new();
-                ciborium::ser::into_writer(k, &mut kb)
-                    .map_err(|_| Error::Malformed("cbor encode"))?;
-                keyed.push((kb, k.clone(), canon(val, depth + 1)?));
-            }
-            keyed.sort_by(|a, b| a.0.cmp(&b.0));
-            if keyed.windows(2).any(|w| matches!(w, [a, b] if a.0 == b.0)) {
-                return Err(Error::Malformed("duplicate map key"));
+            if let Err(e) = canon_pairs(pairs, depth, &mut keyed) {
+                return wiped(keyed.iter_mut().flat_map(|(_, k, v)| [k, v]), e);
             }
             Ok(Value::Map(
                 keyed.into_iter().map(|(_, k, v)| (k, v)).collect(),
@@ -120,6 +119,28 @@ fn canon(v: &Value, depth: usize) -> Result<Value> {
         }
         other => Ok(other.clone()),
     }
+}
+
+// sorted by encoded key, into the caller's Vec so a refusal partway can still be wiped
+fn canon_pairs(
+    pairs: &[(Value, Value)],
+    depth: usize,
+    keyed: &mut Vec<(Vec<u8>, Value, Value)>,
+) -> Result<()> {
+    for (k, val) in pairs {
+        if !matches!(k, Value::Text(_)) {
+            return Err(Error::Malformed("map key isn't text"));
+        }
+        let mut kb = Vec::new();
+        ciborium::ser::into_writer(k, &mut kb).map_err(|_| Error::Malformed("cbor encode"))?;
+        let c = canon(val, depth + 1)?;
+        keyed.push((kb, k.clone(), c));
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    if keyed.windows(2).any(|w| matches!(w, [a, b] if a.0 == b.0)) {
+        return Err(Error::Malformed("duplicate map key"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

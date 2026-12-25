@@ -697,6 +697,7 @@ fn an_export_needs_the_password_and_both_keys_then_a_fresh_pin() {
         Value::Array(
             made.printed
                 .iter()
+                .cycle()
                 .take(n)
                 .map(|k| Value::Bytes(k.expose().to_vec()))
                 .collect(),
@@ -712,7 +713,12 @@ fn an_export_needs_the_password_and_both_keys_then_a_fresh_pin() {
         )
     };
     let asked = d.prompt.asked.len();
-    for wrong in [export("wrong", 2), export("password", 1)] {
+    // 3 repeats the first key, the slot still opens with that
+    for wrong in [
+        export("wrong", 2),
+        export("password", 1),
+        export("password", 3),
+    ] {
         let got = handle(&mut d, &wrong);
         assert_eq!(field(got.as_map().unwrap(), "ok"), &Value::Bool(false));
     }

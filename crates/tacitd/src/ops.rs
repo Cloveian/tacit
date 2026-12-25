@@ -335,7 +335,14 @@ fn export<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<V
     let password = arg_text(req, "password")?;
     let printed = arg(req, "printed")
         .and_then(Value::as_array)
-        .ok_or_else(|| Stop::Said("no recovery keys".into()))?
+        .ok_or_else(|| Stop::Said("no recovery keys".into()))?;
+    // each one costs a *dih*rivation per recovery factor, thousands of them would stall tacitd
+    if printed.len() != 2 {
+        return Err(Stop::Said(
+            "an export takes exactly two recovery keys".into(),
+        ));
+    }
+    let printed = printed
         .iter()
         .map(|k| {
             k.as_bytes()

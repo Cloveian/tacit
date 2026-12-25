@@ -44,7 +44,7 @@ A socket request names in its prompt the item it resolved from the index (its ti
 
 `$XDG_RUNTIME_DIR/tacit/tacitd.sock`, in a directory made with mode `0700`. A client whose `SO_PEERCRED` user isn't the one `tacitd` runs as is closed straight away. `tacitctl` checks the other way too, and won't send anything to a socket whose `SO_PEERCRED` user isn't you.
 
-Each message is a 4-byte big-endian length, then that many bytes of CBOR (part 1's encoding): a request map, then the reply map. A connection can carry several in turn. A message over 1 MiB closes the connection.
+Each message is a 4-byte big-endian length, then that many bytes of CBOR (part 1's encoding): a request map, then the reply map. A connection can carry several in turn. A message over 1 MiB closes the connection. A reply that won't fit in one (an `export` or `list` of a big vault) comes in parts cut from its `items`: each part `{ "ok": true, "items": [...], "more": true }`, the last one the rest of the reply with `"more": false`, and the client puts `items` back together in order. A reply that still won't fit (no `items`, or one item near 1 MiB) is answered with an `"err"` instead. A client stops reading a reply past 64 MiB.
 
 ```
 request = { "op": text, ... }
@@ -66,7 +66,7 @@ reply   = { "ok": true, ... } | { "ok": false, "err": text }
 
 `name` is an item's ID, an ID prefix of at least 4 hex digits, or a title (ASCII case ignored), and has to match exactly one item. Byte fields (a passkey's `cred` and `user`) are given as lowercase hex. `add` and `edit` take login fields only (part 2, What an entry holds). Passkeys are only made through the virtual key.
 
-`export` is the admin action of `tacitctl export` (Not in this version, below), and `tacitctl` sends it when `tacitd` serves the folder. The password and recovery keys come from `tacitctl`'s terminal, since a prompt can't comfortably take 48 words, and are checked against the recovery slot before anything is asked, so a program without them can't make a prompt appear. Then comes the PIN even with the session open, never a click (todo, design.md's Export has it confirmed on the trusted display, which the socket will carry), and `tacitctl` writes the CXF file and encrypts it as it does on the folder directly. An export that doesn't fit one message is refused, with `tacitd` stopped it goes the direct way (todo, in parts). Enrolment, revocation and every other admin ceremony aren't on the socket in this version, and `tacitctl` does them on the folder directly when `tacitd` isn't running.
+`export` is the admin action of `tacitctl export` (Not in this version, below), and `tacitctl` sends it when `tacitd` serves the folder. The password and recovery keys come from `tacitctl`'s terminal, since a prompt can't comfartably take 48 words, and are checked against the recovery slot before anything is asked, so a program without them can't make a prompt appear. Then comes the PIN even with the session open, never a click (todo, design.md's Export has it confirmed on the trusted display, which the socket will carry), and `tacitctl` writes the CXF file and encrypts it as it does on the folder directly. Enrolment, revocation and every other admin ceremony aren't on the socket in this version, and `tacitctl` does them on the folder directly when `tacitd` isn't running.
 
 ## Request log
 

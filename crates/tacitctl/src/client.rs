@@ -45,9 +45,9 @@ fn call(s: &mut UnixStream, op: &str, mut args: Vec<(Value, Value)>) -> Res<Repl
     let sent = wire::write(s, &req);
     cbor::wipe(&mut req);
     sent?;
-    let reply = wire::read(s)?.ok_or("tacitd hung up")?;
     let reply = Reply(
-        cbor::decode(&reply)?
+        wire::read_reply(s)?
+            .ok_or("tacitd hung up")?
             .into_map()
             .map_err(|_| "tacitd answered something that isn't a map")?,
     );

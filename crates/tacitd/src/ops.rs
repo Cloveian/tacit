@@ -28,7 +28,7 @@ fn ok(mut pairs: Vec<(Value, Value)>) -> Value {
     Value::Map(pairs)
 }
 
-fn failed(why: String) -> Value {
+pub fn failed(why: String) -> Value {
     Value::Map(vec![
         (text("ok"), Value::Bool(false)),
         (text("err"), Value::Text(why)),
@@ -351,16 +351,8 @@ fn export<P: Prompter>(d: &mut Daemon<P>, req: &Value, client: &str) -> Result<V
             }
         }
     }
-    let mut reply = ok(vec![
+    Ok(ok(vec![
         (text("vault"), Value::Bytes(o.vault.id().to_vec())),
         (text("items"), Value::Array(items)),
-    ]);
-    // the socket's 1 MiB, said here rather than as a hang-up. in parts later (todo)
-    if let Err(e) = cbor::encode(&reply).map(Zeroizing::new) {
-        cbor::wipe(&mut reply);
-        return Err(Stop::Said(format!(
-            "the export doesn't fit in one socket message ({e}), stop tacitd and run tacitctl export"
-        )));
-    }
-    Ok(reply)
+    ]))
 }

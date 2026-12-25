@@ -72,20 +72,18 @@ fn client(mut s: UnixStream, jobs: Sender<Job>) -> Res<()> {
     };
     let name = comm(cred.pid);
     while let Some(body) = wire::read(&mut s)? {
-        let mut reply = match cbor::decode(&body) {
+        let reply = match cbor::decode(&body) {
             Ok(req) => {
                 let (tx, rx) = mpsc::channel();
                 jobs.send(Job::Api(req, name.clone(), tx))?;
                 rx.recv()?
             }
-            Err(e) => Value::Map(vec![
-                (Value::Text("ok".into()), Value::Bool(false)),
-                (Value::Text("err".into()), Value::Text(e.to_string())),
-            ]),
+            Err(e) => ops::failed(e.to_string()),
         };
-        let sent = wire::write(&mut s, &reply);
-        cbor::wipe(&mut reply);
-        sent?;
+        let parts = wire::parts(reply).or_else(|e| wire::parts(ops::failed(e.to_string())))?;
+        for p in &parts {
+            wire::send(&mut s, p)?;
+        }
     }
     Ok(())
 }

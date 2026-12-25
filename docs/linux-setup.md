@@ -91,6 +91,6 @@ It asks for the vault password and both recovery keys, and a PIN for this comput
 
 ## Not there yet
 
-- The admin commands go around `tacitd`, not through it, and an export over 1 MiB only goes the direct way, with `tacitd` stopped.
+- The admin commands go around `tacitd`, not through it.
 - The virtual key has no extensions (no PRF or `hmac-secret`), uses an all-zero AAGUID and a product ID that isn't allocated.
 - No trusted *dih*splay.

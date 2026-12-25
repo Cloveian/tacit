@@ -141,4 +141,61 @@ mod socket {
         );
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn an_export_too_big_for_one_message_comes_back_whole() {
+        use tacit_core::keys::KeyKind;
+        let base: PathBuf =
+            std::env::temp_dir().join(format!("tacitd-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, run) = (base.join("vault"), base.join("run"));
+        std::fs::create_dir_all(&run).unwrap();
+        let (vault, made) = tacitd::make_vault(&root, b"1234", b"password", None).unwrap();
+        tacitd::write_vault(&root, &vault, &made).unwrap();
+        // 1200 items of about 1 KB, past one message's 1 MiB
+        {
+            let mut o = tacitd::opening::open_pin(&root, b"1234").unwrap();
+            let notes = "n".repeat(1000);
+            for i in 0..1200u16 {
+                let title = format!("site {i}");
+                let fields: [(&str, KeyKind, &[u8]); 2] = [
+                    ("title", KeyKind::Index, title.as_bytes()),
+                    ("notes", KeyKind::Session, notes.as_bytes()),
+                ];
+                let mut id = [0u8; 16];
+                id[..2].copy_from_slice(&i.to_be_bytes());
+                let e = o.vault.put(id, &fields, &mut tacitd::rng::SysRng).unwrap();
+                tacitd::opening::save(&o, &e).unwrap();
+            }
+        }
+        let mut d = start(&root, &run);
+        let mut s = connect(&mut d, &run);
+        let printed = made
+            .printed
+            .iter()
+            .map(|k| Value::Bytes(k.expose().to_vec()))
+            .collect();
+        let req = Value::Map(vec![
+            (text("op"), text("export")),
+            (text("password"), text("password")),
+            (text("printed"), Value::Array(printed)),
+        ]);
+        tacitd::wire::write(&mut s, &req).unwrap();
+        let reply = tacitd::wire::read_reply(&mut s).unwrap().unwrap();
+        let m = reply.into_map().unwrap();
+        assert_eq!(
+            field(&m, "ok"),
+            &Value::Bool(true),
+            "{:?}",
+            field(&m, "err")
+        );
+        assert_eq!(field(&m, "items").as_array().unwrap().len(), 1200);
+        // and the connection is still good for the next request
+        assert_eq!(
+            field(&call(&mut s, "status", vec![]), "ok"),
+            &Value::Bool(true)
+        );
+        drop(d);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

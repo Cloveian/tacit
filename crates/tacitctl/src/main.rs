@@ -27,7 +27,7 @@ use tacit_core::totp;
 use tacit_core::trigger::{self, Retirable};
 use tacit_core::vault::{Record, Vault};
 use tacit_core::words;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::ceremony::{
     ask_password_and_keys, change_password, commit_checkpoint, enroll_device, join,
@@ -283,11 +283,40 @@ fn records(v: &Vault) -> Res<Vec<(EntryId, Record)>> {
     Ok(out)
 }
 
+// the export's JSON tree, every string in it overwritten once it's written out
+fn wipe_json(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::String(s) => s.zeroize(),
+        serde_json::Value::Array(a) => a.iter_mut().for_each(wipe_json),
+        serde_json::Value::Object(m) => m.values_mut().for_each(wipe_json),
+        _ => {}
+    }
+}
+
+// counted first, so the buffer is allocated once and never frees a grown copy of the export
+fn pretty(v: &serde_json::Value) -> Res<Zeroizing<Vec<u8>>> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Count(0);
+    serde_json::to_writer_pretty(&mut size, v)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(size.0));
+    serde_json::to_writer_pretty(&mut *out, v)?;
+    Ok(out)
+}
+
 // armored age on stdout, --plain is the labelled choice (design.md, Export)
 pub(crate) fn print_export(vault: &VaultId, records: &[(EntryId, Record)], o: &Opts) -> Res<()> {
     let items: Vec<_> = records.iter().map(|(id, r)| export_item(id, r)).collect();
     // exporterRpId is tacit's relying party id, not picked yet (todo)
-    let header = serde_json::json!({
+    let mut header = serde_json::json!({
         "version": { "major": 1, "minor": 0 },
         "exporterRpId": "",
         "exporterDisplayName": "Tacit",
@@ -300,19 +329,23 @@ pub(crate) fn print_export(vault: &VaultId, records: &[(EntryId, Record)], o: &O
             "items": items,
         }],
     });
-    let json = Zeroizing::new(serde_json::to_string_pretty(&header)?);
+    let json = pretty(&header);
+    wipe_json(&mut header);
+    let json = json?;
     if o.switches.contains("plain") {
         eprintln!(
             "!! a plaintext export: everything in it, passwords and passkey keys included, is readable by anyone with the file"
         );
-        println!("{}", *json);
+        let mut out = std::io::stdout();
+        std::io::Write::write_all(&mut out, &json)?;
+        std::io::Write::write_all(&mut out, b"\n")?;
         return Ok(());
     }
     let to = match o.values.get("to") {
         Some(to) => To::Recipient(to.clone()),
         None => To::Passphrase(export_passphrase()?),
     };
-    std::io::Write::write_all(&mut std::io::stdout(), &age_armored(json.as_bytes(), &to)?)?;
+    std::io::Write::write_all(&mut std::io::stdout(), &age_armored(&json, &to)?)?;
     eprintln!("the export is age-encrypted, `age -d` opens it");
     Ok(())
 }
@@ -836,6 +869,20 @@ mod tests {
         );
         assert!(lines(&login, false)[1].contains("********"));
         assert_eq!(lines(&login, true), ["title     bank", "password  hunter2"]);
+    }
+
+    #[test]
+    fn the_export_json_is_written_in_one_allocation_and_wiped_after() {
+        let mut v =
+            serde_json::json!({ "items": [{ "password": "hunter2", "n": 1 }], "title": "bank" });
+        let out = pretty(&v).unwrap();
+        assert_eq!(out.capacity(), out.len());
+        assert_eq!(*out, serde_json::to_vec_pretty(&v).unwrap());
+        wipe_json(&mut v);
+        assert_eq!(
+            v,
+            serde_json::json!({ "items": [{ "password": "", "n": 1 }], "title": "" })
+        );
     }
 
     #[test]

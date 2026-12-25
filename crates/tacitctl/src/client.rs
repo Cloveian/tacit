@@ -122,8 +122,20 @@ pub fn pause_for(root: &Path) -> Res<Option<UnixStream>> {
     let Some(mut s) = tacitd_for(root)? else {
         return Ok(None);
     };
-    call(&mut s, "pause", vec![])?;
-    Ok(Some(s))
+    // the admin command just before can still be handing the folder back
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match call(&mut s, "pause", vec![]) {
+            Ok(_) => return Ok(Some(s)),
+            Err(e)
+                if e.to_string().contains("already paused")
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {

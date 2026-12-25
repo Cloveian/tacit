@@ -367,7 +367,7 @@ fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
     let mut item = serde_json::Map::new();
     item.insert("id".into(), b64(id).into());
     match Passkey::from_fields(&r.fields) {
-        Some(p) => {
+        Some(mut p) => {
             item.insert("title".into(), p.rp.clone().into());
             let key = r.fields.iter().find(|f| f.name == "key");
             let der = key
@@ -378,32 +378,40 @@ fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
                 credentials.push(json!({
                     "type": "passkey",
                     "credentialId": b64(&p.cred),
-                    "rpId": p.rp,
-                    "username": p.username,
-                    "userDisplayName": p.display,
+                    "rpId": std::mem::take(&mut p.rp),
+                    "username": std::mem::take(&mut p.username),
+                    "userDisplayName": std::mem::take(&mut p.display),
                     "userHandle": b64(&p.user),
                     "key": b64(&der),
                 }));
                 written.extend(["rp", "cred", "user", "username", "display", "key"]);
             }
+            // what didn't move into the tree
+            p.rp.zeroize();
+            p.user.zeroize();
+            p.username.zeroize();
+            p.display.zeroize();
         }
         None => {
-            // from_utf8_lossy would lose bytes
+            // from_utf8_lossy loses bytes, String::from_utf8 leaves an unwiped copy of a field that isn't UTF-8
             let mut text = |name: &'static str| {
                 let f = r.fields.iter().find(|f| f.name == name)?;
-                let s = String::from_utf8(f.plain.to_vec()).ok()?;
+                let s = std::str::from_utf8(&f.plain).ok()?.to_string();
                 written.insert(name);
                 Some(s)
             };
             // a passkey with a conflicted rp, cred or user lands here too, titled like list shows it
-            let title = text("title").or_else(|| is_passkey(r).then(|| label(r).1));
+            let title = text("title").or_else(|| is_passkey(r).then(|| first(r, "rp")).flatten());
             item.insert("title".into(), title.unwrap_or_default().into());
-            let (username, password) = (text("username"), text("password"));
-            let (seed, notes, url) = (text("totp"), text("notes"), text("url"));
+            // these two get copied into the tree, wiped on drop
+            let username = text("username").map(Zeroizing::new);
+            let password = text("password");
+            let seed = text("totp").map(Zeroizing::new);
+            let (notes, url) = (text("notes"), text("url"));
             if username.is_some() || password.is_some() {
                 let mut c = json!({ "type": "basic-auth" });
                 if let Some(u) = &username {
-                    set(&mut c, "username", field("string", u.clone()));
+                    set(&mut c, "username", field("string", u.to_string()));
                 }
                 if let Some(pw) = password {
                     set(&mut c, "password", field("concealed-string", pw));
@@ -426,7 +434,7 @@ fn export_item(id: &EntryId, r: &Record) -> serde_json::Value {
                         "algorithm": algorithm,
                     });
                     if let Some(u) = &username {
-                        set(&mut c, "username", u.clone().into());
+                        set(&mut c, "username", u.to_string().into());
                     }
                     credentials.push(c);
                 }

@@ -1,0 +1,22 @@
+[package]
+name = "tacit-panel"
+description = "the desktop window over tacitd's socket: Qt Quick in Material 3 Expressive, the Rust side through cxx-qt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# needs Qt 6.5 or newer with its development files (qt6-base and qt6-declarative on Arch)
+[dependencies]
+ciborium = "0.2.2"
+cxx = "1.0.176"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+serde_json = "1"
+tacitd = { path = "../tacitd" }
+
+[build-dependencies]
+cxx-qt-build = "0.10"

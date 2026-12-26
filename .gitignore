@@ -6,3 +6,5 @@ __pycache__/
 /.venv/
 /target
 /web/pkg
+# cxx-qt-build writes a qmlls config next to the crate on every build
+.qmlls.ini

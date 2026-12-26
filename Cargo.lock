@@ -1967,6 +1967,7 @@ dependencies = [
  "cxx-qt-lib",
  "libc",
  "serde_json",
+ "tacit-core",
  "tacitd",
  "zeroize",
 ]

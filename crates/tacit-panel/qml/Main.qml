@@ -23,6 +23,12 @@ Window {
         || i.title.toLowerCase().includes(query.toLowerCase())
         || i.username.toLowerCase().includes(query.toLowerCase()))
 
+    // the window's colour again, so a picture of the content has it too
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.color.surface
+    }
+
     Vault {
         id: vault
         Component.onCompleted: status()
@@ -199,6 +205,8 @@ Window {
         spacing: 2
         visible: vault.state === "open" || vault.state === "locked"
         model: root.shown
+        // room at the end, so the FAB never covers the last row
+        footer: Item { width: 1; height: 88 }
         delegate: ItemRow {
             required property var modelData
             required property int index
@@ -208,6 +216,12 @@ Window {
             open: root.openId === modelData.id
             codeUntil: root.codeUntil
             onToggled: root.openId = open ? "" : modelData.id
+            onEditRequested: {
+                sheet.itemId = modelData.id
+                sheet.startTitle = modelData.title
+                sheet.startUsername = modelData.username
+                sheet.begin()
+            }
             title: modelData.title
             username: modelData.username
             passkey: modelData.kind === "passkey"
@@ -252,9 +266,11 @@ Window {
 
     // a short line after an action, over the list like a snackbar
     Rectangle {
+        // over the sheet too, or a refused save says nothing
+        z: 1
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 24
+        anchors.bottomMargin: Math.max(96, sheet.covered + 16)
         visible: vault.notice !== ""
         width: noticeText.width + 32
         height: noticeText.implicitHeight + 24
@@ -271,5 +287,50 @@ Window {
             color: Theme.color.inverseOnSurface
             font.pixelSize: Theme.type.bodyMedium.size
         }
+    }
+
+    // the extended FAB for a new login
+    Rectangle {
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 16
+        visible: vault.state === "open" || vault.state === "locked"
+        width: fabText.implicitWidth + 48
+        height: 56
+        radius: fabArea.pressed ? Theme.corner.medium : Theme.corner.large
+        color: Theme.layered(Theme.color.primaryContainer, Theme.color.onPrimaryContainer, fabArea.pressed, fabArea.containsMouse)
+        Behavior on radius {
+            NumberAnimation {
+                duration: Theme.motion.fastSpatialMs
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.motion.fastSpatial
+            }
+        }
+        Text {
+            id: fabText
+            anchors.centerIn: parent
+            text: "New login"
+            color: Theme.color.onPrimaryContainer
+            font.pixelSize: Theme.type.labelLarge.size
+            font.weight: Theme.type.labelLarge.weight
+        }
+        MouseArea {
+            id: fabArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                sheet.itemId = ""
+                sheet.startTitle = root.query
+                sheet.startUsername = ""
+                sheet.begin()
+            }
+        }
+    }
+
+    EntrySheet {
+        id: sheet
+        anchors.fill: parent
+        backend: vault
     }
 }

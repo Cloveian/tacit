@@ -73,6 +73,43 @@ pub mod qobject {
         // something went on the clipboard, the window clears it 30 s later
         #[qsignal]
         fn copied(self: Pin<&mut Vault>);
+
+        // the title, user name and URL behind a get, for the edit form
+        #[qinvokable]
+        fn details(self: Pin<&mut Vault>, id: &QString);
+
+        #[qsignal]
+        fn detailed(
+            self: Pin<&mut Vault>,
+            id: QString,
+            title: QString,
+            username: QString,
+            url: QString,
+        );
+
+        // a new login with a password of length symbols made here, never typed
+        #[qinvokable]
+        fn add(
+            self: Pin<&mut Vault>,
+            title: &QString,
+            username: &QString,
+            url: &QString,
+            length: i32,
+        );
+
+        // only what changed goes to tacitd, and a new password when length isn't 0
+        #[qinvokable]
+        fn edit(
+            self: Pin<&mut Vault>,
+            id: &QString,
+            title: &QString,
+            username: &QString,
+            url: &QString,
+            length: i32,
+        );
+
+        #[qsignal]
+        fn saved(self: Pin<&mut Vault>);
     }
 
     impl cxx_qt::Threading for Vault {}
@@ -91,11 +128,20 @@ pub struct VaultRust {
     code: QString,
     code_for: QString,
     code_left: i32,
+    // what details() last fetched
+    known: Option<Known>,
     // a status call waiting on tacitd
     asking: bool,
     // problem holds a status error, which the next status that works clears, and not a list or lock error
     status_failed: bool,
 }
+
+struct Known {
+    id: String,
+    fields: [String; 3],
+}
+
+const EDITABLE: [&str; 3] = ["title", "username", "url"];
 
 impl Default for VaultRust {
     fn default() -> Self {
@@ -112,6 +158,7 @@ impl Default for VaultRust {
             code: QString::default(),
             code_for: QString::default(),
             code_left: 0,
+            known: None,
             asking: false,
             status_failed: false,
         }
@@ -173,16 +220,23 @@ fn list_now() -> Res<String> {
     Ok(serde_json::Value::Array(items).to_string())
 }
 
-// one field of an item, through `get`, which asks for a click
-fn get_field(id: &str, name: &str) -> Res<Zeroizing<String>> {
+// an item's fields through `get`, which asks for a click. the reply, password and all, is wiped when it goes
+fn got<T>(id: &str, take: impl FnOnce(&[(Value, Value)]) -> Res<T>) -> Res<T> {
     let r = call(&mut running()?, "get", vec![(text("name"), text(id))])?;
-    let fields = field(&r, "fields")
-        .and_then(Value::as_map)
-        .ok_or("tacitd's answer has no fields")?;
-    let value = field(fields, name)
-        .and_then(Value::as_text)
-        .ok_or_else(|| format!("that item has no {name}"))?;
-    Ok(Zeroizing::new(value.to_owned()))
+    take(
+        field(&r, "fields")
+            .and_then(Value::as_map)
+            .ok_or("tacitd's answer has no fields")?,
+    )
+}
+
+fn get_field(id: &str, name: &str) -> Res<Zeroizing<String>> {
+    got(id, |fields| {
+        let value = field(fields, name)
+            .and_then(Value::as_text)
+            .ok_or_else(|| format!("that item has no {name}"))?;
+        Ok(Zeroizing::new(value.to_owned()))
+    })
 }
 
 fn totp_now(id: &str) -> Res<(Zeroizing<String>, i32)> {
@@ -197,6 +251,42 @@ fn totp_now(id: &str) -> Res<(Zeroizing<String>, i32)> {
     Ok((Zeroizing::new(code.to_owned()), left))
 }
 
+// safe() like the list, so a field nobody touched compares equal
+fn editable(id: &str) -> Res<[String; 3]> {
+    got(id, |fields| {
+        Ok(EDITABLE.map(|name| safe(shown(fields, name))))
+    })
+}
+
+// every filled field for an add, or only the ones that changed against what details() fetched
+fn to_send(before: Option<&[String; 3]>, now: [&QString; 3]) -> Vec<(Value, Value)> {
+    let was = before.map_or([None; 3], |b| b.each_ref().map(Some));
+    EDITABLE
+        .iter()
+        .zip(now.map(QString::to_string))
+        .zip(was)
+        .filter(|((_, v), was)| was.map_or(!v.is_empty(), |w| *w != *v))
+        .map(|((name, v), _)| (text(name), text(&v)))
+        .collect()
+}
+
+// the password is made here and goes into the request, which call() wipes once sent
+fn with_password(mut fields: Vec<(Value, Value)>, length: i32) -> Vec<(Value, Value)> {
+    if let Ok(n @ 1..) = usize::try_from(length) {
+        let pw = tacit_core::login::generate(n, &mut tacitd::rng::SysRng);
+        fields.push((text("password"), Value::Text(pw.as_str().to_owned())));
+    }
+    fields
+}
+
+fn save(op: &str, id: Option<&str>, fields: Vec<(Value, Value)>) -> Res<()> {
+    let mut args = vec![(text("fields"), Value::Map(fields))];
+    if let Some(id) = id {
+        args.push((text("name"), text(id)));
+    }
+    call(&mut running()?, op, args).map(drop)
+}
+
 // work on a thread of its own, done back on the window's thread. a call can wait on a prompt as long as the user takes
 fn later<T: Send + 'static>(
     v: &qobject::Vault,
@@ -209,6 +299,13 @@ fn later<T: Send + 'static>(
         // an error here means the window is gone, and so is whoever wanted the answer
         let _ = qt.queue(move |v| done(v, got));
     });
+}
+
+fn done_saving(mut v: Pin<&mut qobject::Vault>, _: String, (): ()) {
+    v.as_mut().rust_mut().known = None;
+    v.as_mut().set_notice(QString::from("Saved"));
+    v.as_mut().saved();
+    v.refresh();
 }
 
 impl qobject::Vault {
@@ -361,5 +458,53 @@ impl qobject::Vault {
 
     fn clear_clipboard(self: Pin<&mut Self>) {
         clear_clipboard_if_ours();
+    }
+
+    fn details(mut self: Pin<&mut Self>, id: &QString) {
+        // an old one could be from before a change
+        self.as_mut().rust_mut().known = None;
+        self.act(id, editable, |mut v, id, fields| {
+            let [title, username, url] = fields.each_ref().map(QString::from);
+            v.as_mut().rust_mut().known = Some(Known {
+                id: id.clone(),
+                fields,
+            });
+            v.detailed(QString::from(&id), title, username, url);
+        });
+    }
+
+    fn add(self: Pin<&mut Self>, title: &QString, username: &QString, url: &QString, length: i32) {
+        let fields = to_send(None, [title, username, url]);
+        self.act(
+            &QString::from("new"),
+            move |_| save("add", None, with_password(fields, length)),
+            done_saving,
+        );
+    }
+
+    fn edit(
+        self: Pin<&mut Self>,
+        id: &QString,
+        title: &QString,
+        username: &QString,
+        url: &QString,
+        length: i32,
+    ) {
+        let id_s = id.to_string();
+        // kept till the save works, a retry after a refused prompt still sends only what changed
+        let before = self
+            .known
+            .as_ref()
+            .filter(|k| k.id == id_s)
+            .map(|k| &k.fields);
+        let fields = to_send(before, [title, username, url]);
+        self.act(
+            id,
+            move |id| match with_password(fields, length) {
+                f if f.is_empty() => Ok(()),
+                f => save("edit", Some(id), f),
+            },
+            done_saving,
+        );
     }
 }

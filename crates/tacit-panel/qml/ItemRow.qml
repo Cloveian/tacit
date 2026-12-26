@@ -14,6 +14,7 @@ Item {
     property real topRadius
     property real bottomRadius
     signal toggled()
+    signal editRequested()
 
     readonly property bool waiting: backend.busy === itemId
     // one action at a time over all the rows, the Rust side drops a second
@@ -214,6 +215,12 @@ Item {
                 text: "Code"
                 enabled: root.free && !root.coded
                 onClicked: root.backend.totp(root.itemId)
+            }
+            PillButton {
+                visible: !root.passkey
+                text: "Edit"
+                enabled: root.free
+                onClicked: root.editRequested()
             }
             PillButton {
                 id: del

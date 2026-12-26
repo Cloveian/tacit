@@ -29,6 +29,7 @@ fn main() {
     });
     CxxQtBuilder::new_qml_module(QmlModule::new("Tacit").qml_files(qml))
         .qt_module("Quick")
-        .files(["src/vault.rs"])
+        .files(["src/vault.rs", "src/clip.rs"])
+        .cpp_file("src/clip.cpp")
         .build();
 }

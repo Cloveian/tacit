@@ -1965,8 +1965,10 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "libc",
  "serde_json",
  "tacitd",
+ "zeroize",
 ]
 
 [[package]]

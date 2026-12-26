@@ -16,6 +16,9 @@ Window {
     property bool listed: false
     property string query: ""
     property string was: "down"
+    property string openId: ""
+    // Date.now() when the code shown runs out
+    property real codeUntil: 0
     property var shown: items.filter(i => query === ""
         || i.title.toLowerCase().includes(query.toLowerCase())
         || i.username.toLowerCase().includes(query.toLowerCase()))
@@ -30,6 +33,40 @@ Window {
             root.was = state
         }
         onItemsChanged: root.listed = true
+        onCopied: clipboard.restart()
+        onNoticeChanged: if (notice !== "") noticeTimer.restart()
+        onRevealedChanged: if (revealed !== "") hider.restart()
+        onCodeChanged: {
+            if (code === "")
+                return
+            root.codeUntil = Date.now() + code_left * 1000
+            codeGone.interval = Math.max(1, code_left * 1000)
+            codeGone.restart()
+        }
+    }
+
+    // window level, a row scrolled or searched away takes its timers with it
+    Timer {
+        id: clipboard
+        interval: 30000
+        onTriggered: vault.clear_clipboard()
+    }
+
+    Timer {
+        id: hider
+        interval: 30000
+        onTriggered: vault.hide()
+    }
+
+    Timer {
+        id: codeGone
+        onTriggered: vault.code = ""
+    }
+
+    Timer {
+        id: noticeTimer
+        interval: 4000
+        onTriggered: vault.notice = ""
     }
 
     Timer {
@@ -165,7 +202,12 @@ Window {
         delegate: ItemRow {
             required property var modelData
             required property int index
+            backend: vault
             width: ListView.view.width
+            itemId: modelData.id
+            open: root.openId === modelData.id
+            codeUntil: root.codeUntil
+            onToggled: root.openId = open ? "" : modelData.id
             title: modelData.title
             username: modelData.username
             passkey: modelData.kind === "passkey"
@@ -205,6 +247,29 @@ Window {
                 : !root.listed ? ""
                 : root.items.length === 0 ? "Nothing in the vault yet."
                 : "Nothing matches \"" + root.query + "\"."
+        }
+    }
+
+    // a short line after an action, over the list like a snackbar
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        visible: vault.notice !== ""
+        width: noticeText.width + 32
+        height: noticeText.implicitHeight + 24
+        radius: Theme.corner.medium
+        color: Theme.color.inverseSurface
+        Text {
+            id: noticeText
+            anchors.centerIn: parent
+            // a pixel over, or rounding wraps the last word
+            width: Math.min(Math.ceil(implicitWidth) + 1, root.width - 64)
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: vault.notice
+            color: Theme.color.inverseOnSurface
+            font.pixelSize: Theme.type.bodyMedium.size
         }
     }
 }

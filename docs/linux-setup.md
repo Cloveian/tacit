@@ -12,6 +12,10 @@ Tacit is unaudited, and for now it's for a computer one person logs in to: anoth
 - `gdbus` (from GLib, on nearly every desktop), which `tacitd` uses to hear the screen locking and the machine going to sleep. Without it anything that would only need a click asks for the PIN.
 - A graphical `pinentry` (`pinentry-qt`, `pinentry-gnome3` or `pinentry-gtk`), the same one GnuPG uses. `tacitd` asks for your PIN and for each click through it.
 
+## The quick way
+
+`./install.sh` in the repository does every step below as yourself, asking before it starts and using sudo only for the system pieces: it checks for what's missing and offers to install it (Arch, Debian and Ubuntu, Fedora; on Debian and Ubuntu Rust comes from rustup), builds, installs, makes the vault (or joins one Syncthing brought, on a second computer) and starts `tacitd`. Without a TPM, in a VM for example, it says what that costs and asks first. `--dry-run` shows each command without changing anything, running it again rebuilds and restarts and keeps the vault, and `--uninstall` takes it all away again except the vault.
+
 ## Trying it first
 
 `tools/try-tacitd.sh` builds everything and runs `tacitd` with its virtual key from the repository, without installing anything, on a vault in `~/.local/share/tacit/try` that it makes on the first run. It runs `tacit-uhid` as you, so it only works where your user can already open `/dev/uhid`. Ctrl-C stops both.

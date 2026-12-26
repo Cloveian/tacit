@@ -1,0 +1,296 @@
+#!/bin/sh
+# sets up tacitd, its virtual security key and tacitctl from this checkout, as docs/linux-setup.md does by hand
+# usage: ./install.sh [--dry-run] [--uninstall]
+#   --dry-run    shows each command and changes nothing
+#   --uninstall  takes the programs and services away again, never the vault
+# run it as yourself: it asks before anything, and uses sudo only for the system pieces. run again, it rebuilds and restarts and keeps the vault
+set -eu
+cd "$(dirname "$0")"
+
+vault=$HOME/.local/share/tacit/vault
+bin=$HOME/.local/bin
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+user=$(id -un)
+out=target/release
+dry=
+mode=install
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die() {
+    printf 'install.sh: %s\n' "$*" >&2
+    exit 1
+}
+has() { command -v "$1" >/dev/null 2>&1; }
+run() {
+    printf '+ %s\n' "$*"
+    [ -n "$dry" ] || "$@"
+}
+put() {
+    printf '+ write %s\n' "$1"
+    [ -n "$dry" ] || { mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" >"$1"; }
+}
+# yes unless the answer starts with n
+ask() {
+    if [ -n "$dry" ]; then
+        say "$1 [dry run: yes]"
+        return 0
+    fi
+    printf '%s [Y/n] ' "$1"
+    read -r answer || answer=n
+    case $answer in [nN]*) return 1 ;; esac
+}
+
+for a in "$@"; do
+    case $a in
+    --dry-run) dry=1 ;;
+    --uninstall) mode=uninstall ;;
+    -h | --help)
+        sed -n '2,6p' "$0" | cut -c3-
+        exit 0
+        ;;
+    *) die "unknown option $a (--dry-run, --uninstall)" ;;
+    esac
+done
+
+[ "$(id -u)" -ne 0 ] || die "run it as yourself, not as root: it asks for sudo where it needs it"
+[ "$(uname -s)" = Linux ] || die "this is the Linux setup"
+# tacitctl init and the questions read the terminal, even with stdin redirected
+if [ ! -t 0 ] && [ -z "$dry" ]; then
+    { true </dev/tty; } 2>/dev/null || die "it asks questions, so it needs a terminal (ssh -t over ssh)"
+    exec </dev/tty
+fi
+systemctl --user show-environment >/dev/null 2>&1 || die "needs systemd and your user session's manager (systemctl --user)"
+
+family=other
+if [ -r /etc/os-release ]; then
+    case $(. /etc/os-release && echo " ${ID:-} ${ID_LIKE:-} ") in
+    *" arch "*) family=arch ;;
+    *" fedora "*) family=fedora ;;
+    *" debian "* | *" ubuntu "*) family=debian ;;
+    esac
+fi
+# pkg ARCH DEBIAN FEDORA OTHER: the package name on this *dih*steo
+pkg() {
+    case $family in
+    arch) echo "$1" ;;
+    debian) echo "$2" ;;
+    fedora) echo "$3" ;;
+    *) echo "$4" ;;
+    esac
+}
+
+uninstall() {
+    ask "take tacitd, tacitctl and tacit-uhid away? the vault in $vault stays" || exit 1
+    if [ -e "$units/tacitd.service" ]; then
+        run systemctl --user disable --now tacitd
+    fi
+    for f in "$units/tacitd.service" "$units/tacitd.service.d/pinentry.conf" "$bin/tacitd" "$bin/tacitctl"; do
+        [ ! -e "$f" ] || run rm "$f"
+    done
+    [ ! -d "$units/tacitd.service.d" ] || run rmdir --ignore-fail-on-non-empty "$units/tacitd.service.d"
+    run systemctl --user daemon-reload
+    if [ -e /etc/systemd/system/tacit-uhid@.service ]; then
+        run sudo systemctl disable --now "tacit-uhid@$user"
+    fi
+    system=
+    for f in /etc/systemd/system/tacit-uhid@.service /usr/local/bin/tacit-uhid /etc/modules-load.d/tacit-uhid.conf; do
+        [ ! -e "$f" ] || { run sudo rm "$f" && system=1; }
+    done
+    [ -z "$system" ] || run sudo systemctl daemon-reload
+    if [ -e /etc/udev/rules.d/70-tacit-tpm.rules ]; then
+        run sudo rm /etc/udev/rules.d/70-tacit-tpm.rules
+        run sudo udevadm control --reload
+        run sudo udevadm trigger --subsystem-match=tpmrm
+    fi
+    say "done. the vault is still in $vault: export what matters first ($out/tacitctl export $vault), then rm -r it if you want it gone"
+}
+
+if [ "$mode" = uninstall ]; then
+    uninstall
+    exit 0
+fi
+
+# rustup puts cargo here without touching this shell's PATH
+[ ! -x "$HOME/.cargo/bin/cargo" ] || PATH=$HOME/.cargo/bin:$PATH
+rust_ok() {
+    has cargo && has rustc || return 1
+    minor=$(rustc --version | sed -n 's/^rustc 1\.\([0-9]*\).*/\1/p')
+    [ "${minor:-0}" -ge 85 ]
+}
+
+missing=
+if ! rust_ok; then
+    case $family in
+    arch | fedora)
+        ! has cargo || die "Rust is older than 1.85 or has no toolchain set up (rustup default stable), sort that first"
+        missing="$missing $(pkg rust - cargo -)"
+        ;;
+    *) die "needs Rust 1.85 or newer: rustup from https://rustup.rs (a distro's own Rust is often older), then run this again" ;;
+    esac
+fi
+has cc || has gcc || has clang || missing="$missing $(pkg base-devel build-essential gcc a-C-compiler)"
+has pkg-config || missing="$missing $(pkg pkgconf pkg-config pkgconf-pkg-config pkg-config)"
+has gdbus || missing="$missing $(pkg glib2 libglib2.0-bin glib2 gdbus)"
+
+tpm=
+if [ -e /dev/tpmrm0 ]; then
+    tpm=1
+    pkg-config --exists tss2-esys 2>/dev/null || missing="$missing $(pkg tpm2-tss libtss2-dev tpm2-tss-devel tpm2-tss-development-files)"
+fi
+
+graphical() {
+    for p in pinentry-gnome3 pinentry-qt pinentry-qt5 pinentry-gtk pinentry-gtk-2; do
+        if has "$p"; then
+            command -v "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+# pinentry is set when the system's default is missing or only works in a terminal
+pick_pinentry() {
+    pinentry=
+    default=$(command -v pinentry || true)
+    if [ -n "$default" ]; then
+        case $(readlink -f "$default") in *curses* | *tty*) default= ;; esac
+    fi
+    [ -n "$default" ] || pinentry=$(graphical)
+}
+pick_pinentry || missing="$missing $(pkg pinentry pinentry-gnome3 pinentry-gnome3 a-graphical-pinentry)"
+
+if [ -n "$missing" ]; then
+    say "missing:$missing"
+    case $family in
+    arch) set -- pacman -S --needed $missing ;;
+    debian) set -- apt-get install $missing ;;
+    fedora) set -- dnf install $missing ;;
+    *) die "install those and run this again" ;;
+    esac
+    if [ "$family" = debian ]; then
+        ask "install them now with sudo apt-get update and sudo $*?" || die "install those and run this again"
+    else
+        ask "install them now with sudo $*?" || die "install those and run this again"
+    fi
+    [ "$family" != debian ] || run sudo apt-get update
+    run sudo "$@"
+    if [ -z "$dry" ]; then
+        rust_ok || die "Rust still isn't there or is older than 1.85"
+        # arch's pinentry ships pinentry-gnome3 even without gcr, so its own default goes first
+        pick_pinentry || warn "still no graphical pinentry, and tacitd needs one for its PIN"
+    fi
+fi
+
+[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || warn "no graphical session here, and tacitd asks for its PIN and clicks in a window"
+if [ -z "$tpm" ]; then
+    say ""
+    say "This computer has no TPM (/dev/tpmrm0), so its key will be a file behind your PIN, and someone with a copy of the disk can guess the PIN with only Argon2 in the way. Fine for trying Tacit, in a VM too, not for real accounts. A VM can usually be given a virtual TPM."
+    ask "go on without a TPM?" || exit 1
+fi
+
+# a vault folder without local/ came from another computer, through Syncthing
+if [ -d "$vault/local" ]; then
+    vault_do=keep
+elif [ -d "$vault" ] && [ -n "$(ls -A "$vault")" ]; then
+    vault_do=join
+else
+    vault_do=init
+fi
+
+say ""
+say "This will:"
+say "- build tacitd, tacitctl and tacit-uhid here (a few minutes the first time)"
+say "- put tacitd and tacitctl in $bin, and tacitd's user service in $units"
+say "- with sudo: tacit-uhid in /usr/local/bin and its service tacit-uhid@$user, which makes the virtual key while your tacitd is connected"
+[ -z "$tpm" ] || say "- with sudo: a udev rule that lets whoever is at the seat use the TPM"
+[ -e /dev/uhid ] || say "- with sudo: load the uhid module, now and at every boot"
+case $vault_do in
+keep) say "- keep the vault already in $vault, and restart tacitd" ;;
+join) say "- join the vault synced into $vault as a new computer, then start tacitd" ;;
+init) say "- make a vault in $vault, then start tacitd" ;;
+esac
+ask "go on?" || exit 1
+
+features=
+[ -z "$tpm" ] || features=--features=tacitd/tpm,tacitctl/tpm
+run cargo build --release --locked -p tacitd -p tacitctl -p tacit-uhid $features
+run install -D -m 755 "$out/tacitd" "$bin/tacitd"
+run install -D -m 755 "$out/tacitctl" "$bin/tacitctl"
+
+run sudo install -m 755 "$out/tacit-uhid" /usr/local/bin/tacit-uhid
+run sudo install -m 644 dist/systemd/tacit-uhid@.service /etc/systemd/system/
+if [ -n "$tpm" ]; then
+    run sudo install -m 644 dist/udev/70-tacit-tpm.rules /etc/udev/rules.d/
+    run sudo udevadm control --reload
+    run sudo udevadm trigger --subsystem-match=tpmrm
+fi
+if [ ! -e /dev/uhid ]; then
+    run sudo modprobe uhid
+    run sudo sh -c 'echo uhid >/etc/modules-load.d/tacit-uhid.conf'
+fi
+run sudo systemctl daemon-reload
+run sudo systemctl enable "tacit-uhid@$user"
+run sudo systemctl restart "tacit-uhid@$user"
+
+run install -D -m 644 dist/systemd/tacitd.service "$units/tacitd.service"
+if [ -n "$pinentry" ]; then
+    put "$units/tacitd.service.d/pinentry.conf" "$(printf '[Service]\nEnvironment=TACIT_PINENTRY=%s' "$pinentry")"
+elif [ -e "$units/tacitd.service.d/pinentry.conf" ]; then
+    run rm "$units/tacitd.service.d/pinentry.conf"
+fi
+# the user manager needs the display for pinentry. most desktops give it, some only after this
+had_display=
+systemctl --user show-environment | grep -q -E '^(WAYLAND_)?DISPLAY=' && had_display=1
+for v in DISPLAY WAYLAND_DISPLAY XAUTHORITY; do
+    if printenv "$v" >/dev/null; then
+        run systemctl --user import-environment "$v"
+    fi
+done
+run systemctl --user daemon-reload
+
+tpm_env=
+[ -z "$tpm" ] || tpm_env=TACIT_TPM=device:/dev/tpmrm0
+case $vault_do in
+keep) say "keeping the vault in $vault" ;;
+join)
+    say ""
+    say "Now joining. Syncthing has to say the folder is up to date first: joining from an older slot table makes a fork the other computer has to resolve. Its .stignore on both computers needs the line /local. It asks for the vault password and both recovery keys, then a PIN for this computer."
+    ask "is the folder up to date?" || die "run this again once Syncthing has caught up"
+    run env $tpm_env "$bin/tacitctl" join "$vault"
+    ;;
+init)
+    say ""
+    say "Now the vault. It asks for a PIN for this computer and a vault password, then shows two recovery keys of 24 words each. Write them on paper and keep the two apart: the password and both keys are the way back in if this computer is lost, and what adding or removing a computer needs."
+    run mkdir -p "$(dirname "$vault")"
+    run env $tpm_env "$bin/tacitctl" init "$vault"
+    ;;
+esac
+
+since=$(date '+%Y-%m-%d %H:%M:%S')
+run systemctl --user enable tacitd
+run systemctl --user restart tacitd
+up=
+if [ -z "$dry" ]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if journalctl --user -u tacitd --since "$since" -o cat 2>/dev/null | grep -q 'the virtual key is up'; then
+            up=1
+            break
+        fi
+        sleep 1
+    done
+fi
+
+say ""
+if [ -n "$up" ]; then
+    say "Tacit is running, and the virtual key is up."
+elif [ -z "$dry" ] && systemctl --user is-active --quiet tacitd; then
+    say "tacitd is running, but the virtual key didn't show up in its log yet: journalctl --user -u tacitd and systemctl status tacit-uhid@$user say why."
+elif [ -z "$dry" ]; then
+    die "tacitd didn't start: journalctl --user -u tacitd says why"
+fi
+say "- Try a passkey: on https://webauthn.io register, and when the browser asks where to keep it, pick a security key. tacitd asks for your PIN in a window."
+say "- Logins and TOTP: tacitctl add $vault --title example --username me --generate, then tacitctl list $vault (docs/linux-setup.md, Use it)."
+say "- Tacit is unaudited: add its passkeys next to the ways you already sign in, never instead of them."
+say "- ./install.sh --uninstall takes it away again, and leaves the vault."
+case :$PATH: in *:"$bin":*) ;; *) say "- $bin isn't on your PATH yet, so tacitctl needs its full path until it is." ;; esac
+[ -n "$had_display" ] || say "- Your desktop didn't hand the display to systemd's user manager. If the PIN window doesn't show after you log in again, run: systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY && systemctl --user restart tacitd"

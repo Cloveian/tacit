@@ -315,7 +315,7 @@ fn pretty(v: &serde_json::Value) -> Res<Zeroizing<Vec<u8>>> {
 // armored age on stdout, --plain is the labelled choice (design.md, Export)
 pub(crate) fn print_export(vault: &VaultId, records: &[(EntryId, Record)], o: &Opts) -> Res<()> {
     let items: Vec<_> = records.iter().map(|(id, r)| export_item(id, r)).collect();
-    // exporterRpId is tacit's relying party id, not picked yet (todo)
+    // exporterRpId: probably tacitauth.com rather than the keys' vault.tacitauth.com, not sure (todo)
     let mut header = serde_json::json!({
         "version": { "major": 1, "minor": 0 },
         "exporterRpId": "",

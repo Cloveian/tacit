@@ -1,6 +1,6 @@
 # Running Tacit on Linux
 
-How to set up `tacitd`, its virtual security key and `tacitctl` on a Linux desktop, and a second computer next to it. [The spec for `tacitd`](spec/tacitd.md) says exactly what each piece does.
+How to set up `tacitd`, its virtual security key, `tacitctl` and the panel on a Linux desktop, and a second computer next to it. [The spec for `tacitd`](spec/tacitd.md) says exactly what each piece does.
 
 Tacit is unaudited, and for now it's for a computer one person logs in to: another user at the same seat (fast user switching) would get the virtual key and the TPM while their session is the active one. Add its passkeys next to the ways you already sign in to a site, never instead of them, and keep the vault's recovery keys and password somewhere safe before you put anything real in it.
 
@@ -72,6 +72,17 @@ The journal should say "the virtual key is up". If the PIN prompt never shows, t
 - `tacitctl status` says what `tacitd` has open, `tacitctl lock` drops every key, and `tacitctl log` shows the last 200 requests: when, what, which program asked, how it ended, and the site or item.
 - Export: `tacitctl export ~/.local/share/tacit/vault > tacit-export.age` asks for the PIN, the vault password and both recovery keys (with `tacitd` running, the password and keys in the terminal and then the PIN in its prompt; exporting is an admin action, a gate on top of the PIN, which on its own still opens each login with `get`), then writes every login and passkey in the Credential Exchange Format other managers import, encrypted with age to a passphrase it asks for (left empty on a terminal, it makes up eight words and shows them once), or with `--to age1...` to an age key. `age -d tacit-export.age` opens it. `--plain` writes the JSON unencrypted, and can't go with `--to`.
 - The admin commands (`enroll`, `revoke`, `passwd`, `checkpoint`, `commit`) open the folder themselves. When `tacitd` is running, they ask it to pause while they work, and it takes the folder back when they finish. They ask for every secret first (the password and both recovery keys, plus the PIN, a new PIN or a new password where the command takes one), then pause, so browsers and other programs get an error only for the few seconds the command takes.
+
+## The panel
+
+`tacit-panel` is a window for the same everyday things: the list with a search, copying a user name or password (gone from the clipboard after 30 seconds), showing a password for 30 seconds, a TOTP code with its countdown, adding and editing logins with a password made for you, and deleteing. Every one of those still goes through `tacitd`'s prompt. `install.sh` leaves it out for now, so it's built by hand. It needs Qt 6.5 or newer with its development files (`qt6-base` and `qt6-declarative` on Arch, `qt6-base-dev`, `qt6-base-dev-tools`, `qt6-declarative-dev`, `qt6-declarative-dev-tools` and `qmake6` on Debian and Ubuntu, `qt6-qtbase-devel` and `qt6-qtdeclarative-devel` on Fedora), which Debian 12 and Ubuntu 24.04 don't have, they stop at Qt 6.4:
+
+```
+cargo install --locked --path crates/tacit-panel --root ~/.local
+tacit-panel
+```
+
+It talks to whatever `tacitd` runs as you, so it needs nothing else set up. A password typed into a window can't be wiped from that window's memory, so the panel never takes one: the PIN stays in `tacitd`'s prompt, and new passwords are made for you. One you ask to see stays in the panel's memory until that memory is reused.
 
 ## A second computer
 

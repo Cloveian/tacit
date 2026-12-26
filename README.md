@@ -46,6 +46,7 @@ It needs the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` at the 
 | `tacit-tpm` | Seals a device's key to its TPM behind a PIN, on Linux | Works on swtpm and one firmware TPM, used by `tacitd` and `tacitctl` with `--features tpm` |
 | `tacitd` | Desktop daemon for Linux and Windows: the vault, passkeys for sites (a virtual security key on Linux, a passkey provider on Windows), and an NFC bridge for security keys on Linux | Works on Linux, unaudited: the vault, its socket and the virtual key. [Setting it up](docs/linux-setup.md) |
 | `tacit-uhid` | A small root-owned Linux helper that only creates the virtual security key, so `tacitd` doesn't need access to `/dev/uhid` | Works |
+| `tacit-panel` | The desktop window over `tacitd`'s socket, Qt Quick in Material 3 Expressive: your logins, copying and showing passwords, TOTP codes, adding and editing | Works on Linux, unaudited. Builds against Qt 6.5 or newer |
 | `tacitctl` | Command-line client. Everyday commands go through `tacitd` over the same socket API any other frontend can use, admin ceremonies still work on the vault folder directly | Works |
 | `tacit-relay` | An optional, self-hostable relay that stores and forwards ciphertext between devices | Planned |
 | Tacit for Android | TOTP, a passkey provider, managing your logins | Planned |
@@ -56,6 +57,8 @@ Three of the step 1 prototypes from the [roadmap](docs/roadmap.md) have run so f
 ## Licence
 
 Tacit is under the [GNU GPL, version 3 or later](LICENSE), with one additional term under section 7(b), set out in [NOTICE](NOTICE): every copy or derivative keeps the attribution "Based on Tacit by Clover", and any version with a user interface shows it with its legal notices.
+
+`tacit-panel` also holds code from others, each kept under its own licence in its own folder: components adapted from end-4's illogical-impulse under the GNU GPL version 3 (`crates/tacit-panel/qml/from-ii`, so a built panel is conveyed under version 3), and end-4's rounded-polygon-qmljs shapes under the Apache License 2.0 (`crates/tacit-panel/qml/shapes`).
 
 So you can use, change and sell it, as long as whatever you distribute stays open source under the same licence and credits Tacit where users can see it.
 

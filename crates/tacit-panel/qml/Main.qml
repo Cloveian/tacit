@@ -106,6 +106,14 @@ Window {
             font.weight: Theme.type.headlineSmall.weight
         }
         PillButton {
+            anchors.right: lockButton.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: "About"
+            onClicked: about.shown = true
+        }
+        PillButton {
+            id: lockButton
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: "Lock"
@@ -332,5 +340,10 @@ Window {
         id: sheet
         anchors.fill: parent
         backend: vault
+    }
+
+    AboutSheet {
+        id: about
+        anchors.fill: parent
     }
 }

@@ -2,7 +2,6 @@
 mod ceremony;
 mod client;
 mod demo;
-mod login;
 #[cfg(test)]
 mod sim;
 mod term;
@@ -33,9 +32,9 @@ use crate::ceremony::{
     ask_password_and_keys, change_password, commit_checkpoint, enroll_device, join,
     open_checkpoint, open_recovered, recovered_keys, revoke_device,
 };
-use crate::login::FIELDS;
 use crate::opening::{Open, device_start, load_chain, open_pin, save};
 use crate::rng::SysRng;
+use tacit_core::login::{self, FIELDS};
 
 const SWITCHES: [&str; 8] = [
     "show",

@@ -1,141 +1,21 @@
 // when tacitd is serving this folder, the everyday commands go through its socket (tacitd.md, Socket API) and it does the asking
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 
 use ciborium::value::Value;
-use tacit_core::cbor;
+use tacitd::client::{call, field, shown, text};
+pub use tacitd::client::{pause_for, safe, tacitd_for};
 use tacitd::wire;
 use zeroize::Zeroizing;
 
 use crate::ceremony::ask_password_and_keys;
 use crate::{
-    Given, Opts, Res, changes, code_line, device, export_flags, given, hex, print_export,
-    shown_fields,
+    Given, Opts, Res, changes, code_line, export_flags, given, print_export, shown_fields,
 };
 
 pub const THROUGH_TACITD: [&str; 7] = ["list", "get", "totp", "add", "edit", "rm", "export"];
 
-fn text(s: &str) -> Value {
-    Value::Text(s.into())
-}
-
-// a reply can hold a password, so it's wiped when it goes
-struct Reply(Vec<(Value, Value)>);
-
-impl Drop for Reply {
-    fn drop(&mut self) {
-        for (k, v) in &mut self.0 {
-            cbor::wipe(k);
-            cbor::wipe(v);
-        }
-    }
-}
-
-impl std::ops::Deref for Reply {
-    type Target = [(Value, Value)];
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-fn call(s: &mut UnixStream, op: &str, mut args: Vec<(Value, Value)>) -> Res<Reply> {
-    args.push((text("op"), text(op)));
-    let mut req = Value::Map(args);
-    let sent = wire::write(s, &req);
-    cbor::wipe(&mut req);
-    sent?;
-    let reply = Reply(
-        wire::read_reply(s)?
-            .ok_or("tacitd hung up")?
-            .into_map()
-            .map_err(|_| "tacitd answered something that isn't a map")?,
-    );
-    if field(&reply, "ok") == Some(&Value::Bool(true)) {
-        return Ok(reply);
-    }
-    let why = field(&reply, "err")
-        .and_then(Value::as_text)
-        .unwrap_or("no reason given");
-    Err(format!("tacitd: {why}").into())
-}
-
-fn field<'a>(m: &'a [(Value, Value)], name: &str) -> Option<&'a Value> {
-    m.iter()
-        .find(|(k, _)| k.as_text() == Some(name))
-        .map(|(_, v)| v)
-}
-
-fn shown<'a>(m: &'a [(Value, Value)], name: &str) -> &'a str {
-    field(m, name).and_then(Value::as_text).unwrap_or_default()
-}
-
-// site or program text made safe for a terminal: a control char (an escape that rewrites the screen or sets the clipbaord) or bidi override shows as its code
-// sized up front, it can be a password
-pub(crate) fn safe(s: &str) -> String {
-    let hidden = |c: char| c.is_control() || tacitd::bidi(c);
-    // an escape is at most 10 bytes, \u{10ffff}
-    let mut out = String::with_capacity(s.len() + 10 * s.chars().filter(|&c| hidden(c)).count());
-    for c in s.chars() {
-        if hidden(c) {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
-}
-
-// logins only go to a tacitd running as you, whatever a wrongly set XDG_RUNTIME_DIR points at
-fn mine(s: &UnixStream) -> Res<()> {
-    if tacitd::peer(s).is_some_and(|c| c.uid == tacitd::my_uid()) {
-        Ok(())
-    } else {
-        Err("what answers on the tacitd socket isn't running as you".into())
-    }
-}
-
-// the socket, if a tacitd is up and serving this folder's vault as this device
-pub fn tacitd_for(root: &Path) -> Res<Option<UnixStream>> {
-    let Ok((vault, me)) = device::ids(root) else {
-        return Ok(None);
-    };
-    // no XDG_RUNTIME_DIR (ssh, a container) means no tacitd either
-    let Ok(path) = tacitd::socket_path() else {
-        return Ok(None);
-    };
-    let Ok(mut s) = UnixStream::connect(path) else {
-        return Ok(None);
-    };
-    mine(&s)?;
-    let st = call(&mut s, "status", vec![])?;
-    let same = shown(&st, "vault") == hex(&vault) && shown(&st, "device") == hex(&me);
-    Ok(same.then_some(s))
-}
-
-// for an admin command, tacitd lets go of the folder while the returned connection stays open
-pub fn pause_for(root: &Path) -> Res<Option<UnixStream>> {
-    let Some(mut s) = tacitd_for(root)? else {
-        return Ok(None);
-    };
-    // the admin command just before can still be handing the folder back
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        match call(&mut s, "pause", vec![]) {
-            Ok(_) => return Ok(Some(s)),
-            Err(e)
-                if e.to_string().ends_with(tacitd::ALREADY_PAUSED)
-                    && std::time::Instant::now() < until =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
@@ -266,8 +146,7 @@ pub fn run(cmd: &str, o: &Opts, mut s: UnixStream) -> Res<()> {
 
 // `tacitctl status`, `lock` and `log`: about the running tacitd, whatever folder it serves
 pub fn control(cmd: &str) -> Res<()> {
-    let mut s = UnixStream::connect(tacitd::socket_path()?).map_err(|_| "tacitd isn't running")?;
-    mine(&s)?;
+    let mut s = tacitd::client::connect()?.ok_or("tacitd isn't running")?;
     let r = call(&mut s, cmd, vec![])?;
     if cmd == "log" {
         let now = crate::now();

@@ -1,5 +1,6 @@
 // the vault folder on one device: objects on disk, this device's own files and keys, and opening it all into a Vault.
 // tacitd holds it open, tacitctl uses the same code on the folder directly
+pub mod client;
 pub mod device;
 pub mod opening;
 pub mod rng;

@@ -10,12 +10,12 @@ use rand_core::Rng;
 use tacit_core::words;
 
 use crate::ceremony::{NewDevice, commit, make_device, open_recovered, recovered_keys, revoke};
-use crate::login::FIELDS;
 use crate::opening::{Open, open_pin};
 use crate::rng::SysRng;
 use crate::store;
 use crate::{Given, Res, find, first, hex, key_rows, make_vault, put};
 use crate::{code_line, write_vault};
+use tacit_core::login::FIELDS;
 use zeroize::Zeroizing;
 
 const PIN: &str = "2468";

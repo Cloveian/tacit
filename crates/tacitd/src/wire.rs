@@ -170,7 +170,7 @@ fn gather(s: &mut impl Read, items: &mut Vec<Value>) -> Res<Option<Value>> {
     }
 }
 
-fn field<'a>(m: &'a [(Value, Value)], name: &str) -> Option<&'a Value> {
+pub fn field<'a>(m: &'a [(Value, Value)], name: &str) -> Option<&'a Value> {
     m.iter()
         .find(|(k, _)| k.as_text() == Some(name))
         .map(|(_, v)| v)

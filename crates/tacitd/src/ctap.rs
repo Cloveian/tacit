@@ -1,5 +1,6 @@
 // CTAP2 requests in and answers out (tacitd.md, The virtual key). integer keys and CTAP's canonical order, so not the vault's cbor.rs
 use ciborium::value::{Integer, Value};
+use tacitd::client::text;
 
 pub const OK: u8 = 0x00;
 pub const INVALID_COMMAND: u8 = 0x01;
@@ -50,10 +51,6 @@ pub struct GetAssertion {
 
 fn int(i: i64) -> Value {
     Value::Integer(Integer::from(i))
-}
-
-fn text(s: &str) -> Value {
-    Value::Text(s.into())
 }
 
 fn get(map: &[(Value, Value)], key: i64) -> Option<&Value> {

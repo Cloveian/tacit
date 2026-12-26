@@ -7,6 +7,7 @@ use tacit_core::login::FIELDS;
 use tacit_core::secret::Secret;
 use tacit_core::totp;
 use tacit_core::vault::Record;
+use tacitd::client::text;
 use tacitd::opening::{Open, recovered_chain, save};
 use tacitd::rng::SysRng;
 use tacitd::wire;
@@ -18,10 +19,6 @@ use crate::session::{Daemon, Stop, clean};
 
 // a login field from the socket: its name, the key it goes under, the value
 type Given = (&'static str, tacit_core::keys::KeyKind, Zeroizing<Vec<u8>>);
-
-fn text(s: &str) -> Value {
-    Value::Text(s.into())
-}
 
 pub fn ok(mut pairs: Vec<(Value, Value)>) -> Value {
     pairs.push((text("ok"), Value::Bool(true)));

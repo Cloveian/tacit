@@ -185,6 +185,10 @@ Any program running as you can send those too, so an approval given on the same 
 
 When no frontend is running, `tacitd` falls back to a minimal prompt of its own, so requests don't hang waiting for one.
 
+On the desktop the frontend is `tacit-panel`, a Qt Quick window over the socket API, with its Rust side in the same workspace through cxx-qt. Its look is Material 3 Expressive, built from the same Material Theme Builder tokens as the Android and Wear OS apps (Jetpack Compose there), so every device looks like one product without sharing UI code. It renders in software, so its own memory stays small, probably around 14 MB, but not sure (todo).
+
+No GUI toolkit can wipe text it has drawn, Qt's strings and QML's JavaScript heap included, so the panel keeps secrets out of Qt. The PIN and the vault password never go through it (`tacitd` asks for them with its own prompts), its list holds index-level names only, a copied password goes from the Rust side to the clipboard and is cleared from there after 30 seconds (a clipboard manager can still keep its own copy), and new passwords are generated, never typed into it. A password is shown only when asked for and hidden again after 30 seconds, and what was shown stays in the panel's memory until that memory is reused. TOTP codes are shown the same way, since one is worth nothing once its 30 seconds, plus whatever drift the site allows, are up. The panel is undumpable, like `tacitd`.
+
 #### Memory
 
 The first call `tacitd` makes is `prctl(PR_SET_DUMPABLE, 0)`. No process running as you can then attach with ptrace or read `/proc/<pid>/mem`, even one that started it, and no core dumps are written.

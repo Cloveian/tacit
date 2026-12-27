@@ -1,40 +1,47 @@
 pragma Singleton
 import QtQuick
+import Tacit
 
-// Material 3 Expressive tokens, the same ones the Android and Wear OS apps take from Material Theme Builder
-// the colours are Theme Builder's baseline until Tacit has a seed colour of its own (todo)
+// Material 3 Expressive tokens, the same roles, shapes and type as the Android and Wear OS apps
+// colours from colors.rs
 QtObject {
-    readonly property bool dark: Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+    id: theme
+    // the desktop's word first, Qt's guess only when it gives none
+    readonly property bool dark: Colors.mode !== "" ? Colors.mode === "dark" : Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+    readonly property var scheme: JSON.parse(Colors.scheme)[dark ? "dark" : "light"]
 
+    // M3's own role names, snake_case: QML takes onSurface for a signal handler, and the property silently reads undefined
     readonly property QtObject color: QtObject {
-        readonly property color primary: dark ? "#d0bcff" : "#6750a4"
-        readonly property color onPrimary: dark ? "#381e72" : "#ffffff"
-        readonly property color primaryContainer: dark ? "#4f378b" : "#eaddff"
-        readonly property color onPrimaryContainer: dark ? "#eaddff" : "#4f378b"
-        readonly property color secondary: dark ? "#ccc2dc" : "#625b71"
-        readonly property color onSecondary: dark ? "#332d41" : "#ffffff"
-        readonly property color secondaryContainer: dark ? "#4a4458" : "#e8def8"
-        readonly property color onSecondaryContainer: dark ? "#e8def8" : "#4a4458"
-        readonly property color tertiary: dark ? "#efb8c8" : "#7d5260"
-        readonly property color tertiaryContainer: dark ? "#633b48" : "#ffd8e4"
-        readonly property color onTertiaryContainer: dark ? "#ffd8e4" : "#633b48"
-        readonly property color error: dark ? "#f2b8b5" : "#b3261e"
-        readonly property color onError: dark ? "#601410" : "#ffffff"
-        readonly property color errorContainer: dark ? "#8c1d18" : "#f9dedc"
-        readonly property color onErrorContainer: dark ? "#f9dedc" : "#8c1d18"
-        readonly property color surface: dark ? "#141218" : "#fef7ff"
-        readonly property color onSurface: dark ? "#e6e0e9" : "#1d1b20"
-        readonly property color onSurfaceVariant: dark ? "#cac4d0" : "#49454f"
-        readonly property color surfaceContainerLowest: dark ? "#0f0d13" : "#ffffff"
-        readonly property color surfaceContainerLow: dark ? "#1d1b20" : "#f7f2fa"
-        readonly property color surfaceContainer: dark ? "#211f26" : "#f3edf7"
-        readonly property color surfaceContainerHigh: dark ? "#2b2930" : "#ece6f0"
-        readonly property color surfaceContainerHighest: dark ? "#36343b" : "#e6e0e9"
-        readonly property color outline: dark ? "#938f99" : "#79747e"
-        readonly property color outlineVariant: dark ? "#49454f" : "#cac4d0"
-        readonly property color inverseSurface: dark ? "#e6e0e9" : "#322f35"
-        readonly property color inverseOnSurface: dark ? "#322f35" : "#f5eff7"
-        readonly property color scrim: "#000000"
+        readonly property color primary: theme.scheme.primary
+        readonly property color on_primary: theme.scheme.on_primary
+        readonly property color primary_container: theme.scheme.primary_container
+        readonly property color on_primary_container: theme.scheme.on_primary_container
+        readonly property color inverse_primary: theme.scheme.inverse_primary
+        readonly property color secondary: theme.scheme.secondary
+        readonly property color on_secondary: theme.scheme.on_secondary
+        readonly property color secondary_container: theme.scheme.secondary_container
+        readonly property color on_secondary_container: theme.scheme.on_secondary_container
+        readonly property color tertiary: theme.scheme.tertiary
+        readonly property color on_tertiary: theme.scheme.on_tertiary
+        readonly property color tertiary_container: theme.scheme.tertiary_container
+        readonly property color on_tertiary_container: theme.scheme.on_tertiary_container
+        readonly property color error: theme.scheme.error
+        readonly property color on_error: theme.scheme.on_error
+        readonly property color error_container: theme.scheme.error_container
+        readonly property color on_error_container: theme.scheme.on_error_container
+        readonly property color surface: theme.scheme.surface
+        readonly property color on_surface: theme.scheme.on_surface
+        readonly property color on_surface_variant: theme.scheme.on_surface_variant
+        readonly property color surface_container_lowest: theme.scheme.surface_container_lowest
+        readonly property color surface_container_low: theme.scheme.surface_container_low
+        readonly property color surface_container: theme.scheme.surface_container
+        readonly property color surface_container_high: theme.scheme.surface_container_high
+        readonly property color surface_container_highest: theme.scheme.surface_container_highest
+        readonly property color outline: theme.scheme.outline
+        readonly property color outline_variant: theme.scheme.outline_variant
+        readonly property color inverse_surface: theme.scheme.inverse_surface
+        readonly property color inverse_on_surface: theme.scheme.inverse_on_surface
+        readonly property color scrim: theme.scheme.scrim
     }
 
     // the shape scale, corner radii in px

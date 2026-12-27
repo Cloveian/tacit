@@ -1,6 +1,7 @@
 // Adapted from illogical-impulse in end-4/dots-hyprland (https://github.com/end-4/dots-hyprland, commit c4f0582c),
 // copyright end-4 and the dots-hyprland contributors, under the GNU GPL version 3 (it states no "or later").
 // Changed for Tacit on 2026-12-25: Appearance's colours and curves swapped for Theme's (the standard curve written out), Quickshell's module imports dropped.
+// Changed for Tacit on 2026-12-27: Theme's colour names went snake_case.
 pragma ComponentBehavior: Bound
 import QtQuick
 import Tacit
@@ -16,7 +17,7 @@ Rectangle {
     implicitWidth: implicitSize
     implicitHeight: implicitSize
     radius: Math.min(width, height) / 2
-    color: Theme.color.primaryContainer
+    color: Theme.color.primary_container
     property double baseShapeSize: root.implicitSize * 0.7
     property double leapZoomSize: root.baseShapeSize * 1.2
     property double leapZoomProgress: 0
@@ -83,7 +84,7 @@ Rectangle {
             const progressSecondHalf = Math.max(root.leapZoomProgress - 0.5, 0) * 2;
             return root.baseShapeSize + leapZoomDiff * progressFirstHalf - leapZoomDiff * progressSecondHalf;
         }
-        color: Theme.color.onPrimaryContainer
+        color: Theme.color.on_primary_container
 
         animation: NumberAnimation {
             duration: Theme.motion.fastSpatialMs

@@ -49,8 +49,8 @@ Item {
         anchors.fill: parent
         topRadius: root.open ? Theme.corner.extraLarge : root.topRadius
         bottomRadius: root.open ? Theme.corner.extraLarge : root.bottomRadius
-        color: root.open ? Theme.color.surfaceContainerHigh
-             : Theme.layered(Theme.color.surfaceContainer, Theme.color.onSurface, area.pressed, area.containsMouse)
+        color: root.open ? Theme.color.surface_container_high
+             : Theme.layered(Theme.color.surface_container, Theme.color.on_surface, area.pressed, area.containsMouse)
     }
 
     Item {
@@ -66,11 +66,11 @@ Item {
             implicitSize: 40
             // opening it turns the shape into a circle and back, the morph is end-4's
             shape: root.open ? MaterialShape.Shape.Circle : root.pick(root.title)
-            color: root.passkey ? Theme.color.tertiaryContainer : Theme.color.primaryContainer
+            color: root.passkey ? Theme.color.tertiary_container : Theme.color.primary_container
             Text {
                 anchors.centerIn: parent
                 text: root.title.length > 0 ? root.title[0].toUpperCase() : "?"
-                color: root.passkey ? Theme.color.onTertiaryContainer : Theme.color.onPrimaryContainer
+                color: root.passkey ? Theme.color.on_tertiary_container : Theme.color.on_primary_container
                 font.pixelSize: Theme.type.titleMedium.size
                 font.weight: Theme.type.titleMedium.weight
             }
@@ -88,7 +88,7 @@ Item {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.title
-                color: Theme.color.onSurface
+                color: Theme.color.on_surface
                 font.pixelSize: Theme.type.bodyLarge.size
             }
             Text {
@@ -98,7 +98,7 @@ Item {
                 // a passkey's user name is whatever the site sent, and rich text would load its <img src>
                 textFormat: Text.PlainText
                 text: root.passkey ? (root.username !== "" ? "Passkey, " + root.username : "Passkey") : root.username
-                color: Theme.color.onSurfaceVariant
+                color: Theme.color.on_surface_variant
                 font.pixelSize: Theme.type.bodyMedium.size
             }
         }
@@ -141,7 +141,7 @@ Item {
             wrapMode: Text.WrapAnywhere
             textFormat: Text.PlainText
             text: root.showing ? root.backend.revealed : ""
-            color: Theme.color.onSurface
+            color: Theme.color.on_surface
             font.family: "monospace"
             font.pixelSize: Theme.type.titleMedium.size
         }
@@ -170,7 +170,7 @@ Item {
                     width: Math.max(0, parent.width - x)
                     height: 4
                     radius: 2
-                    color: Theme.color.secondaryContainer
+                    color: Theme.color.secondary_container
                 }
                 Item {
                     id: wave
@@ -226,8 +226,8 @@ Item {
                 id: del
                 property bool sure: false
                 text: sure ? "Tap again to delete" : "Delete"
-                fill: sure ? Theme.color.errorContainer : Theme.color.secondaryContainer
-                ink: sure ? Theme.color.onErrorContainer : Theme.color.onSecondaryContainer
+                fill: sure ? Theme.color.error_container : Theme.color.secondary_container
+                ink: sure ? Theme.color.on_error_container : Theme.color.on_secondary_container
                 enabled: root.free
                 onClicked: {
                     if (sure) {

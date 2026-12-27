@@ -6,8 +6,8 @@ Item {
     id: root
     property string text
     // tonal by default, the error colours for a delete
-    property color fill: Theme.color.secondaryContainer
-    property color ink: Theme.color.onSecondaryContainer
+    property color fill: Theme.color.secondary_container
+    property color ink: Theme.color.on_secondary_container
     signal clicked()
 
     implicitWidth: label.implicitWidth + 48

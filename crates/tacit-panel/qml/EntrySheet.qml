@@ -68,7 +68,7 @@ Sheet {
 
         Text {
             text: root.editing ? "Edit login" : "New login"
-            color: Theme.color.onSurface
+            color: Theme.color.on_surface
             font.pixelSize: Theme.type.headlineSmall.size
         }
         Field { id: title; width: parent.width; label: "Title" }
@@ -81,8 +81,8 @@ Sheet {
             PillButton {
                 visible: root.editing
                 text: root.newPassword ? "New password" : "Keep the password"
-                fill: root.newPassword ? Theme.color.primaryContainer : Theme.color.secondaryContainer
-                ink: root.newPassword ? Theme.color.onPrimaryContainer : Theme.color.onSecondaryContainer
+                fill: root.newPassword ? Theme.color.primary_container : Theme.color.secondary_container
+                ink: root.newPassword ? Theme.color.on_primary_container : Theme.color.on_secondary_container
                 onClicked: root.newPassword = !root.newPassword
             }
             PillButton { visible: root.newPassword; text: "-"; enabled: root.length > 8; onClicked: root.length -= 4 }
@@ -90,7 +90,7 @@ Sheet {
                 visible: root.newPassword
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.length + " characters"
-                color: Theme.color.onSurfaceVariant
+                color: Theme.color.on_surface_variant
                 font.pixelSize: Theme.type.labelLarge.size
             }
             PillButton { visible: root.newPassword; text: "+"; enabled: root.length < 64; onClicked: root.length += 4 }
@@ -101,7 +101,7 @@ Sheet {
             wrapMode: Text.Wrap
             visible: root.newPassword
             text: "Made here and sent straight to the vault. Copy it from the list afterwards."
-            color: Theme.color.onSurfaceVariant
+            color: Theme.color.on_surface_variant
             font.pixelSize: Theme.type.bodyMedium.size
         }
 
@@ -113,7 +113,7 @@ Sheet {
                 id: saveButton
                 text: "Save"
                 fill: Theme.color.primary
-                ink: Theme.color.onPrimary
+                ink: Theme.color.on_primary
                 enabled: title.text.trim() !== "" && root.backend.busy === ""
                 onClicked: root.save()
             }

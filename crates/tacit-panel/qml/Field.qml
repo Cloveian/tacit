@@ -14,20 +14,20 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: Theme.corner.extraSmall
-        color: Theme.layered(Theme.color.surfaceContainerHighest, Theme.color.onSurface, false, area.containsMouse)
+        color: Theme.layered(Theme.color.surface_container_highest, Theme.color.on_surface, false, area.containsMouse)
     }
     // squares off the bottom corners
     Rectangle {
         anchors.bottom: parent.bottom
         width: parent.width
         height: Theme.corner.extraSmall
-        color: Theme.layered(Theme.color.surfaceContainerHighest, Theme.color.onSurface, false, area.containsMouse)
+        color: Theme.layered(Theme.color.surface_container_highest, Theme.color.on_surface, false, area.containsMouse)
     }
     Rectangle {
         anchors.bottom: parent.bottom
         width: parent.width
         height: input.activeFocus ? 2 : 1
-        color: input.activeFocus ? Theme.color.primary : Theme.color.onSurfaceVariant
+        color: input.activeFocus ? Theme.color.primary : Theme.color.on_surface_variant
     }
 
     readonly property bool raised: input.activeFocus || input.text !== ""
@@ -35,7 +35,7 @@ Item {
         x: 16
         y: root.raised ? 8 : (root.height - height) / 2
         text: root.label
-        color: input.activeFocus ? Theme.color.primary : Theme.color.onSurfaceVariant
+        color: input.activeFocus ? Theme.color.primary : Theme.color.on_surface_variant
         font.pixelSize: root.raised ? Theme.type.labelMedium.size : Theme.type.bodyLarge.size
         Behavior on y {
             NumberAnimation {
@@ -53,9 +53,9 @@ Item {
         anchors.leftMargin: 16
         anchors.rightMargin: 16
         anchors.bottomMargin: 8
-        color: Theme.color.onSurface
-        selectionColor: Theme.color.primaryContainer
-        selectedTextColor: Theme.color.onPrimaryContainer
+        color: Theme.color.on_surface
+        selectionColor: Theme.color.primary_container
+        selectedTextColor: Theme.color.on_primary_container
         font.pixelSize: Theme.type.bodyLarge.size
         clip: true
         activeFocusOnTab: true

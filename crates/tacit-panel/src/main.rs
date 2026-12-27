@@ -1,5 +1,6 @@
 // tacit-panel: a window over tacitd's socket. Qt cant wipe what it drew, so a secret only reaches it when the user asks to see one
 mod clip;
+mod colors;
 mod vault;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};

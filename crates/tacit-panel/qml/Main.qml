@@ -11,6 +11,8 @@ Window {
     visible: true
     title: "Tacit"
     color: Theme.color.surface
+    // a new wallpaper or accent colour shows the next time the window comes to the front
+    onActiveChanged: if (active) Colors.reload()
 
     property var items: JSON.parse(vault.items)
     property bool listed: false
@@ -101,7 +103,7 @@ Window {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             text: "Tacit"
-            color: Theme.color.onSurface
+            color: Theme.color.on_surface
             font.pixelSize: Theme.type.headlineSmall.size
             font.weight: Theme.type.headlineSmall.weight
         }
@@ -143,7 +145,7 @@ Window {
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            color: Theme.color.onSurfaceVariant
+            color: Theme.color.on_surface_variant
             font.pixelSize: Theme.type.labelLarge.size
             font.weight: Theme.type.labelLarge.weight
             text: ({
@@ -163,13 +165,13 @@ Window {
         anchors.margins: 16
         height: 56
         radius: height / 2
-        color: Theme.color.surfaceContainerHigh
+        color: Theme.color.surface_container_high
         Text {
             anchors.fill: input
             verticalAlignment: Text.AlignVCenter
             visible: input.text === ""
             text: "Search"
-            color: Theme.color.onSurfaceVariant
+            color: Theme.color.on_surface_variant
             font.pixelSize: Theme.type.bodyLarge.size
         }
         TextInput {
@@ -178,9 +180,9 @@ Window {
             anchors.leftMargin: 24
             anchors.rightMargin: 24
             verticalAlignment: TextInput.AlignVCenter
-            color: Theme.color.onSurface
-            selectionColor: Theme.color.primaryContainer
-            selectedTextColor: Theme.color.onPrimaryContainer
+            color: Theme.color.on_surface
+            selectionColor: Theme.color.primary_container
+            selectedTextColor: Theme.color.on_primary_container
             font.pixelSize: Theme.type.bodyLarge.size
             onTextChanged: root.query = text
         }
@@ -254,14 +256,14 @@ Window {
             implicitSize: 96
             shape: vault.state === "down" ? MaterialShape.Shape.Boom
                  : vault.state === "paused" ? MaterialShape.Shape.Clover4Leaf : MaterialShape.Shape.Cookie12Sided
-            color: vault.state === "down" ? Theme.color.errorContainer : Theme.color.secondaryContainer
+            color: vault.state === "down" ? Theme.color.error_container : Theme.color.secondary_container
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             width: root.width - 64
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            color: Theme.color.onSurfaceVariant
+            color: Theme.color.on_surface_variant
             font.pixelSize: Theme.type.bodyLarge.size
             textFormat: Text.PlainText
             text: vault.state === "down" ? "tacitd isn't running. Start it with\nsystemctl --user start tacitd"
@@ -283,7 +285,7 @@ Window {
         width: noticeText.width + 32
         height: noticeText.implicitHeight + 24
         radius: Theme.corner.medium
-        color: Theme.color.inverseSurface
+        color: Theme.color.inverse_surface
         Text {
             id: noticeText
             anchors.centerIn: parent
@@ -292,7 +294,7 @@ Window {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: vault.notice
-            color: Theme.color.inverseOnSurface
+            color: Theme.color.inverse_on_surface
             font.pixelSize: Theme.type.bodyMedium.size
         }
     }
@@ -306,7 +308,7 @@ Window {
         width: fabText.implicitWidth + 48
         height: 56
         radius: fabArea.pressed ? Theme.corner.medium : Theme.corner.large
-        color: Theme.layered(Theme.color.primaryContainer, Theme.color.onPrimaryContainer, fabArea.pressed, fabArea.containsMouse)
+        color: Theme.layered(Theme.color.primary_container, Theme.color.on_primary_container, fabArea.pressed, fabArea.containsMouse)
         Behavior on radius {
             NumberAnimation {
                 duration: Theme.motion.fastSpatialMs
@@ -318,7 +320,7 @@ Window {
             id: fabText
             anchors.centerIn: parent
             text: "New login"
-            color: Theme.color.onPrimaryContainer
+            color: Theme.color.on_primary_container
             font.pixelSize: Theme.type.labelLarge.size
             font.weight: Theme.type.labelLarge.weight
         }

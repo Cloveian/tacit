@@ -28,7 +28,7 @@ Item {
         y: root.shown ? parent.height - height : parent.height
         topRadius: Theme.corner.extraLarge
         bottomRadius: 0
-        color: Theme.color.surfaceContainerLow
+        color: Theme.color.surface_container_low
         Behavior on y {
             NumberAnimation {
                 duration: Theme.motion.defaultSpatialMs

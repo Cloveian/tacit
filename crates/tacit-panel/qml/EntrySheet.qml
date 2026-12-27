@@ -20,6 +20,8 @@ Sheet {
         title.text = startTitle
         username.text = startUsername
         url.text = ""
+        typedPassword.text = ""
+        typedTotp.text = ""
         length = 20
         newPassword = !editing
         saving = false
@@ -36,10 +38,17 @@ Sheet {
         if (!shown || !saveButton.enabled)
             return
         saving = true
+        backend.type_secrets(typedPassword.text, typedTotp.text)
         if (editing)
             backend.edit(itemId, title.text, username.text, url.text, newPassword ? length : 0)
         else
             backend.add(title.text, username.text, url.text, length)
+    }
+
+    // kept while the sheet is up, a retry after a refused prompt sends them again. Qt's own copies stay either way
+    onShownChanged: if (!shown) {
+        typedPassword.text = ""
+        typedTotp.text = ""
     }
 
     Keys.onEscapePressed: close()
@@ -75,6 +84,32 @@ Sheet {
         Field { id: title; width: parent.width; label: "Title" }
         Field { id: username; width: parent.width; label: "User name" }
         Field { id: url; width: parent.width; label: "Website" }
+
+        // the testing shortcut, TACIT_PANEL_TYPED=1 (todo, goes once there's a real input)
+        Field {
+            id: typedPassword
+            visible: root.backend.typed
+            width: parent.width
+            label: "Password"
+            input.echoMode: TextInput.Password
+            input.inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+        }
+        Field {
+            id: typedTotp
+            visible: root.backend.typed
+            width: parent.width
+            label: "TOTP secret"
+            input.echoMode: TextInput.Password
+            input.inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+        }
+        Text {
+            visible: root.backend.typed
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: "Testing only, typed text stays in memory."
+            color: Theme.color.error
+            font.pixelSize: Theme.type.bodyMedium.size
+        }
 
         Row {
             width: parent.width

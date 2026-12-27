@@ -84,6 +84,8 @@ tacit-panel
 
 It talks to whatever `tacitd` runs as you, so it needs nothing else set up. A password typed into a window can't be wiped from that window's memory, so the panel never takes one: the PIN stays in `tacitd`'s prompt, and new passwords are made for you. One you ask to see stays in the panel's memory until that memory is reused.
 
+For testing only, `TACIT_PANEL_TYPED=1 tacit-panel` adds a typed password and a TOTP secret to the new and edit forms, so you can try real logins without `tacitctl`. What's typed there stays in the panel's memory the same way, so it's off unless asked for, and it goes once the panel has an input of its own that keeps nothing (todo).
+
 ## A second computer
 
 Share the vault folder with Syncthing, but never `local/`, which holds the device's own key and counters. In the shared folder's `.stignore` on both computers:

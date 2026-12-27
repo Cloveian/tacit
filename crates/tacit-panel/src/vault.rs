@@ -28,6 +28,8 @@ pub mod qobject {
         #[qproperty(QString, problem)]
         // TACIT_PANEL_SHOT, where a pictrue of the window goes before it quits. for docs and looking without a screen
         #[qproperty(QString, shot)]
+        // TACIT_PANEL_TYPED=1, the forms take a typed password and TOTP seed. testing only, Qt keeps unwiped copies of what's typed (todo, goes once there's a real input)
+        #[qproperty(bool, typed)]
         // a line for the window after an action: "copied", "deleted"
         #[qproperty(QString, notice)]
         // the item an action waits on tacitd for, empty when none does
@@ -87,7 +89,11 @@ pub mod qobject {
             url: QString,
         );
 
-        // a new login with a password of length symbols made here, never typed
+        // the testing shortcut's two fields, for the next add or edit. dropped unless typed is on
+        #[qinvokable]
+        fn type_secrets(self: Pin<&mut Vault>, password: &QString, totp: &QString);
+
+        // a new login with a password of length symbols made here, or the typed one
         #[qinvokable]
         fn add(
             self: Pin<&mut Vault>,
@@ -97,7 +103,7 @@ pub mod qobject {
             length: i32,
         );
 
-        // only what changed goes to tacitd, and a new password when length isn't 0
+        // only what changed goes to tacitd, and a new password when length isn't 0 or one was typed
         #[qinvokable]
         fn edit(
             self: Pin<&mut Vault>,
@@ -121,6 +127,9 @@ pub struct VaultRust {
     items: QString,
     problem: QString,
     shot: QString,
+    typed: bool,
+    // what type_secrets() got, taken by the next add or edit
+    typed_in: Typed,
     notice: QString,
     busy: QString,
     revealed: QString,
@@ -151,6 +160,8 @@ impl Default for VaultRust {
             items: QString::from("[]"),
             problem: QString::default(),
             shot: QString::from(&std::env::var("TACIT_PANEL_SHOT").unwrap_or_default()),
+            typed: std::env::var_os("TACIT_PANEL_TYPED").is_some_and(|v| v == "1"),
+            typed_in: Typed::default(),
             notice: QString::default(),
             busy: QString::default(),
             revealed: QString::default(),
@@ -270,13 +281,42 @@ fn to_send(before: Option<&[String; 3]>, now: [&QString; 3]) -> Vec<(Value, Valu
         .collect()
 }
 
-// the password is made here and goes into the request, which call() wipes once sent
-fn with_password(mut fields: Vec<(Value, Value)>, length: i32) -> Vec<(Value, Value)> {
-    if let Ok(n @ 1..) = usize::try_from(length) {
+// the password is made here, or was typed, and goes into the request, which call() wipes once sent. tacitd checks the seed is base32
+fn with_secrets(
+    mut fields: Vec<(Value, Value)>,
+    length: i32,
+    typed: &Typed,
+) -> Vec<(Value, Value)> {
+    if !typed.password.is_empty() {
+        fields.push((
+            text("password"),
+            Value::Text(typed.password.as_str().to_owned()),
+        ));
+    } else if let Ok(n @ 1..) = usize::try_from(length) {
         let pw = tacit_core::login::generate(n, &mut tacitd::rng::SysRng);
         fields.push((text("password"), Value::Text(pw.as_str().to_owned())));
     }
+    if !typed.totp.is_empty() {
+        fields.push((text("totp"), Value::Text(typed.totp.as_str().to_owned())));
+    }
     fields
+}
+
+// what the testing shortcut's fields held, nothing when it's off, whatever the window sent
+#[derive(Default)]
+struct Typed {
+    password: Zeroizing<String>,
+    totp: Zeroizing<String>,
+}
+
+impl Typed {
+    fn from(on: bool, password: &QString, totp: &QString) -> Self {
+        let take = |s: &QString| Zeroizing::new(if on { s.to_string() } else { String::new() });
+        Self {
+            password: take(password),
+            totp: take(totp),
+        }
+    }
 }
 
 fn save(op: &str, id: Option<&str>, fields: Vec<(Value, Value)>) -> Res<()> {
@@ -473,23 +513,36 @@ impl qobject::Vault {
         });
     }
 
-    fn add(self: Pin<&mut Self>, title: &QString, username: &QString, url: &QString, length: i32) {
+    fn type_secrets(mut self: Pin<&mut Self>, password: &QString, totp: &QString) {
+        let typed = Typed::from(self.typed, password, totp);
+        self.as_mut().rust_mut().typed_in = typed;
+    }
+
+    fn add(
+        mut self: Pin<&mut Self>,
+        title: &QString,
+        username: &QString,
+        url: &QString,
+        length: i32,
+    ) {
         let fields = to_send(None, [title, username, url]);
+        let typed = std::mem::take(&mut self.as_mut().rust_mut().typed_in);
         self.act(
             &QString::from("new"),
-            move |_| save("add", None, with_password(fields, length)),
+            move |_| save("add", None, with_secrets(fields, length, &typed)),
             done_saving,
         );
     }
 
     fn edit(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         id: &QString,
         title: &QString,
         username: &QString,
         url: &QString,
         length: i32,
     ) {
+        let typed = std::mem::take(&mut self.as_mut().rust_mut().typed_in);
         let id_s = id.to_string();
         // kept till the save works, a retry after a refused prompt still sends only what changed
         let before = self
@@ -500,11 +553,56 @@ impl qobject::Vault {
         let fields = to_send(before, [title, username, url]);
         self.act(
             id,
-            move |id| match with_password(fields, length) {
+            move |id| match with_secrets(fields, length, &typed) {
                 f if f.is_empty() => Ok(()),
                 f => save("edit", Some(id), f),
             },
             done_saving,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(fields: &[(Value, Value)]) -> Vec<String> {
+        fields
+            .iter()
+            .filter_map(|(k, _)| k.as_text().map(str::to_owned))
+            .collect()
+    }
+
+    fn value<'a>(fields: &'a [(Value, Value)], name: &str) -> Option<&'a str> {
+        fields
+            .iter()
+            .find(|(k, _)| k.as_text() == Some(name))
+            .and_then(|(_, v)| v.as_text())
+    }
+
+    #[test]
+    fn a_typed_password_goes_instead_of_a_made_one_and_the_seed_along() {
+        let typed = Typed::from(
+            true,
+            &QString::from("hunter2"),
+            &QString::from("JBSWY3DPEHPK3PXP"),
+        );
+        let f = with_secrets(Vec::new(), 20, &typed);
+        assert_eq!(names(&f), ["password", "totp"]);
+        assert_eq!(value(&f, "password"), Some("hunter2"));
+        assert_eq!(value(&f, "totp"), Some("JBSWY3DPEHPK3PXP"));
+    }
+
+    #[test]
+    fn with_the_shortcut_off_nothing_typed_gets_through() {
+        let typed = Typed::from(
+            false,
+            &QString::from("hunter2"),
+            &QString::from("JBSWY3DPEHPK3PXP"),
+        );
+        let f = with_secrets(Vec::new(), 20, &typed);
+        assert_eq!(names(&f), ["password"]);
+        assert_eq!(value(&f, "password").map(str::len), Some(20));
+        assert!(with_secrets(Vec::new(), 0, &typed).is_empty());
     }
 }

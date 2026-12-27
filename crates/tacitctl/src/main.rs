@@ -39,7 +39,7 @@ use tacit_core::login::{self, FIELDS};
 const SWITCHES: [&str; 8] = [
     "show",
     "plain",
-    "no-confirm",
+    "no-confirm-recovery",
     "export",
     "generate",
     "auto",
@@ -524,7 +524,7 @@ fn run_init(root: &Path, o: &Opts) -> Res<()> {
         }
         println!();
     }
-    if !o.switches.contains("no-confirm") {
+    if !o.switches.contains("no-confirm-recovery") {
         for (i, secret) in made.printed.iter().enumerate() {
             confirm_key(i, secret)?;
         }

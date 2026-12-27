@@ -1,8 +1,9 @@
 #!/bin/sh
 # sets up tacitd, its virtual security key and tacitctl from this checkout, as docs/linux-setup.md does by hand
-# usage: ./install.sh [--dry-run] [--uninstall]
-#   --dry-run    shows each command and changes nothing
-#   --uninstall  takes the programs and services away again, never the vault
+# usage: ./install.sh [--dry-run] [--uninstall] [--no-confirm-recovery]
+#   --dry-run              shows each command and changes nothing
+#   --uninstall            takes the programs and services away again, never the vault
+#   --no-confirm-recovery  a new vault doesn't ask for the two recovery keys typed back (a throwaway vault in a VM, say)
 # run it as yourself: it asks before anything, and uses sudo only for the system pieces. run again, it rebuilds and restarts and keeps the vault
 set -eu
 cd "$(dirname "$0")"
@@ -14,6 +15,7 @@ user=$(id -un)
 out=target/release
 dry=
 mode=install
+no_confirm=
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -45,11 +47,12 @@ for a in "$@"; do
     case $a in
     --dry-run) dry=1 ;;
     --uninstall) mode=uninstall ;;
+    --no-confirm-recovery) no_confirm=--no-confirm-recovery ;;
     -h | --help)
-        sed -n '2,6p' "$0" | cut -c3-
+        sed -n '2,7p' "$0" | cut -c3-
         exit 0
         ;;
-    *) die "unknown option $a (--dry-run, --uninstall)" ;;
+    *) die "unknown option $a (--dry-run, --uninstall, --no-confirm-recovery)" ;;
     esac
 done
 
@@ -261,8 +264,13 @@ join)
 init)
     say ""
     say "Now the vault. It asks for a PIN for this computer and a vault password, then shows two recovery keys of 24 words each. Write them on paper and keep the two apart: the password and both keys are the way back in if this computer is lost, and what adding or removing a computer needs."
+    if [ -n "$no_confirm" ]; then
+        say "They won't be asked for again (--no-confirm-recovery), so nothing checks that you saved them."
+    else
+        say "Then it asks you to type each one back, to check it was saved."
+    fi
     run mkdir -p "$(dirname "$vault")"
-    run env $tpm_env "$bin/tacitctl" init "$vault"
+    run env $tpm_env "$bin/tacitctl" init "$vault" $no_confirm
     ;;
 esac
 

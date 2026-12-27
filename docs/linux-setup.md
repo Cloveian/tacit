@@ -14,7 +14,7 @@ Tacit is unaudited, and for now it's for a computer one person logs in to: anoth
 
 ## The quick way
 
-`./install.sh` in the repository does every step below as yourself, asking before it starts and using sudo only for the system pieces: it checks for what's missing and offers to install it (Arch, Debian and Ubuntu, Fedora; on Debian and Ubuntu Rust comes from rustup), builds, installs, makes the vault (or joins one Syncthing brought, on a second computer) and starts `tacitd`. Without a TPM, in a VM for example, it says what that costs and asks first. `--dry-run` shows each command without changing anything, running it again rebuilds and restarts and keeps the vault, and `--uninstall` takes it all away again except the vault.
+`./install.sh` in the repository does every step below as yourself, asking before it starts and using sudo only for the system pieces: it checks for what's missing and offers to install it (Arch, Debian and Ubuntu, Fedora; on Debian and Ubuntu Rust comes from rustup), builds, installs, makes the vault (or joins one Syncthing brought, on a second computer) and starts `tacitd`. Without a TPM, in a VM for example, it says what that costs and asks first. `--dry-run` shows each command without changing anything, `--no-confirm-recovery` skips typing the recovery keys back (for a throwaway vault, in a VM say), running it again rebuilds and restarts and keeps the vault, and `--uninstall` takes it all away again except the vault.
 
 ## Trying it first
 
@@ -52,7 +52,7 @@ mkdir -p ~/.local/share/tacit
 TACIT_TPM=device:/dev/tpmrm0 tacitctl init ~/.local/share/tacit/vault
 ```
 
-It asks for a PIN for this computer and a vault password, then shows two recovery keys of 24 words each. Write them on paper, keep the two apart, and type them back when it asks. The password and both keys are the way back in if every device is lost, and what every admin change needs (adding a computer, revoking one).
+It asks for a PIN for this computer and a vault password, then shows two recovery keys of 24 words each. Write them on paper, keep the two apart, and type them back when it asks (`--no-confirm-recovery` skips that, and then nothing checks they were saved). The password and both keys are the way back in if every device is lost, and what every admin change needs (adding a computer, revoking one).
 
 ## Start `tacitd`
 

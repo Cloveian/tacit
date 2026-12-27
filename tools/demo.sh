@@ -13,7 +13,7 @@ note() { printf '\n\033[2m# %s\033[0m\n' "$*"; }
 say() { printf '\n\033[1m$ tacitctl %s\033[0m\n' "$*"; }
 
 say init
-$T init "$DIR" --no-confirm | tee "$DIR.init"
+$T init "$DIR" --no-confirm-recovery | tee "$DIR.init"
 K1=$(sed -n '/Recovery key 1/,/^$/p' "$DIR.init" | tail -n +2 | grep -o '[a-z]\+' | tr '\n' ' ')
 K2=$(sed -n '/Recovery key 2/,/^$/p' "$DIR.init" | tail -n +2 | grep -o '[a-z]\+' | tr '\n' ' ')
 

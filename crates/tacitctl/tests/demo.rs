@@ -75,7 +75,7 @@ mod demo {
         let pin = [("TACIT_PIN", PIN)];
         let both = [("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)];
 
-        let init = run(&["init", dir, "--no-confirm"], &both);
+        let init = run(&["init", dir, "--no-confirm-recovery"], &both);
         assert!(init.ok, "{}", init.err);
         let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
         assert_eq!((k1.split(' ').count(), k2.split(' ').count()), (24, 24));
@@ -233,7 +233,7 @@ mod demo {
         let d = dir("dash");
         let dd = d.to_str().unwrap();
         let both = [("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)];
-        assert!(run(&["init", dd, "--no-confirm"], &both).ok);
+        assert!(run(&["init", dd, "--no-confirm-recovery"], &both).ok);
         let add = |title| {
             let args = [
                 "add",
@@ -283,7 +283,7 @@ mod demo {
         let d = dir("passkey");
         let dd = d.to_str().unwrap();
         let both = [("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)];
-        assert!(run(&["init", dd, "--no-confirm"], &both).ok);
+        assert!(run(&["init", dd, "--no-confirm-recovery"], &both).ok);
         {
             let _held = tacitd::device::hold(&d).unwrap();
             let mut o = tacitd::opening::open_pin(&d, PIN.as_bytes()).unwrap();
@@ -376,7 +376,7 @@ mod demo {
         let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
         let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(init.ok, "{}", init.err);
@@ -433,7 +433,7 @@ mod demo {
         let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
         let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(init.ok, "{}", init.err);
@@ -489,7 +489,7 @@ mod demo {
         let a = dir("export");
         let da = a.to_str().unwrap();
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(init.ok, "{}", init.err);
@@ -540,7 +540,7 @@ mod demo {
         let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
         let (pa, pb) = ([("TACIT_PIN", PIN)], [("TACIT_PIN", "1357")]);
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
@@ -673,7 +673,7 @@ mod demo {
         let da = a.to_str().unwrap();
         let pin = [("TACIT_PIN", PIN)];
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
@@ -715,7 +715,7 @@ mod demo {
         let da = a.to_str().unwrap();
         let pin = [("TACIT_PIN", PIN)];
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         let ceremony = [
@@ -814,7 +814,7 @@ mod demo {
             c.to_str().unwrap(),
         );
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
@@ -890,7 +890,7 @@ mod demo {
         let (a, b, snap) = (dir("rest-a"), dir("rest-b"), dir("rest-snap"));
         let (da, db) = (a.to_str().unwrap(), b.to_str().unwrap());
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
@@ -937,7 +937,7 @@ mod demo {
         let da = a.to_str().unwrap();
         let pin = [("TACIT_PIN", PIN)];
         run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(run(&["add", da, "--title", "x", "--password", "y"], &pin).ok);
@@ -971,7 +971,7 @@ mod demo {
         let a = dir("writelink");
         let da = a.to_str().unwrap();
         run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         let elsewhere = dir("writelink-out");
@@ -994,7 +994,7 @@ mod demo {
         let da = a.to_str().unwrap();
         let pin = [("TACIT_PIN", PIN)];
         run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(run(&["add", da, "--title", "x", "--password", "y"], &pin).ok);
@@ -1055,7 +1055,7 @@ mod demo {
             c.to_str().unwrap(),
         );
         let init = run(
-            &["init", da, "--no-confirm"],
+            &["init", da, "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         let (k1, k2) = (key_words(&init.out, 1), key_words(&init.out, 2));
@@ -1114,7 +1114,7 @@ mod demo {
         for (pin, password) in [("", PASSWORD), (PIN, "")] {
             let d = dir("empty");
             let r = run(
-                &["init", d.to_str().unwrap(), "--no-confirm"],
+                &["init", d.to_str().unwrap(), "--no-confirm-recovery"],
                 &[("TACIT_PIN", pin), ("TACIT_PASSWORD", password)],
             );
             assert!(!r.ok && r.err.contains("can't be empty"), "{}", r.err);
@@ -1128,7 +1128,7 @@ mod demo {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("mine"), b"keep").unwrap();
         let r = run(
-            &["init", d.to_str().unwrap(), "--no-confirm"],
+            &["init", d.to_str().unwrap(), "--no-confirm-recovery"],
             &[("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(!r.ok);
@@ -1149,7 +1149,7 @@ mod demo {
         let tpm = ("TACIT_TPM", tcti.as_str());
         // swtpm starts with no lockout password
         let short = run(
-            &["init", dir, "--no-confirm"],
+            &["init", dir, "--no-confirm-recovery"],
             &[tpm, ("TACIT_PIN", PIN), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(
@@ -1159,7 +1159,7 @@ mod demo {
         );
         let long = "a long tpm pin";
         let init = run(
-            &["init", dir, "--no-confirm"],
+            &["init", dir, "--no-confirm-recovery"],
             &[tpm, ("TACIT_PIN", long), ("TACIT_PASSWORD", PASSWORD)],
         );
         assert!(init.ok, "{}", init.err);

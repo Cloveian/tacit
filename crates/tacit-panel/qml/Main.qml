@@ -91,100 +91,157 @@ Window {
         onTriggered: vault.status()
     }
 
-    Item {
-        id: bar
+    // the top, a big rounded tonal panel like the web demo's: the name, where tacitd stands, the search
+    Rectangle {
+        id: top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 16
-        height: 48
+        anchors.margins: 12
+        height: topColumn.implicitHeight + 32
+        radius: Theme.corner.extraLargeIncreased
+        color: Theme.color.surface_container_low
 
-        Text {
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Tacit"
-            color: Theme.color.on_surface
-            font.pixelSize: Theme.type.headlineSmall.size
-            font.weight: Theme.type.headlineSmall.weight
-        }
-        PillButton {
-            anchors.right: lockButton.left
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            text: "About"
-            onClicked: about.shown = true
-        }
-        PillButton {
-            id: lockButton
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Lock"
-            enabled: vault.state === "open"
-            onClicked: vault.lock()
-        }
-    }
+        Column {
+            id: topColumn
+            x: 16
+            y: 16
+            width: parent.width - 32
+            spacing: 14
 
-    // where tacitd stands, as a small shape and a line
-    Row {
-        id: chip
-        anchors.left: parent.left
-        anchors.top: bar.bottom
-        anchors.leftMargin: 16
-        anchors.topMargin: 4
-        spacing: 8
-        readonly property var look: ({
-            open: [MaterialShape.Shape.Cookie9Sided, Theme.color.primary],
-            locked: [MaterialShape.Shape.Square, Theme.color.outline],
-            paused: [MaterialShape.Shape.Pill, Theme.color.tertiary],
-        })[vault.state] ?? [MaterialShape.Shape.Triangle, Theme.color.error]
-        MaterialShape {
-            anchors.verticalCenter: parent.verticalCenter
-            implicitSize: 14
-            shape: chip.look[0]
-            color: chip.look[1]
-        }
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            color: Theme.color.on_surface_variant
-            font.pixelSize: Theme.type.labelLarge.size
-            font.weight: Theme.type.labelLarge.weight
-            text: ({
-                down: "tacitd isn't running",
-                locked: "Locked",
-                paused: "Paused for an admin command",
-                open: vault.left >= 0 ? "Open, " + Math.ceil(vault.left / 60) + " min left" : "Open",
-            })[vault.state] ?? vault.state
-        }
-    }
+            Item {
+                width: parent.width
+                height: 48
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Tacit"
+                    color: Theme.color.on_surface
+                    font.pixelSize: Theme.type.headlineMediumEmphasized.size
+                    font.weight: Theme.type.headlineMediumEmphasized.weight
+                }
+                Row {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 8
+                    IconButton {
+                        icon: "info"
+                        label: "About"
+                        onClicked: about.shown = true
+                    }
+                    PillButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitHeight: 48
+                        icon: "lock"
+                        text: "Lock"
+                        fill: Theme.color.primary
+                        ink: Theme.color.on_primary
+                        enabled: vault.state === "open"
+                        onClicked: vault.lock()
+                    }
+                }
+            }
 
-    Rectangle {
-        id: search
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: chip.bottom
-        anchors.margins: 16
-        height: 56
-        radius: height / 2
-        color: Theme.color.surface_container_high
-        Text {
-            anchors.fill: input
-            verticalAlignment: Text.AlignVCenter
-            visible: input.text === ""
-            text: "Search"
-            color: Theme.color.on_surface_variant
-            font.pixelSize: Theme.type.bodyLarge.size
-        }
-        TextInput {
-            id: input
-            anchors.fill: parent
-            anchors.leftMargin: 24
-            anchors.rightMargin: 24
-            verticalAlignment: TextInput.AlignVCenter
-            color: Theme.color.on_surface
-            selectionColor: Theme.color.primary_container
-            selectedTextColor: Theme.color.on_primary_container
-            font.pixelSize: Theme.type.bodyLarge.size
-            onTextChanged: root.query = text
+            // where tacitd stands, the shape turns while an action waits on tacitd or while paused
+            Rectangle {
+                id: chip
+                readonly property var look: ({
+                    open: ["lock_open", MaterialShape.Shape.Cookie9Sided, Theme.color.primary, Theme.color.on_primary,
+                           Theme.color.primary_container, Theme.color.on_primary_container],
+                    locked: ["lock", MaterialShape.Shape.Cookie4Sided, Theme.color.secondary, Theme.color.on_secondary,
+                             Theme.color.secondary_container, Theme.color.on_secondary_container],
+                    paused: ["hourglass_top", MaterialShape.Shape.Clover4Leaf, Theme.color.tertiary, Theme.color.on_tertiary,
+                             Theme.color.tertiary_container, Theme.color.on_tertiary_container],
+                })[vault.state] ?? ["power_off", MaterialShape.Shape.SoftBurst, Theme.color.error, Theme.color.on_error,
+                                    Theme.color.error_container, Theme.color.on_error_container]
+                width: chipRow.implicitWidth + 20
+                height: 40
+                radius: height / 2
+                color: look[4]
+                Behavior on color { ColorAnimation { duration: Theme.motion.defaultEffectsMs } }
+                Row {
+                    id: chipRow
+                    x: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 8
+                    LiveShape {
+                        size: 28
+                        shape: chip.look[1]
+                        color: chip.look[2]
+                        live: vault.busy !== "" || vault.state === "paused"
+                        Icon {
+                            anchors.centerIn: parent
+                            name: chip.look[0]
+                            size: 17
+                            color: chip.look[3]
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: chip.look[5]
+                        font.pixelSize: Theme.type.labelLargeEmphasized.size
+                        font.weight: Theme.type.labelLargeEmphasized.weight
+                        text: ({
+                            down: "tacitd isn't running",
+                            locked: "Locked",
+                            paused: "Paused for an admin command",
+                            open: vault.left >= 0 ? "Open, " + Math.ceil(vault.left / 60) + " min left" : "Open",
+                        })[vault.state] ?? vault.state
+                    }
+                }
+            }
+
+            Rectangle {
+                id: search
+                width: parent.width
+                height: 56
+                radius: height / 2
+                color: Theme.color.surface_container_highest
+                Icon {
+                    id: searchIcon
+                    anchors.left: parent.left
+                    anchors.leftMargin: 18
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "search"
+                    color: Theme.color.on_surface_variant
+                }
+                Text {
+                    anchors.fill: input
+                    verticalAlignment: Text.AlignVCenter
+                    visible: input.text === ""
+                    text: "Search"
+                    color: Theme.color.on_surface_variant
+                    font.pixelSize: Theme.type.bodyLarge.size
+                }
+                TextInput {
+                    id: input
+                    anchors.left: searchIcon.right
+                    anchors.right: clearSearch.visible ? clearSearch.left : parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: clearSearch.visible ? 4 : 24
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.color.on_surface
+                    selectionColor: Theme.color.primary_container
+                    selectedTextColor: Theme.color.on_primary_container
+                    font.pixelSize: Theme.type.bodyLarge.size
+                    clip: true
+                    onTextChanged: root.query = text
+                }
+                IconButton {
+                    id: clearSearch
+                    anchors.right: parent.right
+                    anchors.rightMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: input.text !== ""
+                    icon: "close"
+                    label: "Clear the search"
+                    fill: search.color
+                    onClicked: input.text = ""
+                }
+            }
         }
     }
 
@@ -192,7 +249,7 @@ Window {
         id: problem
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: search.bottom
+        anchors.top: top.bottom
         anchors.margins: 16
         visible: vault.problem !== ""
         height: visible ? implicitHeight : 0
@@ -209,10 +266,10 @@ Window {
         anchors.right: parent.right
         anchors.top: problem.bottom
         anchors.bottom: parent.bottom
-        anchors.margins: 16
+        anchors.margins: 12
         anchors.topMargin: problem.visible ? 16 : 0
         clip: true
-        spacing: 2
+        spacing: 3
         visible: vault.state === "open" || vault.state === "locked"
         model: root.shown
         // room at the end, so the FAB never covers the last row
@@ -250,13 +307,23 @@ Window {
             visible: !root.listed && list.visible
             implicitSize: 56
         }
-        MaterialShape {
+        LiveShape {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: root.listed || !list.visible
-            implicitSize: 96
+            size: 112
+            live: vault.state === "paused"
             shape: vault.state === "down" ? MaterialShape.Shape.Boom
                  : vault.state === "paused" ? MaterialShape.Shape.Clover4Leaf : MaterialShape.Shape.Cookie12Sided
-            color: vault.state === "down" ? Theme.color.error_container : Theme.color.secondary_container
+            color: vault.state === "down" ? Theme.color.error_container
+                 : vault.state === "paused" ? Theme.color.tertiary_container : Theme.color.primary_container
+            Icon {
+                anchors.centerIn: parent
+                size: 48
+                name: vault.state === "down" ? "power_off" : vault.state === "paused" ? "hourglass_top"
+                    : root.items.length === 0 ? "key" : "search"
+                color: vault.state === "down" ? Theme.color.on_error_container
+                     : vault.state === "paused" ? Theme.color.on_tertiary_container : Theme.color.on_primary_container
+            }
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -305,8 +372,10 @@ Window {
         anchors.bottom: parent.bottom
         anchors.margins: 16
         visible: vault.state === "open" || vault.state === "locked"
-        width: fabText.implicitWidth + 48
+        width: fabRow.implicitWidth + 40
         height: 56
+        Accessible.role: Accessible.Button
+        Accessible.name: "New login"
         radius: fabArea.pressed ? Theme.corner.medium : Theme.corner.large
         color: Theme.layered(Theme.color.primary_container, Theme.color.on_primary_container, fabArea.pressed, fabArea.containsMouse)
         Behavior on radius {
@@ -316,13 +385,22 @@ Window {
                 easing.bezierCurve: Theme.motion.fastSpatial
             }
         }
-        Text {
-            id: fabText
+        Row {
+            id: fabRow
             anchors.centerIn: parent
-            text: "New login"
-            color: Theme.color.on_primary_container
-            font.pixelSize: Theme.type.labelLarge.size
-            font.weight: Theme.type.labelLarge.weight
+            spacing: 10
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: "add"
+                color: Theme.color.on_primary_container
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "New login"
+                color: Theme.color.on_primary_container
+                font.pixelSize: Theme.type.labelLargeEmphasized.size
+                font.weight: Theme.type.labelLargeEmphasized.weight
+            }
         }
         MouseArea {
             id: fabArea

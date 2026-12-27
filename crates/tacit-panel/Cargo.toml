@@ -3,7 +3,7 @@ name = "tacit-panel"
 description = "the desktop window over tacitd's socket: Qt Quick in Material 3 Expressive, the Rust side through cxx-qt"
 version.workspace = true
 edition.workspace = true
-# its own code is GPL-3.0-or-later, qml/from-ii is GPL-3.0 as it came, qml/shapes is Apache-2.0
+# its own code is GPL-3.0-or-later, qml/from-ii is GPL-3.0 as it came, qml/shapes and fonts are Apache-2.0
 license = "GPL-3.0-or-later AND GPL-3.0-only AND Apache-2.0"
 rust-version.workspace = true
 

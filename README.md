@@ -58,7 +58,7 @@ Three of the step 1 prototypes from the [roadmap](docs/roadmap.md) have run so f
 
 Tacit is under the [GNU GPL, version 3 or later](LICENSE), with one additional term under section 7(b), set out in [NOTICE](NOTICE): every copy or derivative keeps the attribution "Based on Tacit by Clover", and any version with a user interface shows it with its legal notices.
 
-`tacit-panel` also holds code from others, each kept under its own licence in its own folder: components adapted from end-4's illogical-impulse under the GNU GPL version 3 (`crates/tacit-panel/qml/from-ii`, so a built panel is conveyed under version 3), and end-4's rounded-polygon-qmljs shapes under the Apache License 2.0 (`crates/tacit-panel/qml/shapes`).
+`tacit-panel` also holds code from others, each kept under its own licence in its own folder: components adapted from end-4's illogical-impulse under the GNU GPL version 3 (`crates/tacit-panel/qml/from-ii`, so a built panel is conveyed under version 3), end-4's rounded-polygon-qmljs shapes under the Apache License 2.0 (`crates/tacit-panel/qml/shapes`), and a subset of Google's Material Symbols Rounded icon font under the Apache License 2.0 (`crates/tacit-panel/fonts`).
 
 So you can use, change and sell it, as long as whatever you distribute stays open source under the same licence and credits Tacit where users can see it.
 

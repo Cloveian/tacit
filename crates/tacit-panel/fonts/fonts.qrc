@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/tacit">
+        <file>material-symbols-rounded.woff2</file>
+    </qresource>
+</RCC>

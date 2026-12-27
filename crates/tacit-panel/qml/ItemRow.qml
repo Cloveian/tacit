@@ -45,12 +45,20 @@ Item {
         return shapes[h % shapes.length]
     }
 
+    // an open row takes its container colour, a passkey the tertiary one, like the web demo's lit cards
+    // no on+Capital names, QML takes those for signal handlers
+    readonly property color openFill: passkey ? Theme.color.tertiary_container : Theme.color.primary_container
+    readonly property color openInk: passkey ? Theme.color.on_tertiary_container : Theme.color.on_primary_container
+    readonly property color ink: open ? openInk : Theme.color.on_surface
+    readonly property color softInk: open ? openInk : Theme.color.on_surface_variant
+
     SegmentRect {
         anchors.fill: parent
         topRadius: root.open ? Theme.corner.extraLarge : root.topRadius
         bottomRadius: root.open ? Theme.corner.extraLarge : root.bottomRadius
-        color: root.open ? Theme.color.surface_container_high
+        color: root.open ? root.openFill
              : Theme.layered(Theme.color.surface_container, Theme.color.on_surface, area.pressed, area.containsMouse)
+        Behavior on color { ColorAnimation { duration: Theme.motion.defaultEffectsMs } }
     }
 
     Item {
@@ -58,29 +66,38 @@ Item {
         width: parent.width
         height: 72
 
-        MaterialShape {
+        // waiting on tacitd, which is waiting on the user's click in its prompt, the shape turns and breathes
+        LiveShape {
             id: avatar
             anchors.left: parent.left
             anchors.leftMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-            implicitSize: 40
+            size: 44
+            live: root.waiting
             // opening it turns the shape into a circle and back, the morph is end-4's
             shape: root.open ? MaterialShape.Shape.Circle : root.pick(root.title)
-            color: root.passkey ? Theme.color.tertiary_container : Theme.color.primary_container
+            color: root.passkey ? Theme.color.tertiary : Theme.color.primary
             Text {
                 anchors.centerIn: parent
+                visible: !root.passkey
                 text: root.title.length > 0 ? root.title[0].toUpperCase() : "?"
-                color: root.passkey ? Theme.color.on_tertiary_container : Theme.color.on_primary_container
-                font.pixelSize: Theme.type.titleMedium.size
-                font.weight: Theme.type.titleMedium.weight
+                color: Theme.color.on_primary
+                font.pixelSize: Theme.type.titleMediumEmphasized.size + 2
+                font.weight: Theme.type.titleMediumEmphasized.weight
+            }
+            Icon {
+                anchors.centerIn: parent
+                visible: root.passkey
+                name: "passkey"
+                color: Theme.color.on_tertiary
             }
         }
 
         Column {
             anchors.left: avatar.right
             anchors.leftMargin: 16
-            anchors.right: spinner.left
-            anchors.rightMargin: 8
+            anchors.right: parent.right
+            anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Text {
@@ -88,8 +105,9 @@ Item {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.title
-                color: Theme.color.on_surface
-                font.pixelSize: Theme.type.bodyLarge.size
+                color: root.ink
+                font.pixelSize: Theme.type.titleMediumEmphasized.size
+                font.weight: Theme.type.titleMediumEmphasized.weight
             }
             Text {
                 width: parent.width
@@ -98,20 +116,9 @@ Item {
                 // a passkey's user name is whatever the site sent, and rich text would load its <img src>
                 textFormat: Text.PlainText
                 text: root.passkey ? (root.username !== "" ? "Passkey, " + root.username : "Passkey") : root.username
-                color: Theme.color.on_surface_variant
+                color: root.softInk
                 font.pixelSize: Theme.type.bodyMedium.size
             }
-        }
-
-        // waiting on tacitd, which is waiting on the user's click in its prompt
-        MaterialLoadingIndicator {
-            id: spinner
-            anchors.right: parent.right
-            anchors.rightMargin: 16
-            anchors.verticalCenter: parent.verticalCenter
-            implicitSize: root.waiting ? 32 : 0
-            visible: root.waiting
-            loading: root.waiting
         }
 
         MouseArea {
@@ -141,7 +148,7 @@ Item {
             wrapMode: Text.WrapAnywhere
             textFormat: Text.PlainText
             text: root.showing ? root.backend.revealed : ""
-            color: Theme.color.on_surface
+            color: root.openInk
             font.family: "monospace"
             font.pixelSize: Theme.type.titleMedium.size
         }
@@ -156,9 +163,10 @@ Item {
                     const c = root.coded ? root.backend.code : ""
                     return c.length === 6 ? c.slice(0, 3) + " " + c.slice(3) : c
                 }
-                color: Theme.color.primary
-                font.pixelSize: Theme.type.headlineSmall.size + 8
-                font.letterSpacing: 2
+                color: root.openInk
+                font.pixelSize: Theme.type.displaySmallEmphasized.size
+                font.weight: Theme.type.displaySmallEmphasized.weight
+                font.letterSpacing: 3
             }
             // the wavy progress indicator: the wave for the time left, a flat track for the rest
             Item {
@@ -170,7 +178,7 @@ Item {
                     width: Math.max(0, parent.width - x)
                     height: 4
                     radius: 2
-                    color: Theme.color.secondary_container
+                    color: Qt.rgba(root.openInk.r, root.openInk.g, root.openInk.b, 0.24)
                 }
                 Item {
                     id: wave
@@ -184,50 +192,68 @@ Item {
                         fullLength: wave.parent.width
                         frequency: 8
                         lineWidth: 4
+                        color: root.openInk
                     }
                 }
             }
         }
 
+        // copy password filled in the vivd colour, the rest on the surface so they stand off the container
         Flow {
             width: parent.width
             spacing: 8
             PillButton {
+                visible: !root.passkey
+                icon: "key"
+                text: "Copy password"
+                fill: Theme.color.primary
+                ink: Theme.color.on_primary
+                enabled: root.free
+                onClicked: root.backend.copy(root.itemId, "password")
+            }
+            PillButton {
                 visible: root.username !== "" && !root.passkey
+                icon: "person"
                 text: "Copy user"
+                fill: Theme.color.surface_container_high
+                ink: Theme.color.on_surface
                 enabled: root.free
                 onClicked: root.backend.copy(root.itemId, "username")
             }
             PillButton {
                 visible: !root.passkey
-                text: "Copy password"
-                enabled: root.free
-                onClicked: root.backend.copy(root.itemId, "password")
-            }
-            PillButton {
-                visible: !root.passkey
+                icon: root.showing ? "visibility_off" : "visibility"
                 text: root.showing ? "Hide" : "Show"
+                fill: Theme.color.surface_container_high
+                ink: Theme.color.on_surface
                 enabled: root.showing || root.free
                 onClicked: root.showing ? root.backend.hide() : root.backend.reveal(root.itemId)
             }
             PillButton {
                 visible: !root.passkey
+                icon: "pin"
                 text: "Code"
+                fill: Theme.color.surface_container_high
+                ink: Theme.color.on_surface
                 enabled: root.free && !root.coded
                 onClicked: root.backend.totp(root.itemId)
             }
             PillButton {
                 visible: !root.passkey
+                icon: "edit"
                 text: "Edit"
+                fill: Theme.color.surface_container_high
+                ink: Theme.color.on_surface
                 enabled: root.free
                 onClicked: root.editRequested()
             }
             PillButton {
                 id: del
                 property bool sure: false
+                icon: "delete"
                 text: sure ? "Tap again to delete" : "Delete"
-                fill: sure ? Theme.color.error_container : Theme.color.secondary_container
-                ink: sure ? Theme.color.on_error_container : Theme.color.on_secondary_container
+                fill: sure ? Theme.color.error : Theme.color.surface_container_high
+                ink: sure ? Theme.color.on_error : Theme.color.error
                 enabled: root.free
                 onClicked: {
                     if (sure) {

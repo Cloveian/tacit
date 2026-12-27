@@ -69,7 +69,8 @@ Sheet {
         Text {
             text: root.editing ? "Edit login" : "New login"
             color: Theme.color.on_surface
-            font.pixelSize: Theme.type.headlineSmall.size
+            font.pixelSize: Theme.type.headlineMediumEmphasized.size
+            font.weight: Theme.type.headlineMediumEmphasized.weight
         }
         Field { id: title; width: parent.width; label: "Title" }
         Field { id: username; width: parent.width; label: "User name" }
@@ -80,12 +81,23 @@ Sheet {
             spacing: 8
             PillButton {
                 visible: root.editing
+                icon: "key"
                 text: root.newPassword ? "New password" : "Keep the password"
                 fill: root.newPassword ? Theme.color.primary_container : Theme.color.secondary_container
                 ink: root.newPassword ? Theme.color.on_primary_container : Theme.color.on_secondary_container
                 onClicked: root.newPassword = !root.newPassword
             }
-            PillButton { visible: root.newPassword; text: "-"; enabled: root.length > 8; onClicked: root.length -= 4 }
+            IconButton {
+                visible: root.newPassword
+                implicitWidth: 40
+                implicitHeight: 40
+                icon: "remove"
+                label: "Shorter"
+                fill: Theme.color.secondary_container
+                ink: Theme.color.on_secondary_container
+                enabled: root.length > 8
+                onClicked: root.length -= 4
+            }
             Text {
                 visible: root.newPassword
                 anchors.verticalCenter: parent.verticalCenter
@@ -93,7 +105,17 @@ Sheet {
                 color: Theme.color.on_surface_variant
                 font.pixelSize: Theme.type.labelLarge.size
             }
-            PillButton { visible: root.newPassword; text: "+"; enabled: root.length < 64; onClicked: root.length += 4 }
+            IconButton {
+                visible: root.newPassword
+                implicitWidth: 40
+                implicitHeight: 40
+                icon: "add"
+                label: "Longer"
+                fill: Theme.color.secondary_container
+                ink: Theme.color.on_secondary_container
+                enabled: root.length < 64
+                onClicked: root.length += 4
+            }
         }
 
         Text {
@@ -108,9 +130,10 @@ Sheet {
         Row {
             anchors.right: parent.right
             spacing: 8
-            PillButton { text: "Cancel"; onClicked: root.close() }
+            PillButton { icon: "close"; text: "Cancel"; onClicked: root.close() }
             PillButton {
                 id: saveButton
+                icon: "check"
                 text: "Save"
                 fill: Theme.color.primary
                 ink: Theme.color.on_primary

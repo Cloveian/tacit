@@ -10,6 +10,9 @@ QtObject {
     readonly property bool dark: Colors.mode !== "" ? Colors.mode === "dark" : Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
     readonly property var scheme: JSON.parse(Colors.scheme)[dark ? "dark" : "light"]
 
+    // Material Symbols Rounded, the subset in fonts/. Icon.qml uses it
+    readonly property FontLoader symbols: FontLoader { source: "qrc:/tacit/material-symbols-rounded.woff2" }
+
     // M3's own role names, snake_case: QML takes onSurface for a signal handler, and the property silently reads undefined
     readonly property QtObject color: QtObject {
         readonly property color primary: theme.scheme.primary
@@ -67,6 +70,11 @@ QtObject {
         readonly property QtObject labelLarge: QtObject { readonly property int size: 14; readonly property int weight: Font.Medium }
         readonly property QtObject labelMedium: QtObject { readonly property int size: 12; readonly property int weight: Font.Medium }
         readonly property QtObject displayMedium: QtObject { readonly property int size: 45; readonly property int weight: Font.Normal }
+        // Expressive's emphasized styles, the same sizes a step heavier, for what the eye should land on first
+        readonly property QtObject headlineMediumEmphasized: QtObject { readonly property int size: 28; readonly property int weight: Font.Bold }
+        readonly property QtObject titleMediumEmphasized: QtObject { readonly property int size: 16; readonly property int weight: Font.Bold }
+        readonly property QtObject labelLargeEmphasized: QtObject { readonly property int size: 14; readonly property int weight: Font.Bold }
+        readonly property QtObject displaySmallEmphasized: QtObject { readonly property int size: 36; readonly property int weight: Font.DemiBold }
     }
 
     // Material's cubic-bezier stand-ins for its springs. spatial ones overshoot, effects (colour, opacity) don't

@@ -65,7 +65,8 @@ cp web/favicon.svg "$out/tacit-panel.svg"
     doc=AppDir/usr/share/doc/tacit-panel
     mkdir -p "$doc"
     cp "$root/LICENSE" "$root/NOTICE" "$doc/"
-    curl -fsSL -o "$doc/LGPL-3.0.txt" https://www.gnu.org/licenses/lgpl-3.0.txt
+    # Ubuntu's own copy: www.gnu.org timed out from GitHub's runner and failed a release
+    cp /usr/share/common-licenses/LGPL-3 "$doc/LGPL-3.0.txt"
     cat >"$doc/THIRD-PARTY" <<EOF
 tacit-panel $ver, built from $repo at the tag $ver.
 

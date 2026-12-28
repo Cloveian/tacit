@@ -18,15 +18,17 @@ Tacit is unaudited, and for now it's for a computer one person logs in to: anoth
 
 ## From a release, without building
 
-Each release on GitHub has the same programs already built, for x86_64 Linux with glibc 2.35 or newer (Debian 12, Ubuntu 22.04 and later, Fedora, Arch): `tacit-VERSION-x86_64-linux.tar.gz`, the panel with its own Qt as `tacit-panel-VERSION-x86_64.AppImage`, and `SHA256SUMS`. Unpack the tarball and run the `install.sh` inside it, which does everything the quick way does except building, with the same flags:
+Each release on GitHub has the same programs already built, for x86_64 Linux with glibc 2.35 or newer (Debian 12, Ubuntu 22.04 and later, Fedora, Arch): `tacit-VERSION-x86_64-linux.tar.gz`, the panel with its own Qt as `tacit-panel-VERSION-x86_64.AppImage`, `install.sh` and `SHA256SUMS`. Download that `install.sh` and run it, with the same flags as the quick way:
 
 ```
-tar xzf tacit-VERSION-x86_64-linux.tar.gz
-cd tacit-VERSION-x86_64-linux
-./install.sh
+sh install.sh
 ```
 
-It needs no Rust or compiler, only the `tpm2-tss` library, which a release's programs load even on a computer without a TPM (`tpm2-tss` on Arch and Fedora, `libtss2-dev` on Debian and Ubuntu, offered like the rest). It puts the panel in too, with an entry in your app menu: built against the system's Qt when that's 6.5 or newer with Qt Quick, which it finds out by opening the panel offscreen once, and otherwise the AppImage, which it takes from next to the script or fetches from the same release, checks against `panel.sha256` and unpacks to `~/.local/lib/tacit-panel`, so it runs without FUSE. Debian 12 and Ubuntu 24.04 get the AppImage, since their Qt is 6.4. It bundles Qt 6.5.3 under the LGPL, with its notices in `usr/share/doc/tacit-panel`. `./install.sh --uninstall` takes the panel away with the rest. The checksums come from the same release, so they catch a broken download, not a release someone replaced.
+It fetches the tarball with curl or wget into `~/.cache/tacit`, checks it against the hash written into it when the release was built, unpacks it, and runs the `install.sh` inside, which does everything the quick way does except building. Running the one inside an unpacked tarball does the same without the fetch. It asks one question, after listing everything it will do, packages included, and then installs those without asking again. The PIN, the password and the recovery keys come after that.
+
+At the end it checks what would stop a browser seeing the virtual key: that its `/dev/hidraw` node is yours (systemd gives a security key to whoever is logged in at the screen), that Firefox or Chromium isn't a snap (snapd only lets a snap open the keys on its list, matched by USB vendor and product, so Chrome from google.com or Firefox from Mozilla's apt repository instead), and that a Firefox, Chromium, Chrome or Brave flatpak can open devices (`flatpak override --user --device=all` when it can't).
+
+It needs no Rust or compiler, only the `tpm2-tss` library, which a release's programs load even on a computer without a TPM (`tpm2-tss` on Arch and Fedora, `libtss2-dev` on Debian and Ubuntu, offered like the rest). It puts the panel in too, with an entry in your app menu: built against the system's Qt when that's 6.5 or newer with Qt Quick, which it finds out by opening the panel offscreen once, and otherwise the AppImage, which it takes from next to the script or fetches from the same release, checks against `panel.sha256` and unpacks to `~/.local/lib/tacit-panel`, so it runs without FUSE. Debian 12 and Ubuntu 24.04 get the AppImage, since their Qt is 6.4. It bundles Qt 6.5.3 under the LGPL, with its notices in `usr/share/doc/tacit-panel`. `sh install.sh --uninstall` takes the panel away with the rest. The hashes come from the same release, the tarball's in `install.sh` and the AppImage's in the tarball, so they catch a broken download, not a release someone replaced.
 
 To make one, `sh tools/release.sh VERSION` builds it here inside an `ubuntu:22.04` container (Docker or Podman) into `target/dist`, and pushing a tag `vVERSION` has the release workflow build the same and attach it to a draft release, which is published by hand.
 

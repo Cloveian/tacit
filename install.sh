@@ -1,5 +1,5 @@
 #!/bin/sh
-# sets up tacitd, its virtual security key and tacitctl as docs/linux-setup.md does by hand, built from this checkout or from an unpacked release (bin/ next to this script) with the panel too
+# sets up tacitd, its virtual security key and tacitctl as docs/linux-setup.md does by hand, built from this checkout or from an unpacked release (bin/ next to this script) with the panel too, or on its own as a release's install.sh, which fetches that release first
 # usage: ./install.sh [--dry-run] [--uninstall] [--no-confirm-recovery]
 #   --dry-run              shows each command and changes nothing
 #   --uninstall            takes the programs and services away again, never the vault
@@ -22,6 +22,8 @@ if [ -x bin/tacitd ] && [ ! -e Cargo.toml ]; then
     release=1
     out=bin
 fi
+# "REPO TAG TARBALL SHA256" in the install.sh attached to a release, filled in by tools/release-build.sh
+fetch=
 dry=
 mode=install
 no_confirm=
@@ -33,6 +35,14 @@ die() {
     exit 1
 }
 has() { command -v "$1" >/dev/null 2>&1; }
+# download FILE URL: Ubuntu's desktop has wget but not curl
+download() {
+    if has curl; then
+        curl -fL --proto '=https' -o "$1" "$2"
+    else
+        wget -O "$1" "$2"
+    fi
+}
 run() {
     printf '+ %s\n' "$*"
     [ -n "$dry" ] || "$@"
@@ -73,6 +83,26 @@ if [ ! -t 0 ] && [ -z "$dry" ]; then
     exec </dev/tty
 fi
 systemctl --user show-environment >/dev/null 2>&1 || die "needs systemd and your user session's manager (systemctl --user)"
+
+# on its own, as the install.sh attached to a release
+if [ -z "$release" ] && [ ! -e Cargo.toml ]; then
+    [ -n "$fetch" ] || die "run it from a checkout, from an unpacked release, or as the install.sh attached to a release"
+    read -r repo tag tarball sum <<EOF
+$fetch
+EOF
+    has curl || has wget || die "needs curl or wget to fetch $tarball"
+    cache=${XDG_CACHE_HOME:-$HOME/.cache}/tacit
+    say "fetching $tarball from $repo's release $tag into $cache"
+    # just the one release in here, older ones go
+    rm -rf "$cache"
+    mkdir -p "$cache"
+    download "$cache/$tarball" "https://github.com/$repo/releases/download/$tag/$tarball"
+    (cd "$cache" && printf '%s  %s\n' "$sum" "$tarball" | sha256sum -c - >/dev/null) ||
+        die "$tarball doesn't match the hash in this install.sh, so it isn't what the release built"
+    tar -C "$cache" -xzf "$cache/$tarball"
+    rm "$cache/$tarball"
+    exec sh "$cache/${tarball%.tar.gz}/install.sh" "$@"
+fi
 
 family=other
 if [ -r /etc/os-release ]; then
@@ -117,7 +147,7 @@ uninstall() {
         run sudo udevadm control --reload
         run sudo udevadm trigger --subsystem-match=tpmrm
     fi
-    say "done. the vault is still in $vault: export what matters first ($out/tacitctl export $vault), then rm -r it if you want it gone"
+    say "done. the vault is still in $vault: export what matters first ($PWD/$out/tacitctl export $vault), then rm -r it if you want it gone"
 }
 
 if [ "$mode" = uninstall ]; then
@@ -184,7 +214,7 @@ if [ -n "$release" ]; then
         case $family in
         arch | fedora) missing="$missing $(pkg qt6-declarative - qt6-qtdeclarative -)" ;;
         esac
-        has curl || [ -e "$(cut -d' ' -f3 panel.sha256)" ] || missing="$missing curl"
+        has curl || has wget || [ -e "$(cut -d' ' -f3 panel.sha256)" ] || missing="$missing curl"
     fi
 fi
 
@@ -208,36 +238,20 @@ pick_pinentry() {
 }
 pick_pinentry || missing="$missing $(pkg pinentry pinentry-gnome3 pinentry-gnome3 a-graphical-pinentry)"
 
+# the packages go in after the one question below, which lists them
 if [ -n "$missing" ]; then
-    say "missing:$missing"
     case $family in
-    arch) set -- pacman -S --needed $missing ;;
-    debian) set -- apt-get install $missing ;;
-    fedora) set -- dnf install $missing ;;
-    *) die "install those and run this again" ;;
+    arch) set -- pacman -S --needed --noconfirm $missing ;;
+    debian) set -- apt-get install -y $missing ;;
+    fedora) set -- dnf install -y $missing ;;
+    *) die "missing:$missing, install those and run this again" ;;
     esac
-    if [ "$family" = debian ]; then
-        ask "install them now with sudo apt-get update and sudo $*?" || die "install those and run this again"
-    else
-        ask "install them now with sudo $*?" || die "install those and run this again"
-    fi
-    [ "$family" != debian ] || run sudo apt-get update
-    run sudo "$@"
-    if [ -z "$dry" ]; then
-        [ -n "$release" ] || rust_ok || die "Rust still isn't there or is older than 1.85"
-        if [ "$panel" = bundled ] && system_qt; then
-            panel=system
-        fi
-        # arch's pinentry ships pinentry-gnome3 even without gcr, so its own default goes first
-        pick_pinentry || warn "still no graphical pinentry, and tacitd needs one for its PIN"
-    fi
 fi
 
 [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || warn "no graphical session here, and tacitd asks for its PIN and clicks in a window"
 if [ -z "$tpm" ]; then
     say ""
     say "This computer has no TPM (/dev/tpmrm0), so its key will be a file behind your PIN, and someone with a copy of the disk can guess the PIN with only Argon2 in the way. Fine for trying Tacit, in a VM too, not for real accounts. A VM can usually be given a virtual TPM."
-    ask "go on without a TPM?" || exit 1
 fi
 
 # a vault folder without local/ came from another computer, through Syncthing
@@ -251,11 +265,14 @@ fi
 
 say ""
 say "This will:"
+[ -z "$missing" ] || say "- with sudo: install$missing ($1)"
 if [ -n "$release" ]; then
     say "- put tacitd and tacitctl from this release in $bin, and tacitd's user service in $units"
-    case $panel in
-    system) say "- put the panel, tacit-panel, in $bin and your app menu, on this system's Qt" ;;
-    bundled) say "- put the panel, tacit-panel, in $bin and your app menu, with its own Qt (this system's is missing or older than 6.5), unpacked in $panel_lib" ;;
+    case $panel:$missing in
+    system:*) say "- put the panel, tacit-panel, in $bin and your app menu, on this system's Qt" ;;
+    # on the Qt about to be installed, if it does
+    bundled:*qt6*) say "- put the panel, tacit-panel, in $bin and your app menu" ;;
+    bundled:*) say "- put the panel, tacit-panel, in $bin and your app menu, with its own Qt (this system's is missing or older than 6.5), unpacked in $panel_lib" ;;
     esac
 else
     say "- build tacitd, tacitctl and tacit-uhid here (a few minutes the first time)"
@@ -264,12 +281,26 @@ fi
 say "- with sudo: tacit-uhid in /usr/local/bin and its service tacit-uhid@$user, which makes the virtual key while your tacitd is connected"
 [ -z "$tpm" ] || say "- with sudo: a udev rule that lets whoever is at the seat use the TPM"
 [ -e /dev/uhid ] || say "- with sudo: load the uhid module, now and at every boot"
+[ -n "$tpm" ] || say "- keep this computer's key in a file behind your PIN, with no TPM (above)"
 case $vault_do in
 keep) say "- keep the vault already in $vault, and restart tacitd" ;;
 join) say "- join the vault synced into $vault as a new computer, then start tacitd" ;;
 init) say "- make a vault in $vault, then start tacitd" ;;
 esac
 ask "go on?" || exit 1
+
+if [ -n "$missing" ]; then
+    [ "$family" != debian ] || run sudo apt-get update
+    run sudo "$@"
+    if [ -z "$dry" ]; then
+        [ -n "$release" ] || rust_ok || die "Rust still isn't there or is older than 1.85"
+        if [ "$panel" = bundled ] && system_qt; then
+            panel=system
+        fi
+        # arch's pinentry ships pinentry-gnome3 even without gcr, so its own default goes first
+        pick_pinentry || warn "still no graphical pinentry, and tacitd needs one for its PIN"
+    fi
+fi
 
 if [ -z "$release" ]; then
     features=
@@ -284,7 +315,7 @@ bundle() {
     read -r repo tag <RELEASE
     file=$(cut -d' ' -f3 panel.sha256)
     if [ ! -e "$file" ]; then
-        run curl -fL --proto '=https' -o "$file" "https://github.com/$repo/releases/download/$tag/$file"
+        run download "$file" "https://github.com/$repo/releases/download/$tag/$file"
     fi
     [ -n "$dry" ] || sha256sum -c panel.sha256 >/dev/null || die "$file doesn't match panel.sha256, so it isn't what this release built"
     [ ! -d "$panel_lib" ] || run rm -r "$panel_lib"
@@ -378,19 +409,41 @@ if [ -z "$dry" ]; then
         sleep 1
     done
 fi
+# browsers open the key's hidraw node, which systemd's fido_id and uaccess hand to whoever is logged in at the screen
+node=
+if [ -n "$up" ]; then
+    udevadm settle -t 5 2>/dev/null || sleep 1
+    for u in /sys/class/hidraw/*/device/uevent; do
+        ! grep -qx 'HID_NAME=Tacit' "$u" 2>/dev/null || node=/dev/$(basename "$(dirname "$(dirname "$u")")")
+    done
+fi
 
 say ""
 if [ -n "$up" ]; then
     say "Tacit is running, and the virtual key is up."
+    if [ -n "$node" ] && ! { [ -r "$node" ] && [ -w "$node" ]; }; then
+        warn "browsers can't open the virtual key, $node isn't yours. systemd gives a security key to whoever is logged in at the computer's screen, so log in there as $user (getfacl $node shows who has it)"
+    fi
 elif [ -z "$dry" ] && systemctl --user is-active --quiet tacitd; then
     say "tacitd is running, but the virtual key didn't show up in its log yet: journalctl --user -u tacitd and systemctl status tacit-uhid@$user say why."
 elif [ -z "$dry" ]; then
     die "tacitd didn't start: journalctl --user -u tacitd says why"
 fi
+# snapd's u2f-devices only lets a snap open the keys on its list, matched by USB vendor and product, which a uhid device has no parent for
+for s in firefox chromium; do
+    if snap list "$s" >/dev/null 2>&1; then
+        warn "your $s is a snap, which only opens the security keys on snapd's list, and Tacit's isn't on it. Chrome from google.com/chrome or Firefox from Mozilla's apt repository work"
+    fi
+done
+for f in org.mozilla.firefox org.chromium.Chromium com.google.Chrome com.brave.Browser; do
+    if flatpak info "$f" >/dev/null 2>&1 && ! flatpak info --show-permissions "$f" 2>/dev/null | grep -q '^devices=.*all'; then
+        warn "the flatpak $f can't open devices, so it can't see the key: flatpak override --user --device=all $f"
+    fi
+done
 say "- Try a passkey: on https://webauthn.io register, and when the browser asks where to keep it, pick a security key. tacitd asks for your PIN in a window."
 say "- Logins and TOTP: tacitctl add $vault --title example --username me --generate, then tacitctl list $vault (docs/linux-setup.md in the repository, Use it)."
 [ -z "$panel" ] || say "- Or open Tacit from your app menu (tacit-panel), a window over the same vault."
 say "- Tacit is unaudited: add its passkeys next to the ways you already sign in, never instead of them."
-say "- ./install.sh --uninstall takes it away again, and leaves the vault."
+say "- sh install.sh --uninstall takes it away again, and leaves the vault."
 case :$PATH: in *:"$bin":*) ;; *) say "- $bin isn't on your PATH yet, so tacitctl needs its full path until it is." ;; esac
 [ -n "$had_display" ] || say "- Your desktop didn't hand the display to systemd's user manager. If the PIN window doesn't show after you log in again, run: systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY && systemctl --user restart tacitd"

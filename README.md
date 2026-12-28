@@ -24,7 +24,7 @@ A guided run on a throwaway vault, about four minutes, Enter moves on. It makes 
 
 ### On your desktop, or a VM
 
-The [releases](https://github.com/Cloveian/tacit/releases) have it built for x86_64 Linux: unpack `tacit-VERSION-x86_64-linux.tar.gz` and run the `install.sh` inside, which sets up `tacitd`, the virtual security key for passkeys in your browser, `tacitctl` and the panel, and makes a vault. `./install.sh --uninstall` takes it away again. [docs/linux-setup.md](docs/linux-setup.md) has the details, and how to build it yourself.
+The [releases](https://github.com/Cloveian/tacit/releases) have it built for x86_64 Linux: download the release's `install.sh` and run `sh install.sh`. It fetches the rest of the release, and sets up `tacitd`, the virtual security key for passkeys in your browser, `tacitctl` and the panel, and makes a vault. `sh install.sh --uninstall` takes it away again. [docs/linux-setup.md](docs/linux-setup.md) has the details, and how to build it yourself.
 
 ### The commands
 

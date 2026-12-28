@@ -1,4 +1,4 @@
-# on a v* tag, the tarball, the panel's AppImage and SHA256SUMS from tools/release-build.sh as a draft release, published by hand
+# on a v* tag, install.sh, the tarball, the panel's AppImage and SHA256SUMS from tools/release-build.sh as a draft release, published by hand
 name: release
 
 on:
@@ -20,6 +20,7 @@ jobs:
         with:
           draft: true
           files: |
+            target/dist/install.sh
             target/dist/tacit-*-x86_64-linux.tar.gz
             target/dist/tacit-panel-*-x86_64.AppImage
             target/dist/SHA256SUMS

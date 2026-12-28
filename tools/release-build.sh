@@ -4,6 +4,7 @@
 # makes in target/dist:
 #   tacit-VERSION-x86_64-linux.tar.gz   tacitd, tacitctl, tacit-uhid and tacit-panel with install.sh, for a system with Qt 6.5 or newer
 #   tacit-panel-VERSION-x86_64.AppImage  the panel with its own Qt, for systems whose Qt is older (Ubuntu 24.04, Debian 12)
+#   install.sh                           on its own, fetches and checks the tarball and runs the install.sh inside it
 #   SHA256SUMS
 set -eu
 ver=${1:?which version, like v0.1.0}
@@ -99,4 +100,13 @@ printf '%s %s\n' "$repo" "$ver" >"$stage/RELEASE"
 (cd "$out" && sha256sum "$appimage") >"$stage/panel.sha256"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 
-(cd "$out" && sha256sum "$name.tar.gz" "$appimage" >SHA256SUMS && cat SHA256SUMS)
+# the attached install.sh, with the tarball's hash in its fetch= line
+sum=$(cd "$out" && sha256sum "$name.tar.gz" | cut -d' ' -f1)
+sed "s|^fetch=\$|fetch=\"$repo $ver $name.tar.gz $sum\"|" install.sh >"$out/install.sh"
+grep -q "^fetch=\"$repo " "$out/install.sh" || {
+    echo "release-build.sh: install.sh has no empty fetch= line to fill in" >&2
+    exit 1
+}
+chmod 755 "$out/install.sh"
+
+(cd "$out" && sha256sum install.sh "$name.tar.gz" "$appimage" >SHA256SUMS && cat SHA256SUMS)

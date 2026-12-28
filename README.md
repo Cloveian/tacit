@@ -22,6 +22,10 @@ cargo run -p tacitctl -- demo
 
 A guided run on a throwaway vault, about four minutes, Enter moves on. It makes a vault, saves logins, shows what a thief would get, adds a second device, revokes a stolen phone, tampers with a file, and gets everything back from the password and the paper keys. `--auto` plays it on a timer, `--keep` leaves the vault in `/tmp` afterwards. [docs/how-it-works.md](docs/how-it-works.md) goes through the same steps in words.
 
+### On your desktop, or a VM
+
+The [releases](https://github.com/Cloveian/tacit/releases) have it built for x86_64 Linux: unpack `tacit-VERSION-x86_64-linux.tar.gz` and run the `install.sh` inside, which sets up `tacitd`, the virtual security key for passkeys in your browser, `tacitctl` and the panel, and makes a vault. `./install.sh --uninstall` takes it away again. [docs/linux-setup.md](docs/linux-setup.md) has the details, and how to build it yourself.
+
 ### The commands
 
 A vault is a directory. The everyday commands are `init`, `add`, `edit`, `rm`, `list`, `get` and `totp`, and while `tacitd` runs for the vault, all but `init` go through it ([setting it up](docs/linux-setup.md)). `status`, `lock` and `log` ask the running `tacitd` what it has open, drop its keys, and show its request log. `export` writes everything, age-encrypted unless `--plain`, once it has the PIN, the password and both paper keys, and goes through `tacitd` too when it runs. `enroll DIR NEWDIR` adds a device on the same machine, `join DIR` makes a folder synced onto a new computer into that computer's device, `sync DIR OTHER` copies whatever each directory has that the other doesn't (a shared folder does the same job), and `recover` opens a vault with the password and both paper keys. The admin commands, `revoke DIR DEVICE` and `passwd DIR`, plus `checkpoint DIR` and `commit DIR` for the clean-up that follows them, ask for the password and both paper keys, like `enroll` does. `sh tools/demo.sh` runs a scripted session of them.

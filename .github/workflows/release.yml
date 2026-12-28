@@ -1,0 +1,25 @@
+# on a v* tag, the tarball, the panel's AppImage and SHA256SUMS from tools/release-build.sh as a draft release, published by hand
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    # glibc 2.35, for Debian 12 and anything newer
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tools/release-build.sh "$GITHUB_REF_NAME"
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            target/dist/tacit-*-x86_64-linux.tar.gz
+            target/dist/tacit-panel-*-x86_64.AppImage
+            target/dist/SHA256SUMS

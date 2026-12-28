@@ -1,18 +1,27 @@
 #!/bin/sh
-# sets up tacitd, its virtual security key and tacitctl from this checkout, as docs/linux-setup.md does by hand
+# sets up tacitd, its virtual security key and tacitctl as docs/linux-setup.md does by hand, built from this checkout or from an unpacked release (bin/ next to this script) with the panel too
 # usage: ./install.sh [--dry-run] [--uninstall] [--no-confirm-recovery]
 #   --dry-run              shows each command and changes nothing
 #   --uninstall            takes the programs and services away again, never the vault
 #   --no-confirm-recovery  a new vault doesn't ask for the two recovery keys typed back (a throwaway vault in a VM, say)
-# run it as yourself: it asks before anything, and uses sudo only for the system pieces. run again, it rebuilds and restarts and keeps the vault
+# run it as yourself: it asks before anything, and uses sudo only for the system pieces. run again, it reinstalls and restarts and keeps the vault
 set -eu
 cd "$(dirname "$0")"
 
 vault=$HOME/.local/share/tacit/vault
 bin=$HOME/.local/bin
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+apps=${XDG_DATA_HOME:-$HOME/.local/share}
+# the AppImage's insdies, when the panel brings its own Qt
+panel_lib=$HOME/.local/lib/tacit-panel
 user=$(id -un)
 out=target/release
+# an unpacked release: the binaries are already built
+release=
+if [ -x bin/tacitd ] && [ ! -e Cargo.toml ]; then
+    release=1
+    out=bin
+fi
 dry=
 mode=install
 no_confirm=
@@ -84,13 +93,15 @@ pkg() {
 }
 
 uninstall() {
-    ask "take tacitd, tacitctl and tacit-uhid away? the vault in $vault stays" || exit 1
+    ask "take tacitd, tacitctl, tacit-uhid and the panel away? the vault in $vault stays" || exit 1
     if [ -e "$units/tacitd.service" ]; then
         run systemctl --user disable --now tacitd
     fi
-    for f in "$units/tacitd.service" "$units/tacitd.service.d/pinentry.conf" "$bin/tacitd" "$bin/tacitctl"; do
+    for f in "$units/tacitd.service" "$units/tacitd.service.d/pinentry.conf" "$bin/tacitd" "$bin/tacitctl" "$bin/tacit-panel" \
+        "$apps/applications/tacit-panel.desktop" "$apps/icons/hicolor/scalable/apps/tacit-panel.svg"; do
         [ ! -e "$f" ] || run rm "$f"
     done
+    [ ! -d "$panel_lib" ] || run rm -r "$panel_lib"
     [ ! -d "$units/tacitd.service.d" ] || run rmdir --ignore-fail-on-non-empty "$units/tacitd.service.d"
     run systemctl --user daemon-reload
     if [ -e /etc/systemd/system/tacit-uhid@.service ]; then
@@ -123,7 +134,9 @@ rust_ok() {
 }
 
 missing=
-if ! rust_ok; then
+if [ -n "$release" ]; then
+    : # built already, so no Rust or compiler
+elif ! rust_ok; then
     case $family in
     arch | fedora)
         ! has cargo || die "Rust is older than 1.85 or has no toolchain set up (rustup default stable), sort that first"
@@ -132,14 +145,42 @@ if ! rust_ok; then
     *) die "needs Rust 1.85 or newer: rustup from https://rustup.rs (a distro's own Rust is often older), then run this again" ;;
     esac
 fi
-has cc || has gcc || has clang || missing="$missing $(pkg base-devel build-essential gcc a-C-compiler)"
-has pkg-config || missing="$missing $(pkg pkgconf pkg-config pkgconf-pkg-config pkg-config)"
+if [ -z "$release" ]; then
+    has cc || has gcc || has clang || missing="$missing $(pkg base-devel build-essential gcc a-C-compiler)"
+    has pkg-config || missing="$missing $(pkg pkgconf pkg-config pkgconf-pkg-config pkg-config)"
+fi
 has gdbus || missing="$missing $(pkg glib2 libglib2.0-bin glib2 gdbus)"
 
 tpm=
-if [ -e /dev/tpmrm0 ]; then
-    tpm=1
+[ ! -e /dev/tpmrm0 ] || tpm=1
+if [ -n "$release" ]; then
+    # release binaries are built with TPM support, so they need tpm2-tss even without a TPM
+    # debian's runtime package names have the library version in them, libtss2-dev pulls in whichever it is. ldconfig is in /sbin there, off a user's PATH
+    { ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null | grep -q 'libtss2-esys\.so\.0 ' || missing="$missing $(pkg tpm2-tss libtss2-dev tpm2-tss tpm2-tss)"
+elif [ -n "$tpm" ]; then
     pkg-config --exists tss2-esys 2>/dev/null || missing="$missing $(pkg tpm2-tss libtss2-dev tpm2-tss-devel tpm2-tss-development-files)"
+fi
+
+# the release's panel runs on the system's Qt (6.5 or newer, with Qt Quick) if it can take an offscreen shot
+system_qt() {
+    shot=$(mktemp -d)
+    QT_QPA_PLATFORM=offscreen TACIT_PANEL_SHOT=$shot/shot.png timeout 20 "$out/tacit-panel" >/dev/null 2>&1 && [ -s "$shot/shot.png" ]
+    ok=$?
+    rm -rf "$shot"
+    return $ok
+}
+panel=
+if [ -n "$release" ]; then
+    if system_qt; then
+        panel=system
+    else
+        panel=bundled
+        # Arch and Fedora have a new enough Qt a package away, Debian and Ubuntu often don't
+        case $family in
+        arch | fedora) missing="$missing $(pkg qt6-declarative - qt6-qtdeclarative -)" ;;
+        esac
+        has curl || [ -e "$(cut -d' ' -f3 panel.sha256)" ] || missing="$missing curl"
+    fi
 fi
 
 graphical() {
@@ -178,7 +219,10 @@ if [ -n "$missing" ]; then
     [ "$family" != debian ] || run sudo apt-get update
     run sudo "$@"
     if [ -z "$dry" ]; then
-        rust_ok || die "Rust still isn't there or is older than 1.85"
+        [ -n "$release" ] || rust_ok || die "Rust still isn't there or is older than 1.85"
+        if [ "$panel" = bundled ] && system_qt; then
+            panel=system
+        fi
         # arch's pinentry ships pinentry-gnome3 even without gcr, so its own default goes first
         pick_pinentry || warn "still no graphical pinentry, and tacitd needs one for its PIN"
     fi
@@ -202,8 +246,16 @@ fi
 
 say ""
 say "This will:"
-say "- build tacitd, tacitctl and tacit-uhid here (a few minutes the first time)"
-say "- put tacitd and tacitctl in $bin, and tacitd's user service in $units"
+if [ -n "$release" ]; then
+    say "- put tacitd and tacitctl from this release in $bin, and tacitd's user service in $units"
+    case $panel in
+    system) say "- put the panel, tacit-panel, in $bin and your app menu, on this system's Qt" ;;
+    bundled) say "- put the panel, tacit-panel, in $bin and your app menu, with its own Qt (this system's is missing or older than 6.5), unpacked in $panel_lib" ;;
+    esac
+else
+    say "- build tacitd, tacitctl and tacit-uhid here (a few minutes the first time)"
+    say "- put tacitd and tacitctl in $bin, and tacitd's user service in $units"
+fi
 say "- with sudo: tacit-uhid in /usr/local/bin and its service tacit-uhid@$user, which makes the virtual key while your tacitd is connected"
 [ -z "$tpm" ] || say "- with sudo: a udev rule that lets whoever is at the seat use the TPM"
 [ -e /dev/uhid ] || say "- with sudo: load the uhid module, now and at every boot"
@@ -214,11 +266,44 @@ init) say "- make a vault in $vault, then start tacitd" ;;
 esac
 ask "go on?" || exit 1
 
-features=
-[ -z "$tpm" ] || features=--features=tacitd/tpm,tacitctl/tpm
-run cargo build --release --locked -p tacitd -p tacitctl -p tacit-uhid $features
+if [ -z "$release" ]; then
+    features=
+    [ -z "$tpm" ] || features=--features=tacitd/tpm,tacitctl/tpm
+    run cargo build --release --locked -p tacitd -p tacitctl -p tacit-uhid $features
+fi
 run install -D -m 755 "$out/tacitd" "$bin/tacitd"
 run install -D -m 755 "$out/tacitctl" "$bin/tacitctl"
+
+# the AppImage named in panel.sha256: next to this script, or fetched from the release in RELEASE, and checked either way
+bundle() {
+    read -r repo tag <RELEASE
+    file=$(cut -d' ' -f3 panel.sha256)
+    if [ ! -e "$file" ]; then
+        run curl -fL --proto '=https' -o "$file" "https://github.com/$repo/releases/download/$tag/$file"
+    fi
+    [ -n "$dry" ] || sha256sum -c panel.sha256 >/dev/null || die "$file doesn't match panel.sha256, so it isn't what this release built"
+    [ ! -d "$panel_lib" ] || run rm -r "$panel_lib"
+    # unpacked once here, so it runs without FUSE, which Ubuntu 24.04 doesn't have by default
+    run chmod +x "$file"
+    run mkdir -p "$panel_lib.tmp"
+    [ -n "$dry" ] || (cd "$panel_lib.tmp" && "$OLDPWD/$file" --appimage-extract >/dev/null)
+    run mv "$panel_lib.tmp/squashfs-root" "$panel_lib"
+    run rmdir "$panel_lib.tmp"
+    put "$bin/tacit-panel" "$(printf '#!/bin/sh\nexec "%s/AppRun" "$@"' "$panel_lib")"
+    run chmod 755 "$bin/tacit-panel"
+}
+case $panel in
+system)
+    [ ! -d "$panel_lib" ] || run rm -r "$panel_lib"
+    run install -D -m 755 "$out/tacit-panel" "$bin/tacit-panel"
+    ;;
+bundled) bundle ;;
+esac
+if [ -n "$panel" ]; then
+    # the full path, since a desktop session's PATH often lacks ~/.local/bin
+    put "$apps/applications/tacit-panel.desktop" "$(sed "s|^Exec=.*|Exec=$bin/tacit-panel|" dist/tacit-panel.desktop)"
+    run install -D -m 644 dist/tacit-panel.svg "$apps/icons/hicolor/scalable/apps/tacit-panel.svg"
+fi
 
 run sudo install -m 755 "$out/tacit-uhid" /usr/local/bin/tacit-uhid
 run sudo install -m 644 dist/systemd/tacit-uhid@.service /etc/systemd/system/
@@ -297,7 +382,8 @@ elif [ -z "$dry" ]; then
     die "tacitd didn't start: journalctl --user -u tacitd says why"
 fi
 say "- Try a passkey: on https://webauthn.io register, and when the browser asks where to keep it, pick a security key. tacitd asks for your PIN in a window."
-say "- Logins and TOTP: tacitctl add $vault --title example --username me --generate, then tacitctl list $vault (docs/linux-setup.md, Use it)."
+say "- Logins and TOTP: tacitctl add $vault --title example --username me --generate, then tacitctl list $vault (docs/linux-setup.md in the repository, Use it)."
+[ -z "$panel" ] || say "- Or open Tacit from your app menu (tacit-panel), a window over the same vault."
 say "- Tacit is unaudited: add its passkeys next to the ways you already sign in, never instead of them."
 say "- ./install.sh --uninstall takes it away again, and leaves the vault."
 case :$PATH: in *:"$bin":*) ;; *) say "- $bin isn't on your PATH yet, so tacitctl needs its full path until it is." ;; esac

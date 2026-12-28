@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tacit
+Comment=Logins, TOTP codes and passkeys from your Tacit vault
+Exec=tacit-panel
+Icon=tacit-panel
+Terminal=false
+Categories=Utility;Security;
+Keywords=password;passkey;totp;vault;

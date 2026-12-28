@@ -16,6 +16,20 @@ Tacit is unaudited, and for now it's for a computer one person logs in to: anoth
 
 `./install.sh` in the repository does every step below as yourself, asking before it starts and using sudo only for the system pieces: it checks for what's missing and offers to install it (Arch, Debian and Ubuntu, Fedora; on Debian and Ubuntu Rust comes from rustup), builds, installs, makes the vault (or joins one Syncthing brought, on a second computer) and starts `tacitd`. Without a TPM, in a VM for example, it says what that costs and asks first. `--dry-run` shows each command without changing anything, `--no-confirm-recovery` skips typing the recovery keys back (for a throwaway vault, in a VM say), running it again rebuilds and restarts and keeps the vault, and `--uninstall` takes it all away again except the vault.
 
+## From a release, without building
+
+Each release on GitHub has the same programs already built, for x86_64 Linux with glibc 2.35 or newer (Debian 12, Ubuntu 22.04 and later, Fedora, Arch): `tacit-VERSION-x86_64-linux.tar.gz`, the panel with its own Qt as `tacit-panel-VERSION-x86_64.AppImage`, and `SHA256SUMS`. Unpack the tarball and run the `install.sh` inside it, which does everything the quick way does except building, with the same flags:
+
+```
+tar xzf tacit-VERSION-x86_64-linux.tar.gz
+cd tacit-VERSION-x86_64-linux
+./install.sh
+```
+
+It needs no Rust or compiler, only the `tpm2-tss` library, which a release's programs load even on a computer without a TPM (`tpm2-tss` on Arch and Fedora, `libtss2-dev` on Debian and Ubuntu, offered like the rest). It puts the panel in too, with an entry in your app menu: built against the system's Qt when that's 6.5 or newer with Qt Quick, which it finds out by opening the panel offscreen once, and otherwise the AppImage, which it takes from next to the script or fetches from the same release, checks against `panel.sha256` and unpacks to `~/.local/lib/tacit-panel`, so it runs without FUSE. Debian 12 and Ubuntu 24.04 get the AppImage, since their Qt is 6.4. It bundles Qt 6.5.3 under the LGPL, with its notices in `usr/share/doc/tacit-panel`. `./install.sh --uninstall` takes the panel away with the rest. The checksums come from the same release, so they catch a broken download, not a release someone replaced.
+
+To make one, `sh tools/release.sh VERSION` builds it here inside an `ubuntu:22.04` container (Docker or Podman) into `target/dist`, and pushing a tag `vVERSION` has the release workflow build the same and attach it to a draft release, which is published by hand.
+
 ## Trying it first
 
 `tools/try-tacitd.sh` builds everything and runs `tacitd` with its virtual key from the repository, without installing anything, on a vault in `~/.local/share/tacit/try` that it makes on the first run. It runs `tacit-uhid` as you, so it only works where your user can already open `/dev/uhid`. Ctrl-C stops both.
@@ -75,7 +89,7 @@ The journal should say "the virtual key is up". If the PIN prompt never shows, t
 
 ## The panel
 
-`tacit-panel` is a window for the same everyday things: the list with a search, copying a user name or password (gone from the clipboard after 30 seconds), showing a password for 30 seconds, a TOTP code with its countdown, adding and editing logins with a password made for you, and deleteing. Every one of those still goes through `tacitd`'s prompt. `install.sh` leaves it out for now, so it's built by hand. It needs Qt 6.5 or newer with its development files (`qt6-base` and `qt6-declarative` on Arch, `qt6-base-dev`, `qt6-base-dev-tools`, `qt6-declarative-dev`, `qt6-declarative-dev-tools` and `qmake6` on Debian and Ubuntu, `qt6-qtbase-devel` and `qt6-qtdeclarative-devel` on Fedora), which Debian 12 and Ubuntu 24.04 don't have, they stop at Qt 6.4:
+`tacit-panel` is a window for the same everyday things: the list with a search, copying a user name or password (gone from the clipboard after 30 seconds), showing a password for 30 seconds, a TOTP code with its countdown, adding and editing logins with a password made for you, and deleteing. Every one of those still goes through `tacitd`'s prompt. A release's `install.sh` puts it in, the one in the repository leaves it out for now, so from a checkout it's built by hand. It needs Qt 6.5 or newer with its development files (`qt6-base` and `qt6-declarative` on Arch, `qt6-base-dev`, `qt6-base-dev-tools`, `qt6-declarative-dev`, `qt6-declarative-dev-tools` and `qmake6` on Debian and Ubuntu, `qt6-qtbase-devel` and `qt6-qtdeclarative-devel` on Fedora), which Debian 12 and Ubuntu 24.04 don't have, they stop at Qt 6.4:
 
 ```
 cargo install --locked --path crates/tacit-panel --root ~/.local

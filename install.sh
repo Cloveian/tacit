@@ -155,8 +155,13 @@ tpm=
 [ ! -e /dev/tpmrm0 ] || tpm=1
 if [ -n "$release" ]; then
     # release binaries are built with TPM support, so they need tpm2-tss even without a TPM
-    # debian's runtime package names have the library version in them, libtss2-dev pulls in whichever it is. ldconfig is in /sbin there, off a user's PATH
-    { ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null | grep -q 'libtss2-esys\.so\.0 ' || missing="$missing $(pkg tpm2-tss libtss2-dev tpm2-tss tpm2-tss)"
+    # debian's runtime package names have the library version in them, libtss2-dev pulls in whichever they are
+    # the loader says what's missing when tacitctl starts (Mint has esys from systemd but not tctildr)
+    # the TPM's device plugin only gets opened at run time, so it's looked up in ldconfig (in /sbin on debian, off a user's PATH)
+    if "$out/tacitctl" 2>&1 >/dev/null | grep -q 'error while loading shared libraries' ||
+        { [ -n "$tpm" ] && ! { ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null | grep -q 'libtss2-tcti-device\.so\.0 '; }; then
+        missing="$missing $(pkg tpm2-tss libtss2-dev tpm2-tss tpm2-tss)"
+    fi
 elif [ -n "$tpm" ]; then
     pkg-config --exists tss2-esys 2>/dev/null || missing="$missing $(pkg tpm2-tss libtss2-dev tpm2-tss-devel tpm2-tss-development-files)"
 fi
@@ -349,6 +354,7 @@ join)
 init)
     say ""
     say "Now the vault. It asks for a PIN for this computer and a vault password, then shows two recovery keys of 24 words each. Write them on paper and keep the two apart: the password and both keys are the way back in if this computer is lost, and what adding or removing a computer needs."
+    [ -z "$tpm" ] || say "If this TPM has no lockout password (common, and usual in a VM), anyone who can reach it can reset its count of wrong PINs, so the PIN has to be at least 12 characters, like a password."
     if [ -n "$no_confirm" ]; then
         say "They won't be asked for again (--no-confirm-recovery), so nothing checks that you saved them."
     else

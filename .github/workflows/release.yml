@@ -14,7 +14,7 @@ jobs:
     # glibc 2.35, for Debian 12 and anything newer
     container: ubuntu:22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sh tools/release-build.sh "$GITHUB_REF_NAME"
       - uses: softprops/action-gh-release@v2
         with:

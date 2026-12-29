@@ -14,7 +14,7 @@ Tacit is unaudited, and for now it's for a computer one person logs in to: anoth
 
 ## The quick way
 
-`./install.sh` in the repository does every step below as yourself, asking before it starts and using sudo only for the system pieces: it checks for what's missing and offers to install it (Arch, Debian and Ubuntu, Fedora; on Debian and Ubuntu Rust comes from rustup), builds, installs, makes the vault (or joins one Syncthing brought, on a second computer) and starts `tacitd`. Without a TPM, in a VM for example, it says what that costs and asks first. `--dry-run` shows each command without changing anything, `--no-confirm-recovery` skips typing the recovery keys back (for a throwaway vault, in a VM say), running it again rebuilds and restarts and keeps the vault, and `--uninstall` takes it all away again except the vault.
+`./install.sh` in the repository does every step below as yourself, asking before it starts and using sudo only for the system pieces: it checks for what's missing and offers to install it (Arch, Debian and Ubuntu, Fedora; on Debian and Ubuntu Rust comes from rustup), builds, installs, makes the vault (or joins one Syncthing brought, on a second computer) and starts `tacitd`. Without a TPM, in a VM for example, it says what that costs before its one question. `--dry-run` shows each command without changing anything, `--confirm-recovery` has it ask for the recovery keys typed back (skipped by default while Tacit is alpha), running it again rebuilds and restarts and keeps the vault, and `--uninstall` takes it all away again except the vault.
 
 ## From a release, without building
 

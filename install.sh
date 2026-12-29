@@ -1,9 +1,9 @@
 #!/bin/sh
 # sets up tacitd, its virtual security key and tacitctl as docs/linux-setup.md does by hand, built from this checkout or from an unpacked release (bin/ next to this script) with the panel too, or on its own as a release's install.sh, which fetches that release first
-# usage: ./install.sh [--dry-run] [--uninstall] [--no-confirm-recovery]
-#   --dry-run              shows each command and changes nothing
-#   --uninstall            takes the programs and services away again, never the vault
-#   --no-confirm-recovery  a new vault doesn't ask for the two recovery keys typed back (a throwaway vault in a VM, say)
+# usage: sh install.sh [--dry-run] [--uninstall] [--confirm-recovery]
+#   --dry-run           shows each command and changes nothing
+#   --uninstall         takes the programs and services away again, never the vault
+#   --confirm-recovery  a new vault asks for the two recovery keys typed back, to check they were saved (off by default while Tacit is alpha)
 # run it as yourself: it asks before anything, and uses sudo only for the system pieces. run again, it reinstalls and restarts and keeps the vault
 set -eu
 cd "$(dirname "$0")"
@@ -26,7 +26,7 @@ fi
 fetch=
 dry=
 mode=install
-no_confirm=
+no_confirm=--no-confirm-recovery
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -66,12 +66,14 @@ for a in "$@"; do
     case $a in
     --dry-run) dry=1 ;;
     --uninstall) mode=uninstall ;;
-    --no-confirm-recovery) no_confirm=--no-confirm-recovery ;;
+    --confirm-recovery) no_confirm= ;;
+    # already the default, v0.1.1 docs name it
+    --no-confirm-recovery) ;;
     -h | --help)
         sed -n '2,7p' "$0" | cut -c3-
         exit 0
         ;;
-    *) die "unknown option $a (--dry-run, --uninstall, --no-confirm-recovery)" ;;
+    *) die "unknown option $a (--dry-run, --uninstall, --confirm-recovery)" ;;
     esac
 done
 
@@ -387,7 +389,7 @@ init)
     say "Now the vault. It asks for a PIN for this computer and a vault password, then shows two recovery keys of 24 words each. Write them on paper and keep the two apart: the password and both keys are the way back in if this computer is lost, and what adding or removing a computer needs."
     [ -z "$tpm" ] || say "If this TPM has no lockout password (common, and usual in a VM), anyone who can reach it can reset its count of wrong PINs, so the PIN has to be at least 12 characters, like a password."
     if [ -n "$no_confirm" ]; then
-        say "They won't be asked for again (--no-confirm-recovery), so nothing checks that you saved them."
+        say "While Tacit is alpha they aren't asked for again, so nothing checks that you saved them (--confirm-recovery asks)."
     else
         say "Then it asks you to type each one back, to check it was saved."
     fi

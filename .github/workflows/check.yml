@@ -20,7 +20,7 @@ jobs:
       # tacit-tpm links tpm2-tss, and its tests run on swtpm. tacit-panel builds against Qt 6 through cxx-qt (qmake6 finds it, qmlcachegen compiles its QML)
       - run: sudo apt-get update && sudo apt-get install -y libtss2-dev swtpm qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools qmake6
       # cryptography, the vector checkers verify signatures and decrypt with it
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - run: python3 -m pip install cryptography==51.0.1

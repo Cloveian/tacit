@@ -37,7 +37,7 @@ jobs:
           tar xzf "$f"
           echo "$PWD/binaryen-$v/bin" >> "$GITHUB_PATH"
       - run: sh tools/build-web.sh
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: web
 
